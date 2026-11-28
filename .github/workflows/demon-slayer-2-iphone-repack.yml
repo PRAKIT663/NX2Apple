@@ -14,7 +14,7 @@ jobs:
     runs-on: xcode-27
     timeout-minutes: 240
     env:
-      SOURCE_RUN_ID: '46151152931'
+      SOURCE_RUN_ID: '46151838401'
     steps:
       - uses: actions/checkout@v4
         with:
@@ -33,38 +33,19 @@ jobs:
           run-id: ${{ env.SOURCE_RUN_ID }}
           github-token: ${{ github.token }}
           path: ${{ runner.temp }}/ds2-ipa
-      - name: Separate shader files and omit bundled RomFS
-        run: |
-          set -euo pipefail
-          cd "$RUNNER_TEMP/ds2-ipa"
-          python "$GITHUB_WORKSPACE/tools/ios_shader_repack/split_shaders.py" --separate-romfs NxNative.ipa
-          mv NxNative-ShaderFiles.ipa DemonSlayer2-Slim-ShaderFiles.ipa
-          python -m zipfile -t DemonSlayer2-Slim-ShaderFiles.ipa
-          python - <<'PYROMFS'
-          import re
-          import shutil
-          import zipfile
-
-          with zipfile.ZipFile("NxNative.ipa") as ipa:
-              members = [m for m in ipa.infolist()
-                         if re.fullmatch(r"Payload/[^/]+[.]app/romfs[.]img", m.filename, re.I)]
-              if len(members) != 1 or not members[0].file_size:
-                  raise SystemExit("Expected one nonempty RomFS image")
-              with ipa.open(members[0]) as source, open("romfs.img", "xb") as output:
-                  shutil.copyfileobj(source, output, 1024 * 1024)
-          PYROMFS
-          ls -lh DemonSlayer2-Slim-ShaderFiles.ipa romfs.img
+      - name: Separate game and shader files from the signing IPA
+        run: python "$GITHUB_WORKSPACE/tools/ios_shader_repack/externalize_assets.py" "$RUNNER_TEMP/ds2-ipa/NxNative.ipa"
       - uses: actions/upload-artifact@v4
         with:
-          name: DemonSlayer2-Slim-ShaderFiles
-          path: ${{ runner.temp }}/ds2-ipa/DemonSlayer2-Slim-ShaderFiles.ipa
+          name: DemonSlayer2-Slim-IPA
+          path: ${{ runner.temp }}/ds2-ipa/DemonSlayer2-Slim.ipa
           compression-level: 0
           if-no-files-found: error
           retention-days: 7
       - uses: actions/upload-artifact@v4
         with:
-          name: DemonSlayer2-RomFS
-          path: ${{ runner.temp }}/ds2-ipa/romfs.img
+          name: DemonSlayer2-Game-Data
+          path: ${{ runner.temp }}/ds2-ipa/game-data/
           compression-level: 0
           if-no-files-found: error
           retention-days: 7
