@@ -65,7 +65,9 @@ jobs:
 
       - name: Apply Demon Slayer 2 activation gate
         if: github.ref == 'refs/heads/experiment/demon-slayer-2'
-        run: python3 .activation-integration/tools/activation/apply_ios_gate.py .
+        run: |
+          python3 .activation-integration/tools/activation/apply_ios_gate.py .
+          python3 .activation-integration/tools/activation/apply_external_shaders.py .
 
       - name: Apply and check Demon Slayer 2 touch controls
         if: github.ref == 'refs/heads/experiment/demon-slayer-2'
