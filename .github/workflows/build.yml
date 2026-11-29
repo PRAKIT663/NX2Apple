@@ -36,7 +36,14 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          test -n "$GAME_URL" && test -n "$KEYS_URL"
+          if [[ -z "${GAME_URL//[[:space:]]/}" ]]; then
+            echo "::error::ICE_AGE_GAME_URL is missing or empty. Add it under Repository secrets in Actions settings."
+            exit 1
+          fi
+          if [[ -z "${KEYS_URL//[[:space:]]/}" ]]; then
+            echo "::error::Keys_URL is missing or empty. Check the Repository secret in Actions settings."
+            exit 1
+          fi
           mkdir -p "$RUNNER_TEMP/ice-age/packages"
           if [[ "$KEYS_URL" == https://drive.google.com/* ]]; then
             python -m pip install gdown
