@@ -1,30 +1,97 @@
 diff --git a/dm/ios/Sources/DmGamepad.m b/dm/ios/Sources/DmGamepad.m
-index 8650316..89319fd 100644
+index 8650316..92ab8ce 100644
 --- a/dm/ios/Sources/DmGamepad.m
 +++ b/dm/ios/Sources/DmGamepad.m
-@@ -19,6 +19,7 @@
+@@ -18,7 +18,11 @@
+ #import <GameController/GameController.h>
  #import <CoreMotion/CoreMotion.h>
  #import <CoreText/CoreText.h>
++#import <ImageIO/ImageIO.h>
++#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
  #include <pthread.h>
 +#include <string.h>
++#include <stdlib.h>
  #include "dm.h"
  #include "dm_input.h"
  #include "front.h"
-@@ -35,6 +36,33 @@
+@@ -35,6 +39,92 @@
  #import "DmGameMenu.h"
  
  enum { B_A = 0, B_B, B_X, B_Y, B_LS, B_RS, B_L, B_R, B_ZL, B_ZR, B_PLUS, B_MINUS, B_LEFT, B_UP, B_RIGHT, B_DOWN, B_N };
++static BOOL dragonBallTouchTheme(void) {
++    return strcmp(DM_GAME_ID, "010035F022078000") == 0;
++}
++
++static UIImage *touchMedallion(NSString *symbol, UIColor *color, BOOL openCenter) {
++    UIImage *glyph = symbol ? [UIImage systemImageNamed:symbol
++        withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:23 weight:UIImageSymbolWeightBold]] : nil;
++    glyph = [glyph imageWithTintColor:color renderingMode:UIImageRenderingModeAlwaysOriginal];
++    UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(64, 64)];
++    return [renderer imageWithActions:^(UIGraphicsImageRendererContext *context) {
++        UIBezierPath *face = [UIBezierPath bezierPathWithOvalInRect:CGRectMake(1, 1, 62, 62)];
++        [[UIColor colorWithWhite:0.04 alpha:openCenter ? 0.16 : 0.88] setFill];
++        [face fill];
++        const CGFloat radii[] = {30, 26.5, 22.5};
++        for (NSUInteger i = 0; i < sizeof radii / sizeof *radii; ++i) {
++            CGFloat radius = radii[i];
++            UIBezierPath *ring = [UIBezierPath bezierPathWithOvalInRect:CGRectMake(32-radius, 32-radius, 2*radius, 2*radius)];
++            [[color colorWithAlphaComponent:i == 0 ? 0.95 : 0.34] setStroke];
++            ring.lineWidth = i == 0 ? 2 : 1;
++            [ring stroke];
++        }
++        [color setStroke];
++        for (int i = 0; i < 4; ++i) {
++            CGFloat angle = M_PI_4 + i * M_PI_2;
++            UIBezierPath *arc = [UIBezierPath bezierPathWithArcCenter:CGPointMake(32, 32) radius:26.5
++                startAngle:angle - 0.30 endAngle:angle + 0.30 clockwise:YES];
++            arc.lineWidth = 3;
++            [arc stroke];
++        }
++        if (glyph) {
++            CGSize size = glyph.size;
++            CGFloat factor = 30 / MAX(size.width, size.height);
++            size = CGSizeMake(size.width * factor, size.height * factor);
++            CGContextSetShadowWithColor(context.CGContext, CGSizeZero, 4, color.CGColor);
++            [glyph drawInRect:CGRectMake((64-size.width)/2, (64-size.height)/2, size.width, size.height)];
++        }
++    }];
++}
++
++static UIImage *dragonBallControlArt(NSString *name) {
++    return name ? [UIImage imageNamed:[@"DragonBall" stringByAppendingString:name]] : nil;
++}
++
 +static UIImage *combatButtonIcon(int button) {
++    if (dragonBallTouchTheme()) {
++        static NSString *const artwork[B_N] = {
++            [B_A] = @"Dragon", [B_B] = @"Dash", [B_X] = @"Blast", [B_Y] = @"Rush",
++            [B_L] = @"Ascend", [B_ZL] = @"Descend", [B_R] = @"Guard", [B_ZR] = @"Charge",
++            [B_LS] = @"Reticle", [B_RS] = @"Reticle", [B_PLUS] = @"Start", [B_MINUS] = @"Select",
++        };
++        UIImage *image = dragonBallControlArt(artwork[button]);
++        if (image) return image;
++    }
 +    NSString *symbol = nil;
 +    UIColor *color = nil;
-+    if (strcmp(DM_GAME_ID, "010035F022078000") == 0) {
++    if (dragonBallTouchTheme()) {
 +        // Standard preset, mapped by Nintendo button position.
 +        static NSString *const symbols[B_N] = {
-+            [B_Y] = @"hand.raised.fingers.spread.fill", [B_X] = @"bolt.circle.fill",
-+            [B_R] = @"shield.fill", [B_B] = @"forward.fill",
++            [B_A] = @"figure.run", [B_B] = @"forward.fill",
++            [B_X] = @"sparkle", [B_Y] = @"hand.raised.fill",
++            [B_L] = @"arrow.up", [B_R] = @"shield.fill",
++            [B_ZL] = @"arrow.down", [B_ZR] = @"bolt.fill",
++            [B_LS] = @"l.circle", [B_RS] = @"arrow.uturn.backward",
++            [B_PLUS] = @"plus", [B_MINUS] = @"minus",
++            [B_LEFT] = @"chevron.left", [B_UP] = @"chevron.up",
++            [B_RIGHT] = @"chevron.right", [B_DOWN] = @"chevron.down",
 +        };
 +        symbol = symbols[button];
-+        color = [UIColor colorWithRed:1 green:0.66 blue:0.28 alpha:1];
++        static const uint32_t accents[B_N] = {
++            [B_A] = 0x53e6a6, [B_B] = 0xffbd59, [B_X] = 0xbc8cff, [B_Y] = 0x5cdeff,
++        };
++        uint32_t rgb = accents[button] ?: 0xffb85b;
++        color = [UIColor colorWithRed:(rgb >> 16) / 255.0 green:((rgb >> 8) & 255) / 255.0
++                                blue:(rgb & 255) / 255.0 alpha:1];
 +    } else if (strcmp(DM_GAME_ID, "0100AD80208A8000") == 0) {
 +        static NSString *const symbols[B_N] = {
 +            [B_Y] = @"slash.circle.fill", [B_X] = @"sparkles",
@@ -34,18 +101,25 @@ index 8650316..89319fd 100644
 +        symbol = symbols[button];
 +        color = [UIColor colorWithRed:0.46 green:0.92 blue:0.86 alpha:1];
 +    }
-+    if (!symbol) return nil;
-+    UIImageSymbolConfiguration *config = [UIImageSymbolConfiguration
-+        configurationWithPointSize:22 weight:UIImageSymbolWeightSemibold];
-+    return [[UIImage systemImageNamed:symbol withConfiguration:config]
-+        imageWithTintColor:color renderingMode:UIImageRenderingModeAlwaysOriginal];
++    return symbol ? touchMedallion(symbol, color, NO) : nil;
 +}
 +
  enum { C_NONE = 0, C_STICK, C_DPAD, C_FACE, C_BTN, C_GAME };   // which control a touch holds; C_GAME: none, the touch goes to the game's touch screen (finger slot << 8)
  
  static pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER;
-@@ -149,6 +177,24 @@ int dm_opmode(void);   // hle_oe.c: 0 = handheld
- @interface DmGamepad : UIView
+@@ -146,9 +236,34 @@ static const int k_btns[] = {B_ZL, B_L, B_ZR, B_R, B_MINUS, B_PLUS, B_LS, B_RS};
+ static NSString *const k_layout_key = @"DmPadLayout";   // NSUserDefaults: 0 = 2D, 1 = 3D, 2 = Tap (DM_GAME_PAD_LAYOUT's numbers)
+ int dm_opmode(void);   // hle_oe.c: 0 = handheld
+ 
+-@interface DmGamepad : UIView
++@interface DmGamepad : UIView <UIDocumentPickerDelegate>
++- (void)loadTouchIcon:(int)button;
++- (void)editTouchArtwork:(int)button;
++- (BOOL)saveTouchIcon:(NSData *)png forButton:(int)button;
++- (void)openTouchIconPicker:(int)button;
++- (void)restoreTouchIcon:(int)button;
++- (void)showTouchIconError:(NSString *)message;
++- (CGPoint)facePos:(int)button;
  - (void)arrange:(DmLayout)layout;
  - (BOOL)menuTakes:(CGPoint)p;
 +- (void)editTouchLayout;
@@ -69,35 +143,111 @@ index 8650316..89319fd 100644
  @end
  // The menu button: a UIButton whose menu is the in-game menu (UIKit draws it and takes the touches while it is open). Its hit circle is larger than the drawn one, and a key nearer
  // to the touch wins (− / + sit beside it), so it asks the pad
-@@ -166,6 +212,7 @@ static void pads_start(void);   // Physical controllers, below
+@@ -166,6 +281,10 @@ static void pads_start(void);   // Physical controllers, below
      CGPoint _rCentre;                              // the right stick's centre: where its touch landed, dragged along past K_RSTICK_R
      uint64_t _faceBits, _dpadBits, _btnBits;
      NSMapTable<UITouch *, NSNumber *> *_faceOf;    // which keys each touch on the diamond currently holds
 +    CALayer *_combatIcon[B_N];
++    CAShapeLayer *_buttonGlow[B_N], *_stickGlow, *_gearGlow;
++    CATextLayer *_thaiLabel[B_N], *_stickLabel, *_gearLabel;
++    CALayer *_stickBaseArt, *_stickKnobArt, *_gearArt, *_dpadArt;
      CAShapeLayer *_key[B_N]; CATextLayer *_label[B_N];   // one layer per key
      CAShapeLayer *_ring, *_knob;                   // the left stick (the right one is not drawn)
      DmMenuButton *_menu;                           // opens the in-game menu (GameMenu.swift)
-@@ -176,6 +223,9 @@ static void pads_start(void);   // Physical controllers, below
+@@ -176,6 +295,10 @@ static void pads_start(void);   // Physical controllers, below
      CALayer *_controls;                            // holds every control layer: hidden while a physical controller is connected (the view itself stays, for game touches)
      BOOL _padOff;                                  // a physical controller is connected: every touch goes to the game
      DmLayout _layout;
 +    UIView *_layoutEditor;
 +    NSInteger _draggedControl;
++    int _iconImportButton;
 +    NSMutableDictionary<NSString *, NSArray<NSNumber *> *> *_customPositions;
      UITouch *_game[16];                            // touches on the game's touch screen by finger slot
  }
  
-@@ -221,13 +271,31 @@ static BOOL fullOnly(int b) { return b == B_LS || b == B_RS || b >= B_LEFT; }
+@@ -191,6 +314,27 @@ static CATextLayer *label(CALayer *parent, NSString *s) {
+     t.string = s; t.alignmentMode = kCAAlignmentCenter; t.foregroundColor = k_text.CGColor;
+     [parent addSublayer:t]; return t;
+ }
++static CAShapeLayer *touchGlow(CALayer *parent) {
++    CAShapeLayer *glow = [CAShapeLayer layer];
++    UIColor *cyan = [UIColor colorWithRed:0.20 green:0.90 blue:1 alpha:1];
++    glow.strokeColor = cyan.CGColor;
++    glow.fillColor = [cyan colorWithAlphaComponent:0.18].CGColor;
++    glow.shadowColor = cyan.CGColor;
++    glow.shadowOpacity = 0.95;
++    glow.shadowRadius = 5;
++    glow.shadowOffset = CGSizeZero;
++    glow.hidden = YES;
++    [parent addSublayer:glow];
++    return glow;
++}
++static CATextLayer *thaiTouchLabel(CALayer *parent, NSString *text) {
++    CATextLayer *t = label(parent, text);
++    t.zPosition = 2;
++    t.foregroundColor = UIColor.whiteColor.CGColor;
++    t.backgroundColor = [UIColor colorWithWhite:0 alpha:0.76].CGColor;
++    t.cornerRadius = 4;
++    return t;
++}
+ static BOOL fullOnly(int b) { return b == B_LS || b == B_RS || b >= B_LEFT; }   // keys shown only in the 3D layout
+ 
+ - (instancetype)initWithFrame:(CGRect)f {
+@@ -213,21 +357,89 @@ static BOOL fullOnly(int b) { return b == B_LS || b == B_RS || b >= B_LEFT; }
+             k_ringFill = [UIColor colorWithWhite:1 alpha:0.06]; k_text = [UIColor colorWithWhite:1 alpha:0.6]; k_textOn = [UIColor colorWithWhite:0 alpha:0.7];
+         });
+         _controls = [CALayer layer]; [self.layer addSublayer:_controls];
++        const char *opacity = getenv("DM_TOUCH_OPACITY");
++        if (opacity && opacity[0] && opacity[1] == 0 && opacity[0] >= '1' && opacity[0] <= '3') {
++            const float values[] = {0.35f, 0.55f, 0.75f};
++            _controls.opacity = values[opacity[0] - '1'];
++        }
+         _ring = shape(_controls); _ring.fillColor = k_ringFill.CGColor;
+         _knob = shape(_controls);
+         CAShapeLayer *in = [CAShapeLayer layer]; in.fillColor = nil; in.strokeColor = k_line.CGColor; in.lineWidth = 1.5;   // inner ring of the knob
+         [_knob addSublayer:in];
++        if (dragonBallTouchTheme()) {
++            UIColor *gold = [UIColor colorWithRed:1 green:0.71 blue:0.32 alpha:1];
++            _stickBaseArt = [CALayer layer];
++            UIImage *baseImage = dragonBallControlArt(@"StickBase") ?: touchMedallion(nil, gold, YES);
++            _stickBaseArt.contents = (__bridge id)baseImage.CGImage;
++            if (dragonBallControlArt(@"StickBase")) {
++                _ring.fillColor = nil;
++                _ring.strokeColor = nil;
++            }
++            [_ring addSublayer:_stickBaseArt];
++            _stickKnobArt = [CALayer layer];
++            UIImage *capImage = dragonBallControlArt(@"StickCap") ?: touchMedallion(nil, gold, NO);
++            _stickKnobArt.contents = (__bridge id)capImage.CGImage;
++            [_knob addSublayer:_stickKnobArt];
++            in.hidden = YES;
++            _stickGlow = touchGlow(_knob);
++            _stickLabel = thaiTouchLabel(_ring, @"เคลื่อนที่");
++        }
++        if (dragonBallTouchTheme()) {
++            UIImage *dpad = dragonBallControlArt(@"Dpad");
++            if (dpad.CGImage) {
++                _dpadArt = [CALayer layer];
++                _dpadArt.contents = (__bridge id)dpad.CGImage;
++                [_controls addSublayer:_dpadArt];
++            }
++        }
+         static NSString *const names[B_N] = {@"A", @"B", @"X", @"Y", @"L3", @"R3", @"L", @"R", @"ZL", @"ZR", @"+", @"−"};
          for (int b = 0; b < B_N; b++) {
              _key[b] = shape(_controls);
              if (names[b]) _label[b] = label(_key[b], names[b]);   // the D-pad arms carry no label
-+            UIImage *image = combatButtonIcon(b);
-+            if (image.CGImage) {
-+                CALayer *icon = [CALayer layer];
-+                icon.contents = (__bridge id)image.CGImage;
-+                icon.contentsGravity = kCAGravityResizeAspect;
-+                [_key[b] addSublayer:icon];
-+                _combatIcon[b] = icon;
++            [self loadTouchIcon:b];
++            if (dragonBallTouchTheme()) {
++                static NSString *const thai[B_N] = {
++                    [B_A] = @"มังกร", [B_B] = @"พุ่ง", [B_X] = @"ยิงพลัง", [B_Y] = @"ต่อย",
++                    [B_LS] = @"สติ๊กซ้าย", [B_RS] = @"สติ๊กขวา",
++                    [B_L] = @"บินขึ้น", [B_ZL] = @"ร่อนลง", [B_R] = @"กัน", [B_ZR] = @"ชาร์จ",
++                    [B_PLUS] = @"พัก", [B_MINUS] = @"สถานะ",
++                    [B_LEFT] = @"ซ้าย", [B_UP] = @"ขึ้น", [B_RIGHT] = @"ขวา", [B_DOWN] = @"ลง",
++                };
++                _buttonGlow[b] = touchGlow(_key[b]);
++                _buttonGlow[b].zPosition = 1;
++                _thaiLabel[b] = thaiTouchLabel(_key[b], thai[b]);
 +            }
          }
          _menu = [DmMenuButton buttonWithType:UIButtonTypeCustom];
@@ -105,9 +255,23 @@ index 8650316..89319fd 100644
          _menu.layer.shadowColor = UIColor.blackColor.CGColor; _menu.layer.shadowOpacity = 0.2; _menu.layer.shadowRadius = 3; _menu.layer.shadowOffset = CGSizeMake(0, 1);
          _menu.tintColor = k_text; _menu.accessibilityLabel = @"Menu";
 -        _menu.menu = CFBridgingRelease(dm_game_menu()); _menu.showsMenuAsPrimaryAction = YES;
++        if (dragonBallTouchTheme()) {
++            _gearArt = [CALayer layer];
++            _gearArt.contents = (__bridge id)touchMedallion(@"gearshape.fill",
++                [UIColor colorWithRed:1 green:0.71 blue:0.32 alpha:1], NO).CGImage;
++            [_menu.layer addSublayer:_gearArt];
++            _menu.layer.borderWidth = 0;
++            _gearGlow = touchGlow(_menu.layer);
++            _gearLabel = thaiTouchLabel(_menu.layer, @"ตั้งค่า");
++            _menu.accessibilityLabel = @"ตั้งค่า";
++            [_menu addTarget:self action:@selector(showGearGlow) forControlEvents:UIControlEventTouchDown];
++            [_menu addTarget:self action:@selector(hideGearGlow) forControlEvents:
++                UIControlEventTouchUpInside | UIControlEventTouchUpOutside | UIControlEventTouchCancel |
++                UIControlEventTouchDragExit | UIControlEventMenuActionTriggered];
++        }
          __weak DmGamepad *weakSelf = self;
 +        UIMenu *menu = CFBridgingRelease(dm_game_menu());
-+        UIAction *edit = [UIAction actionWithTitle:@"Customize touch controls"
++        UIAction *edit = [UIAction actionWithTitle:@"Touch button settings"
 +                                            image:[UIImage systemImageNamed:@"hand.draw"]
 +                                       identifier:nil handler:^(UIAction *action) {
 +            (void)action;
@@ -120,7 +284,40 @@ index 8650316..89319fd 100644
          [_menu addAction:[UIAction actionWithHandler:^(UIAction *a) { (void)a; [weakSelf reset]; }] forControlEvents:UIControlEventMenuActionTriggered];   // the menu opens: release every key and touch first
          [self addSubview:_menu];
          NSNumber *saved = [NSUserDefaults.standardUserDefaults objectForKey:k_layout_key];
-@@ -284,7 +352,109 @@ static CGPoint side(CGRect s, int right, CGFloat dx, CGFloat y) { return CGPoint
+@@ -244,6 +456,8 @@ static BOOL fullOnly(int b) { return b == B_LS || b == B_RS || b >= B_LEFT; }
+     }
+     return self;
+ }
++- (void)showGearGlow { _gearGlow.hidden = NO; }
++- (void)hideGearGlow { _gearGlow.hidden = YES; }
+ - (void)applyLayout {   // show / hide the controls for the current layout
+     [CATransaction begin]; [CATransaction setDisableActions:YES];
+     for (int b = 0; b < B_N; b++) _key[b].hidden = _tap || (fullOnly(b) && !_full);
+@@ -276,7 +490,22 @@ static BOOL fullOnly(int b) { return b == B_LS || b == B_RS || b >= B_LEFT; }
+ }
+ - (CGRect)safe { return CGRectIntersection(_layout.controls, UIEdgeInsetsInsetRect(self.bounds, dm_game_safe_insets(self.bounds, self.safeAreaInsets, _layout.topSafeOnly))); }
+ - (CGRect)corner { if (_layout.separated) return self.safe; UIEdgeInsets i = self.safeAreaInsets; i.left *= K_CORNER_IN; i.right *= K_CORNER_IN; return UIEdgeInsetsInsetRect(self.bounds, i); }   // the rectangle the bottom-corner controls use
+-- (CGFloat)u { if (_layout.separated) { CGRect s = self.safe; return MIN(MIN(s.size.height / 430.0, s.size.width / 700.0), 1.3); } return MIN(self.bounds.size.height / 430.0, 1.3); }   // 1 = 430 points tall (iPhone Pro Max landscape)
++static NSString *const kTouchSizeKey = @"DmDragonBallTouchSizePercent";
++
++- (NSInteger)touchSizePercent {
++    NSInteger stored = [NSUserDefaults.standardUserDefaults integerForKey:kTouchSizeKey];
++    return stored >= 85 && stored <= 115 ? stored : 100;
++}
++- (CGFloat)u {
++    // Same unit for drawing, hit testing and stick travel.
++    CGFloat unit = self.bounds.size.height / 430.0;
++    if (_layout.separated) {
++        CGRect area = self.safe;
++        unit = MIN(area.size.height / 430.0, area.size.width / 700.0);
++    }
++    unit = MAX(0, MIN(unit, 1.3));
++    return dragonBallTouchTheme() ? unit * self.touchSizePercent / 100.0 : unit;
++}
+ static CGPoint side(CGRect s, int right, CGFloat dx, CGFloat y) { return CGPointMake(right ? CGRectGetMaxX(s) - dx : CGRectGetMinX(s) + dx, y); }
+ - (BOOL)portraitControls { return _layout.separated && self.bounds.size.height > self.bounds.size.width; }
+ - (CGPoint)portraitThumbCenter:(BOOL)right {
+@@ -284,7 +513,297 @@ static CGPoint side(CGRect s, int right, CGFloat dx, CGFloat y) { return CGPoint
      return CGPointMake(CGRectGetMinX(s) + s.size.width * (right ? 0.72 : 0.28),
                         CGRectGetMinY(s) + s.size.height * 0.58);
  }
@@ -142,19 +339,207 @@ index 8650316..89319fd 100644
 +    return CGPointMake(CGRectGetMinX(area) + area.size.width * position[0].doubleValue,
 +                       CGRectGetMinY(area) + area.size.height * position[1].doubleValue);
 +}
++- (NSURL *)touchIconURL:(int)button {
++    NSURL *support = [NSFileManager.defaultManager URLsForDirectory:NSApplicationSupportDirectory
++                                                        inDomains:NSUserDomainMask].firstObject;
++    NSURL *folder = [support URLByAppendingPathComponent:@"TouchIcons" isDirectory:YES];
++    return [folder URLByAppendingPathComponent:[NSString stringWithFormat:@"%d.png", button]];
++}
++- (void)loadTouchIcon:(int)button {
++    UIImage *custom = [UIImage imageWithContentsOfFile:[self touchIconURL:button].path];
++    UIImage *image = custom ?: (_dpadArt && button >= B_LEFT ? nil : combatButtonIcon(button));
++    if (!_combatIcon[button] && image.CGImage) {
++        CALayer *icon = [CALayer layer];
++        icon.contentsGravity = kCAGravityResizeAspect;
++        [_key[button] addSublayer:icon];
++        _combatIcon[button] = icon;
++    }
++    _combatIcon[button].contents = (__bridge id)image.CGImage;
++    _combatIcon[button].hidden = image.CGImage == NULL;
++    _label[button].hidden = NO;
++}
++- (UIViewController *)touchEditorPresenter {
++    UIResponder *responder = self;
++    while (responder && ![responder isKindOfClass:UIViewController.class]) responder = responder.nextResponder;
++    return (UIViewController *)responder;
++}
++- (void)chooseTouchIcon:(UILongPressGestureRecognizer *)gesture {
++    if (gesture.state != UIGestureRecognizerStateBegan) return;
++    CGPoint point = [gesture locationInView:self];
++    int button = [self btnAt:point];
++    if (button < 0) {
++        CGFloat best = MAX(self.faceHitR, 22);
++        for (int i = B_A; i <= B_Y; ++i) {
++            CGPoint center = [self facePos:i];
++            CGFloat distance = hypot(point.x - center.x, point.y - center.y);
++            if (distance < best) { best = distance; button = i; }
++        }
++    }
++    if (button < 0 && _full) {
++        for (int i = B_LEFT; i <= B_DOWN; ++i) {
++            CGPathRef path = _key[i].path;
++            if (path && CGPathContainsPoint(path, NULL, point, false)) { button = i; break; }
++        }
++    }
++    if (button >= 0) [self editTouchArtwork:button];
++}
++- (void)editTouchArtwork:(int)button {
++    UIViewController *presenter = self.touchEditorPresenter;
++    if (!presenter || presenter.presentedViewController) return;
++    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Button artwork" message:nil
++                                                            preferredStyle:UIAlertControllerStyleAlert];
++    __weak DmGamepad *weakSelf = self;
++    [alert addAction:[UIAlertAction actionWithTitle:@"Choose PNG or JPEG" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
++        [weakSelf openTouchIconPicker:button];
++    }]];
++    if (button == B_L && dragonBallTouchTheme()) {
++        NSData *alternate = UIImagePNGRepresentation(dragonBallControlArt(@"AscendAlt"));
++        if (alternate) {
++            [alert addAction:[UIAlertAction actionWithTitle:@"Use alternate Ascend icon" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
++                [weakSelf saveTouchIcon:alternate forButton:button];
++            }]];
++        }
++    }
++    [alert addAction:[UIAlertAction actionWithTitle:@"Restore default icon" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
++        [weakSelf restoreTouchIcon:button];
++    }]];
++    [alert addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
++    [presenter presentViewController:alert animated:YES completion:nil];
++}
++- (void)openTouchIconPicker:(int)button {
++    _iconImportButton = button;
++    UIDocumentPickerViewController *picker = [[UIDocumentPickerViewController alloc]
++        initForOpeningContentTypes:@[UTTypePNG, UTTypeJPEG] asCopy:YES];
++    picker.delegate = self;
++    [self.touchEditorPresenter presentViewController:picker animated:YES completion:nil];
++}
++- (void)restoreTouchIcon:(int)button {
++    NSURL *url = [self touchIconURL:button];
++    NSFileManager *files = NSFileManager.defaultManager;
++    if ([files fileExistsAtPath:url.path] && ![files removeItemAtURL:url error:NULL]) {
++        [self showTouchIconError:@"The saved icon could not be removed."];
++        return;
++    }
++    [self loadTouchIcon:button];
++    [self setNeedsLayout];
++}
++- (void)showTouchIconError:(NSString *)message {
++    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Button artwork" message:message
++                                                            preferredStyle:UIAlertControllerStyleAlert];
++    [alert addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleCancel handler:nil]];
++    [self.touchEditorPresenter presentViewController:alert animated:YES completion:nil];
++}
++- (void)documentPicker:(UIDocumentPickerViewController *)picker didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
++    (void)picker;
++    NSURL *source = urls.firstObject;
++    if (!source) return;
++    BOOL scoped = [source startAccessingSecurityScopedResource];
++    NSNumber *bytes = nil;
++    [source getResourceValue:&bytes forKey:NSURLFileSizeKey error:NULL];
++    NSData *png = nil;
++    if (bytes.unsignedLongLongValue > 0 && bytes.unsignedLongLongValue <= 8 * 1024 * 1024) {
++        NSDictionary *options = @{(__bridge NSString *)kCGImageSourceShouldCache: @NO};
++        CGImageSourceRef image = CGImageSourceCreateWithURL((__bridge CFURLRef)source, (__bridge CFDictionaryRef)options);
++        if (image) {
++            NSDictionary *properties = CFBridgingRelease(CGImageSourceCopyPropertiesAtIndex(image, 0, NULL));
++            NSUInteger width = [properties[(__bridge NSString *)kCGImagePropertyPixelWidth] unsignedIntegerValue];
++            NSUInteger height = [properties[(__bridge NSString *)kCGImagePropertyPixelHeight] unsignedIntegerValue];
++            if (width > 0 && width <= 4096 && height > 0 && height <= 4096) {
++                NSDictionary *thumbOptions = @{(__bridge NSString *)kCGImageSourceCreateThumbnailFromImageAlways: @YES,
++                    (__bridge NSString *)kCGImageSourceCreateThumbnailWithTransform: @YES,
++                    (__bridge NSString *)kCGImageSourceThumbnailMaxPixelSize: @192};
++                CGImageRef thumb = CGImageSourceCreateThumbnailAtIndex(image, 0, (__bridge CFDictionaryRef)thumbOptions);
++                if (thumb) {
++                    png = UIImagePNGRepresentation([UIImage imageWithCGImage:thumb]);
++                    CGImageRelease(thumb);
++                }
++            }
++            CFRelease(image);
++        }
++    }
++    if (scoped) [source stopAccessingSecurityScopedResource];
++    if (!png) {
++        [self showTouchIconError:@"Choose a PNG or JPEG up to 8 MB and 4096 pixels on each side."];
++        return;
++    }
++    [self saveTouchIcon:png forButton:_iconImportButton];
++}
++- (BOOL)saveTouchIcon:(NSData *)png forButton:(int)button {
++    NSURL *destination = [self touchIconURL:button];
++    if (![NSFileManager.defaultManager createDirectoryAtURL:destination.URLByDeletingLastPathComponent
++                               withIntermediateDirectories:YES attributes:nil error:NULL] ||
++        ![png writeToURL:destination options:NSDataWritingAtomic error:NULL]) {
++        [self showTouchIconError:@"The button artwork could not be saved."];
++        return NO;
++    }
++    [self loadTouchIcon:button];
++    [self setNeedsLayout];
++    return YES;
++}
++
 +- (void)editTouchLayout {
 +    if (_layoutEditor || _tap || _padOff) return;
 +    [self reset];
 +    _layoutEditor = [[UIView alloc] initWithFrame:self.bounds];
 +    _layoutEditor.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
 +    [_layoutEditor addGestureRecognizer:[[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(dragControl:)]];
++    [_layoutEditor addGestureRecognizer:[[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(chooseTouchIcon:)]];
 +    UIButton *done = [UIButton buttonWithConfiguration:[UIButtonConfiguration filledButtonConfiguration] primaryAction:nil];
 +    [done setTitle:@"Done" forState:UIControlStateNormal];
 +    [done addTarget:self action:@selector(finishTouchLayout) forControlEvents:UIControlEventTouchUpInside];
 +    UIButton *reset = [UIButton buttonWithConfiguration:[UIButtonConfiguration tintedButtonConfiguration] primaryAction:nil];
 +    [reset setTitle:@"Reset" forState:UIControlStateNormal];
 +    [reset addTarget:self action:@selector(resetTouchLayout) forControlEvents:UIControlEventTouchUpInside];
-+    UIStackView *bar = [[UIStackView alloc] initWithArrangedSubviews:@[reset, done]];
++    UIButton *artwork = [UIButton buttonWithConfiguration:[UIButtonConfiguration tintedButtonConfiguration] primaryAction:nil];
++    [artwork setTitle:@"Button art" forState:UIControlStateNormal];
++    static NSString *const names[B_N] = {
++        [B_A] = @"A", [B_B] = @"B", [B_X] = @"X", [B_Y] = @"Y",
++        [B_L] = @"L (L1)", [B_ZL] = @"ZL (L2)", [B_R] = @"R (R1)", [B_ZR] = @"ZR (R2)",
++        [B_LS] = @"L3", [B_RS] = @"R3", [B_PLUS] = @"+", [B_MINUS] = @"−",
++        [B_LEFT] = @"Left", [B_UP] = @"Up", [B_RIGHT] = @"Right", [B_DOWN] = @"Down",
++    };
++    const int order[] = {B_L, B_ZL, B_R, B_ZR, B_LS, B_RS, B_A, B_B, B_X, B_Y,
++                         B_PLUS, B_MINUS, B_LEFT, B_UP, B_RIGHT, B_DOWN};
++    NSMutableArray<UIAction *> *actions = [NSMutableArray arrayWithCapacity:B_N];
++    __weak DmGamepad *weakSelf = self;
++    for (NSUInteger i = 0; i < sizeof order / sizeof *order; ++i) {
++        int button = order[i];
++        [actions addObject:[UIAction actionWithTitle:names[button] image:nil identifier:nil
++            handler:^(UIAction *action) {
++                (void)action;
++                [weakSelf editTouchArtwork:button];
++            }]];
++    }
++    artwork.menu = [UIMenu menuWithTitle:@"Choose a button" children:actions];
++    artwork.showsMenuAsPrimaryAction = YES;
++    NSMutableArray<UIView *> *tools = [NSMutableArray arrayWithObjects:reset, artwork, nil];
++    if (dragonBallTouchTheme()) {
++        UIButton *size = [UIButton buttonWithConfiguration:[UIButtonConfiguration tintedButtonConfiguration] primaryAction:nil];
++        [size setTitle:@"ขนาด" forState:UIControlStateNormal];
++        size.showsMenuAsPrimaryAction = YES;
++        size.menu = [UIMenu menuWithTitle:@"ขนาดปุ่มและอนาล็อก" children:@[
++            [UIDeferredMenuElement elementWithUncachedProvider:^(void (^completion)(NSArray<UIMenuElement *> *)) {
++                NSMutableArray<UIMenuElement *> *choices = [NSMutableArray array];
++                for (NSNumber *percent in @[@85, @95, @100, @105, @115]) {
++                    UIAction *choice = [UIAction actionWithTitle:[NSString stringWithFormat:@"%@%%", percent]
++                        image:nil identifier:nil handler:^(UIAction *action) {
++                            (void)action;
++                            DmGamepad *pad = weakSelf;
++                            if (!pad) return;
++                            [pad reset];
++                            [NSUserDefaults.standardUserDefaults setInteger:percent.integerValue forKey:kTouchSizeKey];
++                            [pad setNeedsLayout];
++                        }];
++                    choice.state = weakSelf.touchSizePercent == percent.integerValue ? UIMenuElementStateOn : UIMenuElementStateOff;
++                    [choices addObject:choice];
++                }
++                completion(choices);
++            }]
++        ]];
++        [tools addObject:size];
++    }
++    [tools addObject:done];
++    UIStackView *bar = [[UIStackView alloc] initWithArrangedSubviews:tools];
 +    bar.spacing = 12;
 +    bar.translatesAutoresizingMaskIntoConstraints = NO;
 +    [_layoutEditor addSubview:bar];
@@ -231,7 +616,7 @@ index 8650316..89319fd 100644
      if (self.portraitControls) return [self portraitThumbCenter:YES];
      CGFloat edge = _layout.separated ? self.faceGap + self.faceHitR : 0;
      return side(s, 1, MAX(K_FACE_X * u, edge), CGRectGetMaxY(s) - MAX(K_PAD_Y * u, edge)); }
-@@ -293,7 +463,8 @@ static CGPoint side(CGRect s, int right, CGFloat dx, CGFloat y) { return CGPoint
+@@ -293,7 +812,8 @@ static CGPoint side(CGRect s, int right, CGFloat dx, CGFloat y) { return CGPoint
  - (CGFloat)faceHitR { return MAX(self.faceR * 1.25, _layout.separated ? 22 : 0); }
  - (CGPoint)facePos:(int)b { CGPoint c = self.faceCenter; CGFloat g = self.faceGap;
      switch (b) { case B_A: return CGPointMake(c.x + g, c.y); case B_B: return CGPointMake(c.x, c.y + g); case B_X: return CGPointMake(c.x, c.y - g); default: return CGPointMake(c.x - g, c.y); } }
@@ -241,7 +626,7 @@ index 8650316..89319fd 100644
      if (self.portraitControls) {
          CGPoint p = [self portraitThumbCenter:NO];
          if (_full) p.x -= self.dpadR + 6 * self.u;
-@@ -305,7 +476,8 @@ static CGPoint side(CGRect s, int right, CGFloat dx, CGFloat y) { return CGPoint
+@@ -305,7 +825,8 @@ static CGPoint side(CGRect s, int right, CGFloat dx, CGFloat y) { return CGPoint
  - (CGPoint)stickCentre:(int)i { return i ? _rCentre : self.stickHome; }
  - (CGFloat)stickR:(int)i { return (i ? K_RSTICK_R : K_STICK_R) * self.u; }
  - (BOOL)inRightArea:(CGPoint)p { CGRect b = _layout.controls; return p.x >= CGRectGetMaxX(b) - b.size.width * K_RSWIPE; }
@@ -251,7 +636,7 @@ index 8650316..89319fd 100644
      if (self.portraitControls) {
          CGPoint p = [self portraitThumbCenter:NO];
          p.x += [self stickR:0] + 6 * self.u;
-@@ -315,16 +487,15 @@ static CGPoint side(CGRect s, int right, CGFloat dx, CGFloat y) { return CGPoint
+@@ -315,16 +836,15 @@ static CGPoint side(CGRect s, int right, CGFloat dx, CGFloat y) { return CGPoint
      return side(s, 0, K_LOW_X * u, CGRectGetMaxY(s) - K_LOW_Y * u);
  }
  - (CGFloat)dpadR { return K_DPAD_R * self.u; }
@@ -271,20 +656,112 @@ index 8650316..89319fd 100644
      return CGRectMake(c.x - w / 2, c.y - h / 2, w, h); }
  - (CGPoint)menuCenter { CGRect s = self.safe; return CGPointMake(CGRectGetMidX(s), CGRectGetMinY(s) + MAX(K_PILL_Y * self.u, _layout.separated ? 14 : 0)); }
  
-@@ -544,6 +715,16 @@ static void placeLabel(CATextLayer *t, CGPoint c, CGFloat fs) {
+@@ -521,6 +1041,18 @@ static void placeLabel(CATextLayer *t, CGPoint c, CGFloat fs) {
+     CFRelease(f);
+ }
+ 
++static void placeThaiTouchLabel(CATextLayer *t, CGPoint center, CGFloat size, CGFloat scale) {
++    if (!t) return;
++    UIFont *font = [UIFont systemFontOfSize:size weight:UIFontWeightSemibold];
++    NSDictionary *attributes = @{NSFontAttributeName:font, NSForegroundColorAttributeName:UIColor.whiteColor};
++    NSString *text = [t.string isKindOfClass:NSAttributedString.class] ? [t.string string] : t.string;
++    t.string = [[NSAttributedString alloc] initWithString:text attributes:attributes];
++    t.contentsScale = scale;
++    CGFloat width = ceil([text sizeWithAttributes:attributes].width) + 5;
++    CGFloat height = ceil(font.lineHeight) + 2;
++    t.frame = CGRectMake(center.x-width/2, center.y-height/2, width, height);
++}
++
+ - (void)layoutSubviews {
+     [super layoutSubviews];
+     orient_update(self);
+@@ -544,16 +1076,75 @@ static void placeLabel(CATextLayer *t, CGPoint c, CGFloat fs) {
          }
      }
      static const struct { int b; CGFloat angle; } arms[] = {{B_UP, 0}, {B_RIGHT, M_PI_2}, {B_DOWN, M_PI}, {B_LEFT, -M_PI_2}};   // the same arm in 90° steps
+-    for (int i = 0; i < 4; i++) setPath(_key[arms[i].b], armPath(self.dpadCenter, self.dpadR, K_ARM_W * u, K_ARM_IN * u, arms[i].angle, 6 * u));
 +    for (int b = 0; b < B_N; b++) {
 +        CALayer *icon = _combatIcon[b];
-+        if (!icon) continue;
++        if (!icon || icon.hidden || !_label[b]) continue;
 +        CGRect frame = _label[b].frame;
-+        CGFloat diameter = _label[b].fontSize;
++        CGFloat diameter = _label[b].fontSize * 1.32;
++        if (dragonBallTouchTheme() && _key[b].path) {
++            CGRect bounds = CGPathGetPathBoundingBox(_key[b].path);
++            diameter = MIN(bounds.size.width, bounds.size.height) * 0.82;
++        }
 +        CGPoint center = CGPointMake(CGRectGetMidX(frame), CGRectGetMidY(frame));
-+        icon.frame = CGRectMake(center.x - diameter / 2, center.y - diameter * 0.78,
++        if (b == B_PLUS || b == B_MINUS) {
++            _label[b].hidden = YES;
++            icon.frame = CGRectMake(center.x - diameter / 2, center.y - diameter / 2, diameter, diameter);
++            continue;
++        }
++        icon.frame = CGRectMake(center.x - diameter / 2, center.y - diameter * 0.58,
 +                                diameter, diameter);
-+        placeLabel(_label[b], CGPointMake(center.x, center.y + diameter * 0.52), diameter * 0.56);
++        placeLabel(_label[b], CGPointMake(center.x, center.y + diameter * 0.46), _label[b].fontSize * 0.55);
 +    }
-     for (int i = 0; i < 4; i++) setPath(_key[arms[i].b], armPath(self.dpadCenter, self.dpadR, K_ARM_W * u, K_ARM_IN * u, arms[i].angle, 6 * u));
++    CGPoint dpadCenter = self.dpadCenter;
++    CGFloat dpadRadius = self.dpadR;
++    _dpadArt.hidden = !_full || _tap;
++    _dpadArt.frame = CGRectMake(dpadCenter.x-dpadRadius, dpadCenter.y-dpadRadius, 2*dpadRadius, 2*dpadRadius);
++    for (int i = 0; i < 4; i++) {
++        int button = arms[i].b;
++        CGFloat angle = arms[i].angle;
++        CGPoint center = self.dpadCenter;
++        setPath(_key[button], armPath(center, self.dpadR, K_ARM_W * u, K_ARM_IN * u, angle, 6 * u));
++        CALayer *icon = _combatIcon[button];
++        _key[button].strokeColor = _dpadArt ? nil : k_line.CGColor;
++        CGFloat offset = (self.dpadR + K_ARM_IN * u) * 0.5;
++        CGFloat size = (dragonBallTouchTheme() ? 28 : 12) * u;
++        icon.frame = CGRectMake(center.x + sin(angle) * offset - size / 2,
++                                center.y - cos(angle) * offset - size / 2, size, size);
++    }
      CGFloat mr = K_MENU_R * u; CGPoint mc = self.menuCenter;
      _menu.frame = CGRectMake(mc.x - mr, mc.y - mr, 2 * mr, 2 * mr); _menu.layer.cornerRadius = mr;
+     _menu.layer.shadowPath = [UIBezierPath bezierPathWithOvalInRect:_menu.bounds].CGPath;
+-    [_menu setImage:[UIImage systemImageNamed:@"gearshape.fill" withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:13 * u weight:UIImageSymbolWeightSemibold]] forState:UIControlStateNormal];
++    if (_gearArt) {
++        _gearArt.frame = _menu.bounds;
++        setPath(_gearGlow, circlePath(CGPointMake(mr, mr), mr * 0.92));
++        placeThaiTouchLabel(_gearLabel, CGPointMake(mr, 2*mr), MAX(8, 9*u), scale);
++    }
++    else [_menu setImage:[UIImage systemImageNamed:@"gearshape.fill" withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:13 * u weight:UIImageSymbolWeightSemibold]] forState:UIControlStateNormal];
+     setPath(_ring, circlePath(self.stickHome, [self stickR:0]));
++    CGFloat radius = [self stickR:0];
++    CGPoint home = self.stickHome;
++    _stickBaseArt.frame = CGRectMake(home.x-radius, home.y-radius, 2*radius, 2*radius);
+     CGFloat k = K_KNOB_R * u; _knob.bounds = CGRectMake(0, 0, 2 * k, 2 * k);
+     setPath(_knob, circlePath(CGPointMake(k, k), k));
+     CAShapeLayer *in = (CAShapeLayer *)_knob.sublayers.firstObject; CGPathRef ip = circlePath(CGPointMake(k, k), k * 0.62);
++    _stickKnobArt.frame = _knob.bounds;
+     in.frame = _knob.bounds; in.path = ip; CGPathRelease(ip);
++    if (_stickGlow) {
++        setPath(_stickGlow, circlePath(CGPointMake(k, k), k));
++        placeThaiTouchLabel(_stickLabel, CGPointMake(home.x, home.y+radius), MAX(8, 10*u), scale);
++        for (int b = 0; b < B_N; ++b) {
++            CGPathRef path = _key[b].path;
++            if (!path) continue;
++            _buttonGlow[b].path = path;
++            _buttonGlow[b].shadowPath = path;
++            _buttonGlow[b].lineWidth = MAX(1.2, 1.8*u);
++            CGRect box = CGPathGetPathBoundingBox(path);
++            CGFloat y = CGRectGetMaxY(box);
++            if (b == B_UP) y = CGRectGetMinY(box) + 2*u;
++            placeThaiTouchLabel(_thaiLabel[b], CGPointMake(CGRectGetMidX(box), y), MAX(8, 10*u), scale);
++            _label[b].hidden = YES;
++        }
++    }
+     [CATransaction commit];
+     [self refresh];
+ }
+@@ -562,8 +1153,10 @@ static void placeLabel(CATextLayer *t, CGPoint c, CGFloat fs) {
+     uint64_t all = _faceBits | _dpadBits | _btnBits;
+     [CATransaction begin]; [CATransaction setDisableActions:YES];
+     for (int b = 0; b < B_N; b++) { BOOL on = (all >> b) & 1;
+-        _key[b].fillColor = (on ? k_on : k_idle).CGColor; _label[b].foregroundColor = (on ? k_textOn : k_text).CGColor; }
++        _buttonGlow[b].hidden = !on;
++        _key[b].fillColor = _dpadArt && b >= B_LEFT ? (on ? k_on.CGColor : nil) : (on ? k_on : k_idle).CGColor; _label[b].foregroundColor = (on ? k_textOn : k_text).CGColor; }
+     CGPoint h = self.stickHome, o = [self knobOffset:0];
++    _stickGlow.hidden = _stick[0] == nil;
+     _knob.position = CGPointMake(h.x + o.x, h.y + o.y); _knob.fillColor = (_stick[0] ? k_on : k_idle).CGColor;
+     [CATransaction commit];
+ }

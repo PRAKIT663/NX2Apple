@@ -1,0 +1,69 @@
+diff --git a/dm/ios/Sources/Launcher.swift b/dm/ios/Sources/Launcher.swift
+index 86daf73..6970836 100644
+--- a/dm/ios/Sources/Launcher.swift
++++ b/dm/ios/Sources/Launcher.swift
+@@ -166,6 +166,9 @@ private struct LauncherView: View {
+ 
+     private var settingsList: some View {
+         List {
++            if m.values["DM_OUTPUT_SCALE"] != nil {
++                graphicsPresets
++            }
+             ForEach(m.sections, id: \.self) { section in
+                 let rows = m.rows(in: section)
+                 if !rows.isEmpty {
+@@ -187,16 +190,53 @@ private struct LauncherView: View {
+             }
+             Section {
+                 HStack {
+-                    Text("Memory available")
++                    Text("หน่วยความจำที่แอปใช้เพิ่มได้")
+                     Spacer()
+                     Text(ByteCountFormatter.string(fromByteCount: Int64(memory), countStyle: .memory)).monospacedDigit().foregroundStyle(.secondary)
+                 }
++            } header: {
++                Text("หน่วยความจำ")
++            } footer: {
++                Text("ค่าที่ iOS รายงานในขณะนี้ สิทธิ์ Increased Memory Limit ขึ้นกับเครื่องและการเซ็นแอป")
+             }
+         }
+         .listStyle(.insetGrouped)
+         .contentMargins(.horizontal, 12, for: .scrollContent)
+     }
+ 
++    private var graphicsPresets: some View {
++        Section {
++            Button("ประหยัดหน่วยความจำ · 30 FPS") {
++                applyGraphicsPreset(fps: "30", output: "2", upscale: "off", filtering: "0")
++            }
++            Button("สมดุล · 30 FPS") {
++                applyGraphicsPreset(fps: "30", output: "3", upscale: "off", filtering: "2")
++            }
++            Button("เน้นเฟรมเรต · 60 FPS") {
++                applyGraphicsPreset(fps: "60", output: "3", upscale: "off", filtering: "0")
++            }
++        } header: {
++            Text("ภาพและเฟรมเรต")
++        } footer: {
++            Text("เลือกชุดเริ่มต้นแล้วปรับทีละรายการได้ ค่าจะใช้เมื่อกด Play ตัวเลข FPS เป็นเป้าหมาย")
++        }
++    }
++
++    private func applyGraphicsPreset(fps: String, output: String, upscale: String, filtering: String) {
++        let choices = [
++            "DM_FPS_TARGET": fps, "DM_OUTPUT_SCALE": output, "DM_OPMODE": "0",
++            "DM_PRESENT_UPSCALE": upscale, "DM_NVN_ANISO": filtering,
++            "DM_PSO_MTL4": "0", "DM_NVN_MEM_PRESSURE": "1",
++        ]
++        var updated = m.values
++        for setting in m.settings {
++            guard let value = choices[setting.env], !m.fixed.contains(setting.env),
++                  setting.accepts(value) else { continue }
++            updated[setting.env] = value
++        }
++        m.values = updated
++    }
++
+     @ViewBuilder var playButton: some View {
+         let button = Button(action: start) { Text("Play").font(.title3.weight(.semibold)).frame(maxWidth: 220) }.controlSize(.large).disabled(checking)
+         if #available(iOS 26.0, *) { button.buttonStyle(.glassProminent) } else { button.buttonStyle(.borderedProminent) }

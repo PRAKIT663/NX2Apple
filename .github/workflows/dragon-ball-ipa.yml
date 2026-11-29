@@ -56,17 +56,33 @@ jobs:
           DLC_URL: ${{ secrets.dlc_url }}
           KEYS_URL: ${{ secrets.keys_url }}
         run: python integration/tools/activation/verify_dragon_ball_inputs.py engine "$RUNNER_TEMP/dragon-ball"
-      - name: Build unsigned IPA
+      - name: Build unsigned slim IPA
         if: ${{ !inputs.validate_only }}
         working-directory: engine
         run: |
+          set -euo pipefail
           python scripts/build_ipa_from_nsp.py "$RUNNER_TEMP/dragon-ball/packages" \
             --title-id 010035F022078000 -k "$RUNNER_TEMP/dragon-ball/prod.keys" \
-            -o "$RUNNER_TEMP/DragonBall.ipa"
-          test -s "$RUNNER_TEMP/DragonBall.ipa"
+            --romfs separate --keep-extracted --shader-files \
+            --work-dir "$RUNNER_TEMP/dragon-ball/build" \
+            -o "$RUNNER_TEMP/DragonBall-Slim.ipa"
+      - name: Verify IPA and stage matching RomFS
+        if: ${{ !inputs.validate_only }}
+        run: |
+          python integration/tools/activation/stage_dragon_ball_romfs.py \
+            engine "$RUNNER_TEMP/DragonBall-Slim.ipa" \
+            "$RUNNER_TEMP/dragon-ball/build" "$RUNNER_TEMP/romfs.img"
       - uses: actions/upload-artifact@v4
         if: ${{ !inputs.validate_only }}
         with:
-          name: DragonBall-iPhone-Activation-Test
-          path: ${{ runner.temp }}/DragonBall.ipa
+          name: DragonBall-Slim-IPA
+          path: ${{ runner.temp }}/DragonBall-Slim.ipa
+          compression-level: 0
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: ${{ !inputs.validate_only && github.event.repository.private }}
+        with:
+          name: DragonBall-Game-Data
+          path: ${{ runner.temp }}/romfs.img
+          compression-level: 0
           if-no-files-found: error
