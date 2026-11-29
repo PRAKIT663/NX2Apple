@@ -19,6 +19,13 @@ jobs:
           repository: mianmuhammadse/nxnative-nobc
           ref: 634829096267587aed7a578cdcc2ea72ed77ecd8
           persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          path: ice-age-integration
+          sparse-checkout: tools/ice_age_touch
+          persist-credentials: false
+      - name: Apply Ice Age touch artwork
+        run: python3 ice-age-integration/tools/ice_age_touch/apply.py .
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13'
