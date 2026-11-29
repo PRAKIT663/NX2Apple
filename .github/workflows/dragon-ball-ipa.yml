@@ -6,6 +6,11 @@ on:
       validate_only:
         type: boolean
         required: true
+      expected_update:
+        type: string
+        default: "2.0.74"
+      expected_dlc_count:
+        type: string
     secrets:
       game_url:
         required: true
@@ -49,11 +54,15 @@ jobs:
         run: python integration/tools/activation/apply_ios_gate.py engine
       - name: Apply Dragon Ball touch controls and launcher defaults
         run: python integration/tools/activation/apply_ios_preferences.py engine
+      - name: Apply terrain rendering diagnostics
+        run: git -C engine apply ../integration/tools/activation/dragon-ball-terrain-diagnostic.patch
       - name: Download files and verify game metadata
         env:
           GAME_URL: ${{ secrets.game_url }}
           UPDATE_URL: ${{ secrets.update_url }}
           DLC_URL: ${{ secrets.dlc_url }}
+          EXPECTED_UPDATE_DISPLAY: ${{ inputs.expected_update }}
+          EXPECTED_DLC_COUNT: ${{ inputs.expected_dlc_count }}
           KEYS_URL: ${{ secrets.keys_url }}
         run: python integration/tools/activation/verify_dragon_ball_inputs.py engine "$RUNNER_TEMP/dragon-ball"
       - name: Build unsigned slim IPA
@@ -80,7 +89,7 @@ jobs:
           compression-level: 0
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
-        if: ${{ !inputs.validate_only && github.event.repository.private }}
+        if: ${{ !inputs.validate_only }}
         with:
           name: DragonBall-Game-Data
           path: ${{ runner.temp }}/romfs.img

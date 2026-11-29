@@ -34,7 +34,7 @@ def apply(engine):
 
     additions = {
         "DM_PRESENT_UPSCALE": (
-            "DM_OUTPUT_SCALE\tchoice\t0=Native,3=80%,2=67%,1=50%\t3\tplatform:ios\tGame\t"
+            "DM_OUTPUT_SCALE\tchoice\t0=Native,540=540p,720=720p,1080=1080p\t720\tplatform:ios\tGame\t"
             "Output resolution\tReduces the final Metal output size. Internal game resolution follows Console mode.\tlevel=basic\n"
         ),
         "DM_FPS_HOLD": (

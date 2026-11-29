@@ -7,6 +7,13 @@ on:
         description: "Dragon Ball branch only: validate game files without building an IPA"
         type: boolean
         default: true
+      dragon_ball_version:
+        description: "Dragon Ball update display version"
+        type: string
+        default: "2.0.74"
+      dragon_ball_dlc_count:
+        description: "Expected DLC package count (optional)"
+        type: string
       device:
         description: "Choose the target device and texture support path"
         required: true
@@ -30,6 +37,8 @@ jobs:
     uses: ./.github/workflows/dragon-ball-ipa.yml
     with:
       validate_only: ${{ inputs.dragon_ball_validate_only }}
+      expected_update: ${{ inputs.dragon_ball_version }}
+      expected_dlc_count: ${{ inputs.dragon_ball_dlc_count }}
     secrets:
       game_url: ${{ secrets.DRAGON_BALL_GAME_URL }}
       update_url: ${{ secrets.DRAGON_BALL_UPDATE_URL }}

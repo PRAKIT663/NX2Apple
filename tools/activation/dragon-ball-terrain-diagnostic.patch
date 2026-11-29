@@ -1,0 +1,66 @@
+--- a/dm/gfx/nvn/nvn_mtl.m
++++ b/dm/gfx/nvn/nvn_mtl.m
+@@ -2366,9 +2366,18 @@
+ }
+ static inline void enc_r_draw(id<MTL4RenderCommandEncoder> e, MTLPrimitiveType p, NSUInteger v, NSUInteger n) { g_cm_mdraws++; [e drawPrimitives:p vertexStart:v vertexCount:n]; }
+ static inline void enc_r_draw_instanced(id<MTL4RenderCommandEncoder> e, MTLPrimitiveType p, NSUInteger v, NSUInteger n, NSUInteger i, NSUInteger b) { g_cm_mdraws++; [e drawPrimitives:p vertexStart:v vertexCount:n instanceCount:i baseInstance:b]; }
+-static inline void enc_r_draw_indirect(id<MTL4RenderCommandEncoder> e, MTLPrimitiveType p, uint64_t gpu) { za_check(gpu, "indirect draw record", -1); g_cm_mdraws++; [e drawPrimitives:p indirectBuffer:gpu]; }
++// Sample actual Metal submissions without reading GPU-generated arguments on the CPU.
++static void dbz_trace_indirect_draw(const char *kind, MTLPrimitiveType primitive) {
++    if (strcmp(DM_GAME_ID, "010035F022078000")) return;
++    static _Atomic unsigned sequence;
++    unsigned draw = atomic_fetch_add_explicit(&sequence, 1, memory_order_relaxed) + 1;
++    if (draw <= 8 || (draw % 256 == 0 && draw <= 32768))
++        MLOG("[dbz-terrain] indirect draw submitted: sequence=%u kind=%s primitive=%u",
++             draw, kind, (unsigned)primitive);
++}
++static inline void enc_r_draw_indirect(id<MTL4RenderCommandEncoder> e, MTLPrimitiveType p, uint64_t gpu) { za_check(gpu, "indirect draw record", -1); g_cm_mdraws++; dbz_trace_indirect_draw("non-indexed", p); [e drawPrimitives:p indirectBuffer:gpu]; }
+ static inline void enc_r_draw_indexed(id<MTL4RenderCommandEncoder> e, MTLPrimitiveType p, NSUInteger n, MTLIndexType t, uint64_t gpu, NSUInteger len, NSUInteger i, NSInteger bv, NSUInteger bi) { za_check(gpu, "index buffer", -1); g_cm_mdraws++; [e drawIndexedPrimitives:p indexCount:n indexType:t indexBuffer:gpu indexBufferLength:len instanceCount:i baseVertex:bv baseInstance:bi]; }
+-static inline void enc_r_draw_indexed_indirect(id<MTL4RenderCommandEncoder> e, MTLPrimitiveType p, MTLIndexType t, uint64_t gpu, NSUInteger len, uint64_t ind) { za_check(gpu, "index buffer", -1); za_check(ind, "indexed indirect draw record", -1); g_cm_mdraws++; [e drawIndexedPrimitives:p indexType:t indexBuffer:gpu indexBufferLength:len indirectBuffer:ind]; }
++static inline void enc_r_draw_indexed_indirect(id<MTL4RenderCommandEncoder> e, MTLPrimitiveType p, MTLIndexType t, uint64_t gpu, NSUInteger len, uint64_t ind) { za_check(gpu, "index buffer", -1); za_check(ind, "indexed indirect draw record", -1); g_cm_mdraws++; dbz_trace_indirect_draw("indexed", p); [e drawIndexedPrimitives:p indexType:t indexBuffer:gpu indexBufferLength:len indirectBuffer:ind]; }
+ static void ubd_land_compute(void);
+ static inline id<MTL4ComputeCommandEncoder> enc_c_begin(void) { if (g_tf_enc) tf_pass_end(); g_cm_enc++; ubd_land_compute(); cm_enc_mark(3); id<MTL4ComputeCommandEncoder> e = [g_cb computeCommandEncoder]; cm_enc_mark(1); [e barrierAfterQueueStages:MTLStageAll beforeStages:MTLStageAll visibilityOptions:resource_vis()]; [e setArgumentTable:g_ct]; gp_begin(e, 'C', nil); return e; }
+ static inline id<MTLComputeCommandEncoder> enc_c_begin_concurrent(id<MTLCommandBuffer> cb) { return [cb computeCommandEncoderWithDispatchType:MTLDispatchTypeConcurrent]; }
+@@ -11614,6 +11623,12 @@
+         int need = dual ? 0 : pso_cls(k, fs, &cls), lo = k->logic && fs->u_logic, du = dual && fs->u_dual;
+         int at = k->atest && fs->u_alpha && (need || lo || du);
+         id<MTLFunction> tf = need || lo || du ? typed_fn(fs, cls, at, lo, du, targets) : nil;
++        if (need && !strcmp(DM_GAME_ID, "010035F022078000")) {
++            static _Atomic unsigned samples;
++            if (atomic_fetch_add_explicit(&samples, 1, memory_order_relaxed) < 96)
++                MLOG("[dbz-terrain] typed colour output: shader=%s classes=%#x targets=%#x specialized=%s",
++                     fs->key, cls, targets, tf ? "yes" : "no");
++        }
+         if (tf) { d.fragmentFunction = tf; typed = 1; typed_at = at; dual_fn = du; }
+         else if (du) {}   // typed_fn logged the specialization failure; RED_ONCE below notes the zero fallback
+         else if (!need) {}
+@@ -20519,6 +20534,29 @@
+ static tex_t g_bcp_pend[BCP_PEND][2];   // a written side and its other side, found when noted: the flush runs in rp_end_at, which may be reached with g_rmu held, and so looks nothing up
+ static void bcp_wrote(const tex_t *t, id<MTLTexture> m) {
+     if (!bcp_kind(t) || !g_bcp_idx.n) return;
++    if (no_bc() && !strcmp(DM_GAME_ID, "010035F022078000")) {
++        static _Atomic unsigned samples;
++        if (atomic_load_explicit(&samples, memory_order_relaxed) < 48) {
++            int kind = bcp_kind(t);
++            tex_t other;
++            int found = 0;
++            os_unfair_lock_lock(&g_bcp_lk);
++            const void *key = t->mem;
++            const bcp_cell *cell = nvn_hm_get(&g_bcp_idx, &key);
++            for (uint32_t i = 0; cell && i < cell->n; i++) {
++                const tex_t *candidate = &cell->e[i].t;
++                if (!bcp_match(t, kind, candidate, bcp_kind(candidate))) continue;
++                other = *candidate;
++                found = 1;
++                break;
++            }
++            os_unfair_lock_unlock(&g_bcp_lk);
++            if (found && atomic_fetch_add_explicit(&samples, 1, memory_order_relaxed) < 48)
++                MLOG("[dbz-terrain] compressed alias synchronization unavailable: writer=%#x %ux%u peer=%#x %ux%u",
++                     (unsigned)t->d.format, t->d.width, t->d.height,
++                     (unsigned)other.d.format, other.d.width, other.d.height);
++        }
++    }
+     tex_t o; if (!bcp_before(t, m, &o)) return;
+     for (int i = 0; i < g_nbcp; i++) if (g_bcp_pend[i][0].serial == t->serial && g_bcp_pend[i][0].mem == t->mem) return;
+     if (g_nbcp == BCP_PEND) { RED_ONCE(168, "compressed alias: more than %d sides written in one pass; ser=%llu is not copied into its other side", BCP_PEND, (unsigned long long)t->serial); return; }

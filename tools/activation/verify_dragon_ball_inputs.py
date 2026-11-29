@@ -9,7 +9,6 @@ from tempfile import TemporaryDirectory
 from urllib.parse import urlsplit
 
 TITLE = 0x010035F022078000
-DLC_COUNTS = (6, 12)
 EXTENSIONS = {".nsp", ".nsz", ".xci", ".xcz"}
 
 
@@ -51,10 +50,9 @@ def stage(label, work, packages):
         wanted = [source]
     else:
         raise SystemExit(f"{label} is not a supported package or archive. Use a file download URL, not a share page.")
-    expected = DLC_COUNTS if label == "DLC" else (1,)
-    if len(wanted) not in expected:
-        sizes = " or ".join(map(str, expected))
-        raise SystemExit(f"{label}: expected {sizes} package(s), got {len(wanted)}")
+    if not wanted or (label != "DLC" and len(wanted) != 1):
+        expected = "at least one package" if label == "DLC" else "exactly one package"
+        raise SystemExit(f"{label}: expected {expected}, got {len(wanted)}")
     return len(wanted)
 
 
@@ -62,8 +60,8 @@ def stage_dlc(work, packages):
     links = [line.strip() for line in os.environ.get("DLC_URL", "").splitlines() if line.strip()]
     if len(links) <= 1:
         return stage("DLC", work, packages)
-    if len(links) not in DLC_COUNTS or len(set(links)) != len(links):
-        raise SystemExit("DLC_URL needs one archive link or 6 or 12 distinct NSP links, one per line.")
+    if len(set(links)) != len(links):
+        raise SystemExit("DLC_URL contains duplicate links. Use one direct NSP link per line.")
 
     for number, url in enumerate(links, start=1):
         label = f"DLC line {number}"
@@ -77,6 +75,12 @@ def stage_dlc(work, packages):
 
 
 def verify(engine, work):
+    expected_version = os.environ.get("EXPECTED_UPDATE_DISPLAY", "2.0.74").strip()
+    expected_dlc = os.environ.get("EXPECTED_DLC_COUNT", "").strip()
+    if not expected_version:
+        raise SystemExit("Set the expected game version before building.")
+    if expected_dlc and (not expected_dlc.isascii() or not expected_dlc.isdecimal() or int(expected_dlc) < 1):
+        raise SystemExit("Expected DLC count must be a positive integer.")
     packages = work / "packages"
     packages.mkdir(parents=True)
     keys = work / "prod.keys"
@@ -85,6 +89,8 @@ def verify(engine, work):
     for label in ("GAME", "UPDATE"):
         stage(label, work, packages)
     dlc_count = stage_dlc(work, packages)
+    if expected_dlc and dlc_count != int(expected_dlc):
+        raise SystemExit(f"Expected {expected_dlc} DLC packages, got {dlc_count}.")
 
     sys.path.insert(0, str(engine / "scripts"))
     import build_ipa_from_nsp as builder
@@ -113,8 +119,8 @@ def verify(engine, work):
                         str(manifest), "--manifest", "--app", f"{TITLE:016X}"],
                        check=True, env=env, stdout=subprocess.DEVNULL)
         display = nacp.display_version(manifest / "control.nacp")
-        if display != "2.0.74":
-            raise SystemExit(f"Expected update 2.0.74, got {display or 'no display version'} (CNMT v{version}).")
+        if display != expected_version:
+            raise SystemExit(f"Expected update {expected_version}, got {display or 'no display version'} (CNMT v{version}).")
     print(f"Verified game {TITLE:016X}, update {display} (CNMT v{version}), and {dlc_count} distinct DLC titles.")
 
 

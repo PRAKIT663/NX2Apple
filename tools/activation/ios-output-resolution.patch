@@ -1,16 +1,17 @@
 diff --git a/dm/ios/Sources/front_ios.m b/dm/ios/Sources/front_ios.m
-index d71559a..db488ec 100644
+index d71559a..3c24077 100644
 --- a/dm/ios/Sources/front_ios.m
 +++ b/dm/ios/Sources/front_ios.m
-@@ -8,6 +8,7 @@
+@@ -8,6 +8,8 @@
  #import <Metal/Metal.h>
  #import <AVFAudio/AVFAudio.h>
  #include <errno.h>
 +#include <math.h>
++#include <stdlib.h>
  #include <stdatomic.h>   // g_screen_hz: read on the main thread, used from the render thread (front_screen_max_fps)
  #include "front.h"
  #include "hle.h"
-@@ -61,9 +62,15 @@ static void front_ios_audio_watch(void);
+@@ -61,9 +63,19 @@ static void front_ios_audio_watch(void);
      UIScreen *screen = self.window.windowScene.screen;
      CGFloat scale = screen ? screen.nativeScale : MAX(self.traitCollection.displayScale, 1);
      if (self.maxPixelWidth > 0) scale = MIN(scale, self.maxPixelWidth / MAX(self.bounds.size.width, 1));
@@ -19,6 +20,10 @@ index d71559a..db488ec 100644
 +        const CGFloat factors[] = {0.50, 0.67, 0.80};
 +        scale *= factors[quality[0] - '1'];
 +    }
++    int cap = quality ? atoi(quality) : 0;
++    CGFloat shortSide = MIN(self.bounds.size.width, self.bounds.size.height);
++    if ((cap == 540 || cap == 720 || cap == 1080) && shortSide > 0)
++        scale = MIN(scale, cap / shortSide);
      l.contentsScale = scale;
      screen_refresh();   // an iPad window moved to another display lays out again (the display scale trait above)
 -    CGSize px = CGSizeMake(self.bounds.size.width * l.contentsScale, self.bounds.size.height * l.contentsScale);

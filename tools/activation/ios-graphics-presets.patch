@@ -1,5 +1,5 @@
 diff --git a/dm/ios/Sources/Launcher.swift b/dm/ios/Sources/Launcher.swift
-index 86daf73..6970836 100644
+index 86daf73..a64330d 100644
 --- a/dm/ios/Sources/Launcher.swift
 +++ b/dm/ios/Sources/Launcher.swift
 @@ -166,6 +166,9 @@ private struct LauncherView: View {
@@ -33,19 +33,19 @@ index 86daf73..6970836 100644
  
 +    private var graphicsPresets: some View {
 +        Section {
-+            Button("ประหยัดหน่วยความจำ · 30 FPS") {
-+                applyGraphicsPreset(fps: "30", output: "2", upscale: "off", filtering: "0")
++            Button("Battery Saver · 30 FPS") {
++                applyGraphicsPreset(fps: "30", output: "540", upscale: "off", filtering: "0")
 +            }
-+            Button("สมดุล · 30 FPS") {
-+                applyGraphicsPreset(fps: "30", output: "3", upscale: "off", filtering: "2")
++            Button("Balanced · 30 FPS") {
++                applyGraphicsPreset(fps: "30", output: "720", upscale: "off", filtering: "2")
 +            }
-+            Button("เน้นเฟรมเรต · 60 FPS") {
-+                applyGraphicsPreset(fps: "60", output: "3", upscale: "off", filtering: "0")
++            Button("Performance · 60 FPS") {
++                applyGraphicsPreset(fps: "60", output: "720", upscale: "off", filtering: "0")
 +            }
 +        } header: {
-+            Text("ภาพและเฟรมเรต")
++            Text("Graphics and Frame Rate")
 +        } footer: {
-+            Text("เลือกชุดเริ่มต้นแล้วปรับทีละรายการได้ ค่าจะใช้เมื่อกด Play ตัวเลข FPS เป็นเป้าหมาย")
++            Text("Presets apply the next time you press Play. FPS is a target.")
 +        }
 +    }
 +
