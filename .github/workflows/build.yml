@@ -78,6 +78,7 @@ jobs:
           set -euo pipefail
           git apply --check .activation-integration/tools/activation/combat-touch-icons.patch
           git apply .activation-integration/tools/activation/combat-touch-icons.patch
+          python3 .activation-integration/tools/activation/apply_gold_touch_skin.py .
           python3 .activation-integration/tools/activation/apply_ds2_display.py .
           mkdir -p "$RUNNER_TEMP/demon-slayer-touch"
           cat > "$RUNNER_TEMP/demon-slayer-touch/game_profile.h" <<'EOF'
