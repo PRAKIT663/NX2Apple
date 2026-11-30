@@ -22,7 +22,7 @@ jobs:
     runs-on: xcode-27
     timeout-minutes: 10
     env:
-      EXPECTED_UPDATE_DISPLAY: "2.0.74"
+      EXPECTED_UPDATE_DISPLAY: "2.0.76"
       DM_GAME: '010035F022078000'
       DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
     steps:
@@ -74,7 +74,8 @@ jobs:
           assert {"30", "60"} <= {value for value, _ in fps["options"]}, fps
           rows = {row["env"]: row for row in settings}
           assert rows["DM_OPMODE"]["default"] == "0", rows["DM_OPMODE"]
-          assert rows["DM_OUTPUT_SCALE"]["default"] == "3", rows["DM_OUTPUT_SCALE"]
+          assert rows["DM_OUTPUT_SCALE"]["default"] == "720", rows["DM_OUTPUT_SCALE"]
+          assert {"0", "540", "720", "1080"} == {v for v, _ in rows["DM_OUTPUT_SCALE"]["options"]}
           assert rows["DM_NVN_MEM_PRESSURE"]["default"] == "1", rows["DM_NVN_MEM_PRESSURE"]
           assert {"0", "2", "4", "8", "16"} == {v for v, _ in rows["DM_NVN_ANISO"]["options"]}
           PY

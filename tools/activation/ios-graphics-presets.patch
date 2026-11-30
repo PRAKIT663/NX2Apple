@@ -1,8 +1,97 @@
 diff --git a/dm/ios/Sources/Launcher.swift b/dm/ios/Sources/Launcher.swift
-index 86daf73..a64330d 100644
+index 86daf73..fcce693 100644
 --- a/dm/ios/Sources/Launcher.swift
 +++ b/dm/ios/Sources/Launcher.swift
-@@ -166,6 +166,9 @@ private struct LauncherView: View {
+@@ -22,34 +22,34 @@ private struct CloudSavesSection: View {
+     var body: some View {
+         Section {
+             HStack {
+-                Text("Cloud saves")
++                Text("เซฟบน iCloud")
+                 Spacer()
+-                Text(folder.isEmpty ? "Off" : (folder as NSString).lastPathComponent)
++                Text(folder.isEmpty ? "ปิด" : (folder as NSString).lastPathComponent)
+                     .foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+             }
+-            Button(folder.isEmpty ? "Choose a folder in iCloud Drive…" : "Choose a different folder…") { picking = true }
++            Button(folder.isEmpty ? "เลือกโฟลเดอร์ใน iCloud Drive…" : "เลือกโฟลเดอร์อื่น…") { picking = true }
+                 .disabled(checking)
+                 // The sheet sits on the button, not on the Section: SwiftUI hands a Section's modifiers to every row, so one tap presented a picker per row and they invalidated each other (LNPANDY/NX2Apple#315).
+                 .sheet(isPresented: $picking) {
+                     DocumentPicker(types: [.folder]) { url in
+                         picking = false
+                         if dm_store_cloud_saves(url) {
+-                            note = "Saved. The game uses this folder when you press Play."
++                            note = "บันทึกแล้ว เกมจะใช้โฟลเดอร์นี้เมื่อกดเล่น"
+                             refresh()
+                         } else {
+-                            note = "That folder could not be remembered — try a different one."
++                            note = "บันทึกโฟลเดอร์นี้ไม่ได้ โปรดเลือกโฟลเดอร์อื่น"
+                         }
+                     } onCancel: { picking = false }
+                 }
+             if !folder.isEmpty {
+-                Button("Turn off cloud saves", role: .destructive) {
++                Button("ปิดเซฟบน iCloud", role: .destructive) {
+                     dm_clear_cloud_saves(); refresh(); note = ""
+                 }
+                 .disabled(checking)
+             }
+         } footer: {
+             Text(note.isEmpty
+-                 ? "Choose a folder in iCloud Drive, and the same one in the Mac app's Cloud saves. The save comes in when the game starts and goes out after each save; a save that is replaced is kept in save-backups."
++                 ? "เลือกโฟลเดอร์เดียวกับที่ใช้ในแอปบน Mac เกมจะโหลดเซฟเมื่อเริ่มและอัปโหลดหลังบันทึก เซฟที่ถูกแทนที่จะเก็บใน save-backups"
+                  : note)
+         }
+         .onAppear(perform: refresh)
+@@ -59,7 +59,7 @@ private struct CloudSavesSection: View {
+         var stale: ObjCBool = false
+         folder = dm_cloud_saves_path(&stale) ?? ""
+         if stale.boolValue && folder.isEmpty {
+-            note = "The folder you chose before is no longer readable. Please choose it again."
++            note = "เปิดโฟลเดอร์เดิมไม่ได้ โปรดเลือกใหม่"
+         }
+     }
+ }
+@@ -125,18 +125,18 @@ private struct LauncherView: View {
+         .confirmationDialog(SaveSyncReport.chooseTitle, isPresented: isAsking(.choose), titleVisibility: .visible, presenting: report) { r in
+             Button(r.localLabel(here: "iPhone")) { go(r.localChoice) }
+             Button(r.cloudLabel) { go(r.cloudChoice) }
+-            Button("Cancel", role: .cancel) {}
++            Button("ยกเลิก", role: .cancel) {}
+         } message: { r in Text(r.chooseMessage(here: "iPhone")) }
+         .confirmationDialog(SaveSyncReport.unreadableTitle, isPresented: isAsking(.unreadable), titleVisibility: .visible, presenting: report) { r in
+-            Button("Play This iPhone's Save") { go("offline") }   // the mount does not wait for the cloud again
+-            Button("Try Again") { DispatchQueue.main.async { start() } }
+-            Button("Cancel", role: .cancel) {}
++            Button("เล่นด้วยเซฟบน iPhone เครื่องนี้") { go("offline") }   // the mount does not wait for the cloud again
++            Button("ลองอีกครั้ง") { DispatchQueue.main.async { start() } }
++            Button("ยกเลิก", role: .cancel) {}
+         } message: { r in Text(r.unreadableMessage(here: "iPhone")) }
+         .confirmationDialog(SaveSyncReport.missingTitle, isPresented: isAsking(.missing), titleVisibility: .visible, presenting: report) { r in
+-            Button("Try Again") { DispatchQueue.main.async { start() } }
+-            Button("Play Without Sending") { go("offline") }   // this iPhone's save, not sent: the next start compares again
++            Button("ลองอีกครั้ง") { DispatchQueue.main.async { start() } }
++            Button("เล่นโดยไม่อัปโหลดเซฟ") { go("offline") }   // this iPhone's save, not sent: the next start compares again
+             Button(r.sendLabel(here: "iPhone"), role: .destructive) { go(r.localChoice) }   // local:none
+-            Button("Cancel", role: .cancel) {}
++            Button("ยกเลิก", role: .cancel) {}
+         } message: { r in Text(r.missingMessage(here: "iPhone")) }
+         .task {
+             while !Task.isCancelled {
+@@ -156,9 +156,9 @@ private struct LauncherView: View {
+                     .clipShape(RoundedRectangle(cornerRadius: size * 22 / 96))
+                     .accessibilityHidden(true)
+             }
+-            Text((info("CFBundleDisplayName") as? String) ?? "Game")
++            Text((info("CFBundleDisplayName") as? String) ?? "เกม")
+                 .font(.title.weight(.bold)).multilineTextAlignment(.center)
+-            Text("Version \((info("CFBundleShortVersionString") as? String) ?? "")")
++            Text("เวอร์ชัน \((info("CFBundleShortVersionString") as? String) ?? "")")
+                 .font(.callout).foregroundStyle(.secondary)
+             playButton
+         }
+@@ -166,19 +166,22 @@ private struct LauncherView: View {
  
      private var settingsList: some View {
          List {
@@ -12,7 +101,23 @@ index 86daf73..a64330d 100644
              ForEach(m.sections, id: \.self) { section in
                  let rows = m.rows(in: section)
                  if !rows.isEmpty {
-@@ -187,16 +190,53 @@ private struct LauncherView: View {
+-                    Section(section) {
++                    Section(["Game": "เกม", "Controls": "การควบคุม", "Performance": "ประสิทธิภาพ"][section] ?? section) {
+                         ForEach(rows) { SettingRow(s: $0, m: m) }
+                     }
+                 }
+             }
+             Section {
+-                Button("Reset to tested defaults") { m.reset() }
++                Button("คืนค่าที่ผ่านการทดสอบ") { m.reset() }
+                     .disabled(!m.changed)
+             } footer: {
+-                Text("Brings back all settings this game was tested with.")
++                Text("คืนการตั้งค่าเกมเป็นค่าที่ใช้ทดสอบ")
+             }
+             // The background save check reads the selected folder until it returns.
+             CloudSavesSection(checking: checking)
+@@ -187,23 +190,66 @@ private struct LauncherView: View {
              }
              Section {
                  HStack {
@@ -33,19 +138,25 @@ index 86daf73..a64330d 100644
  
 +    private var graphicsPresets: some View {
 +        Section {
-+            Button("Battery Saver · 30 FPS") {
++            Button("เน้นเฟรมนิ่ง · 540p / 30 FPS") {
 +                applyGraphicsPreset(fps: "30", output: "540", upscale: "off", filtering: "0")
 +            }
-+            Button("Balanced · 30 FPS") {
++            Button("สมดุล · 30 FPS") {
 +                applyGraphicsPreset(fps: "30", output: "720", upscale: "off", filtering: "2")
 +            }
-+            Button("Performance · 60 FPS") {
++            Button("ภาพคมชัด · 1080p / 30 FPS") {
++                applyGraphicsPreset(fps: "30", output: "1080", upscale: "off", filtering: "2")
++            }
++            Button("เน้นเฟรมเรต · 540p / 60 FPS") {
++                applyGraphicsPreset(fps: "60", output: "540", upscale: "off", filtering: "0")
++            }
++            Button("สมดุลภาพและเฟรมเรต · 720p / 60 FPS") {
 +                applyGraphicsPreset(fps: "60", output: "720", upscale: "off", filtering: "0")
 +            }
 +        } header: {
-+            Text("Graphics and Frame Rate")
++            Text("ภาพและเฟรมเรต")
 +        } footer: {
-+            Text("Presets apply the next time you press Play. FPS is a target.")
++            Text("ชุดการตั้งค่าจะเริ่มใช้เมื่อกดเล่น หาก 60 FPS แกว่งให้ลองโหมดเน้นเฟรมนิ่ง")
 +        }
 +    }
 +
@@ -65,5 +176,15 @@ index 86daf73..a64330d 100644
 +    }
 +
      @ViewBuilder var playButton: some View {
-         let button = Button(action: start) { Text("Play").font(.title3.weight(.semibold)).frame(maxWidth: 220) }.controlSize(.large).disabled(checking)
+-        let button = Button(action: start) { Text("Play").font(.title3.weight(.semibold)).frame(maxWidth: 220) }.controlSize(.large).disabled(checking)
++        let button = Button(action: start) { Text("เล่น").font(.title3.weight(.semibold)).frame(maxWidth: 220) }.controlSize(.large).disabled(checking)
          if #available(iOS 26.0, *) { button.buttonStyle(.glassProminent) } else { button.buttonStyle(.borderedProminent) }
+         if checking {
+             VStack(spacing: 6) {
+-                HStack(spacing: 6) { ProgressView(); Text("Checking the cloud save…").font(.callout).foregroundStyle(.secondary) }
+-                Button("Play Without It") { check += 1; go("offline") }.font(.callout)
++                HStack(spacing: 6) { ProgressView(); Text("กำลังตรวจเซฟบน iCloud…").font(.callout).foregroundStyle(.secondary) }
++                Button("เล่นโดยไม่รอเซฟบน iCloud") { check += 1; go("offline") }.font(.callout)
+             }
+         }
+     }

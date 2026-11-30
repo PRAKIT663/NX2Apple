@@ -56,6 +56,22 @@ jobs:
         run: python integration/tools/activation/apply_ios_preferences.py engine
       - name: Apply terrain rendering diagnostics
         run: git -C engine apply ../integration/tools/activation/dragon-ball-terrain-diagnostic.patch
+      - name: Compile-check iOS controls before downloading game files
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/dragon-ball-touch"
+          cat > "$RUNNER_TEMP/dragon-ball-touch/game_profile.h" <<'EOF'
+          #define DM_GAME_ID "010035F022078000"
+          #define DM_GAME_PAD_LAYOUT 1
+          #define DM_GAME_MEM_ALIAS 0x10000000ull
+          EOF
+          xcrun --sdk iphoneos clang -target arm64-apple-ios18.0 \
+            -isysroot "$(xcrun --sdk iphoneos --show-sdk-path)" \
+            -fobjc-arc -fsyntax-only -I engine/dm/host -I "$RUNNER_TEMP/dragon-ball-touch" \
+            engine/dm/ios/Sources/DmGamepad.m
+          xcrun --sdk iphoneos swiftc -frontend -parse engine/dm/ios/Sources/Launcher.swift
+          git -C engine diff --check
       - name: Download files and verify game metadata
         env:
           GAME_URL: ${{ secrets.game_url }}

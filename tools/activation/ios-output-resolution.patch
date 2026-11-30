@@ -1,5 +1,5 @@
 diff --git a/dm/ios/Sources/front_ios.m b/dm/ios/Sources/front_ios.m
-index d71559a..3c24077 100644
+index d71559a..3e1ad1e 100644
 --- a/dm/ios/Sources/front_ios.m
 +++ b/dm/ios/Sources/front_ios.m
 @@ -8,6 +8,8 @@
@@ -32,3 +32,17 @@ index d71559a..3c24077 100644
      if (!CGSizeEqualToSize(l.drawableSize, px)) { l.drawableSize = px; dm_fstep_settle(); }
  }
  @end
+@@ -318,6 +330,13 @@ void front_picture_shape(int w, int h) {   // front.h: the views take the presen
+ // dock (the operation mode change notification); while a TV shows the picture the game stays docked, and the choice applies when the TV is unplugged
+ bool dm_setting_live(const char *env, const char *value) {
+     if (!env || !g_root.game) return false;
++    if (!strcmp(env, "DM_OUTPUT_SCALE")) {
++        if (value) {
++            [g_root.game setNeedsLayout];
++            LOG("front end: output resolution %s (in-game menu)", value);
++        }
++        return true;
++    }
+     if (!strcmp(env, "DM_PICTURE_FIT")) {
+         if (value) { g_root.fill = dm_picture_fill(value); [g_root.view setNeedsLayout]; LOG("front end: picture %s (in-game menu)", g_root.fill ? "Fill" : "Fit"); }
+         return true;
