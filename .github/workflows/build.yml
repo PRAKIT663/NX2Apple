@@ -60,7 +60,9 @@ jobs:
         uses: actions/checkout@v4
         with:
           path: .activation-integration
-          sparse-checkout: tools/activation
+          sparse-checkout: |
+            tools/activation
+            tools/ios_shader_repack
           persist-credentials: false
 
       - name: Apply Demon Slayer 2 activation gate
@@ -76,6 +78,7 @@ jobs:
           set -euo pipefail
           git apply --check .activation-integration/tools/activation/combat-touch-icons.patch
           git apply .activation-integration/tools/activation/combat-touch-icons.patch
+          python3 .activation-integration/tools/activation/apply_ds2_display.py .
           mkdir -p "$RUNNER_TEMP/demon-slayer-touch"
           cat > "$RUNNER_TEMP/demon-slayer-touch/game_profile.h" <<'EOF'
           #define DM_GAME_ID "0100AD80208A8000"
@@ -708,8 +711,32 @@ jobs:
           echo "IPA successfully created: $OUTPUT"
           ls -lh "$OUTPUT"
 
+      - name: Separate Demon Slayer 2 signing IPA and matching game files
+        if: success() && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/experiment/demon-slayer-2' && !inputs.preflight_only
+        run: python3 .activation-integration/tools/ios_shader_repack/externalize_assets.py "$RUNNER_TEMP/NxNative.ipa"
+
+      - name: Upload Demon Slayer 2 Slim IPA
+        if: success() && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/experiment/demon-slayer-2' && !inputs.preflight_only
+        uses: actions/upload-artifact@v4
+        with:
+          name: DemonSlayer2-Slim-IPA
+          path: ${{ runner.temp }}/DemonSlayer2-Slim.ipa
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Upload matching Demon Slayer 2 game and shader data
+        if: success() && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/experiment/demon-slayer-2' && !inputs.preflight_only
+        uses: actions/upload-artifact@v4
+        with:
+          name: DemonSlayer2-Game-Data
+          path: ${{ runner.temp }}/game-data/
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7
+
       - name: Upload IPA
-        if: success() && github.event_name == 'workflow_dispatch' && (github.ref != 'refs/heads/experiment/demon-slayer-2' || !inputs.preflight_only)
+        if: success() && github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/experiment/demon-slayer-2'
         uses: actions/upload-artifact@v4
         with:
           name: NxNative-IPA-${{ inputs.device == 'iPhone 15 or older (BC fallback)' && 'BC-Fallback' || 'Standard' }}

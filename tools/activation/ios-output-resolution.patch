@@ -1,0 +1,45 @@
+diff --git a/dm/ios/Sources/front_ios.m b/dm/ios/Sources/front_ios.m
+index d71559a..8bb7b5c 100644
+--- a/dm/ios/Sources/front_ios.m
++++ b/dm/ios/Sources/front_ios.m
+@@ -8,6 +8,8 @@
+ #import <Metal/Metal.h>
+ #import <AVFAudio/AVFAudio.h>
+ #include <errno.h>
++#include <math.h>
++#include <stdlib.h>
+ #include <stdatomic.h>   // g_screen_hz: read on the main thread, used from the render thread (front_screen_max_fps)
+ #include "front.h"
+ #include "hle.h"
+@@ -61,9 +63,16 @@ static void front_ios_audio_watch(void);
+     UIScreen *screen = self.window.windowScene.screen;
+     CGFloat scale = screen ? screen.nativeScale : MAX(self.traitCollection.displayScale, 1);
+     if (self.maxPixelWidth > 0) scale = MIN(scale, self.maxPixelWidth / MAX(self.bounds.size.width, 1));
++    const char *quality = getenv("DM_OUTPUT_SCALE");
++    // Values are height caps for a landscape drawable. Fit/Fill keeps its aspect.
++    int cap = quality ? atoi(quality) : 0;
++    CGFloat shortSide = MIN(self.bounds.size.width, self.bounds.size.height);
++    if ((cap == 540 || cap == 720 || cap == 860 || cap == 1080) && shortSide > 0)
++        scale = MIN(scale, cap / shortSide);
+     l.contentsScale = scale;
+     screen_refresh();   // an iPad window moved to another display lays out again (the display scale trait above)
+-    CGSize px = CGSizeMake(self.bounds.size.width * l.contentsScale, self.bounds.size.height * l.contentsScale);
++    CGSize px = CGSizeMake(round(self.bounds.size.width * scale), round(self.bounds.size.height * scale));
++    if (px.width < 1 || px.height < 1) return;
+     if (!CGSizeEqualToSize(l.drawableSize, px)) { l.drawableSize = px; dm_fstep_settle(); }
+ }
+ @end
+@@ -318,6 +327,13 @@ void front_picture_shape(int w, int h) {   // front.h: the views take the presen
+ // dock (the operation mode change notification); while a TV shows the picture the game stays docked, and the choice applies when the TV is unplugged
+ bool dm_setting_live(const char *env, const char *value) {
+     if (!env || !g_root.game) return false;
++    if (!strcmp(env, "DM_OUTPUT_SCALE")) {
++        if (value) {
++            [g_root.game setNeedsLayout];
++            LOG("front end: output resolution %s (in-game menu)", value);
++        }
++        return true;
++    }
+     if (!strcmp(env, "DM_PICTURE_FIT")) {
+         if (value) { g_root.fill = dm_picture_fill(value); [g_root.view setNeedsLayout]; LOG("front end: picture %s (in-game menu)", g_root.fill ? "Fill" : "Fit"); }
+         return true;
