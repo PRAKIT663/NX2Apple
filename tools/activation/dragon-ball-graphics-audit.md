@@ -23,3 +23,10 @@ These changes do not implement a GPU BC6H/BC7 decoder, reverse alias synchroniza
 ## Device verification
 
 Use the same scene, resolution, graphics preset, camera and IPA/code revision on each device. Compare the terrain first on A14 and A16, then ensure A18 Pro still uses its working native path. Check near/far mip transitions, grass/leaf alpha, texture normal maps, and HDR lighting. Test repeated scene transitions to detect stale textures or memory growth. Record median FPS, frame-time spikes and memory before/after rather than judging from a single screenshot. Capture the bounded `[dbz-terrain]` GPU replay/alias/writeback messages and remaining writeback misses. Use `DM_NVN_BC_ALIAS=0` only as a controlled developer A/B comparison. No hardware result is implied by a green preflight.
+
+## Performance controls
+
+- Prepare known shaders and pipelines before frame one (the existing engine prewarm path), with automatic concurrency limited to two jobs on no-BC iPhones. Optional persistent Metal 4 pipeline archives and whole-set prebuilding remain separate opt-in features, since they can increase memory use. The frame-rate preset no longer silently resets the user's archive or console-mode selection.
+- Allow the adaptive hold logic to cap intentional waits at two 60-Hz vsyncs (30 Hz), without forcing the game to claim that it actually renders at 30 FPS. The original limit can be selected, and hold-off remains available. The 120 Hz timing-base conversion and existing rules for 30, 40, and 120 FPS are preserved.
+- The independent internal render scale requires an actual `RENDER_SCALE` fixup. This pinned profile has not demonstrated one, so its UI explains the distinction; handheld/docked mode remains the supported game-controlled internal resolution choice. Do not advertise a fake internal-resolution slider or scale arbitrary Metal targets.
+- Compare cold/warm launch times, memory and 30/60 FPS p95 on a physical A16 device. No new archive or prewarm asset is embedded in the slim installer.

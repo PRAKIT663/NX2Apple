@@ -66,6 +66,8 @@ jobs:
           git -C engine apply ../integration/tools/activation/dragon-ball-bc-exact-mips.patch
           python integration/tools/activation/test_bc_replay.py engine
           python integration/tools/activation/test_bc_exact_mips.py engine
+          python integration/tools/activation/apply_dragon_performance.py engine
+          python integration/tools/activation/test_dragon_performance.py engine
       - name: Compile-check iOS controls before downloading game files
         shell: bash
         run: |

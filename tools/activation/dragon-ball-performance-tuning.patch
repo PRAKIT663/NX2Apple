@@ -1,0 +1,80 @@
+--- a/dm/gfx/nvn/nvn_mtl.m
++++ b/dm/gfx/nvn/nvn_mtl.m
+@@ -14373,9 +14373,21 @@
+         else v = (e && !strcmp(e, "1")) || front_metal_layer() != NULL; }
+     return v;
+ }
++// Concurrency for shader preparation on constrained fallback GPUs. Keep
++// native BC devices and the existing background policy unchanged.
++static int fallback_prepare_workers(int requested, int available) {
++    if (requested <= 0) return available < 2 ? 1 : 2;
++    return requested > 4 ? 4 : requested;
++}
+ static int prepare_workers(void) {
+-    const char *e = getenv("DM_PSO_PREPARE_THREADS"); int n = e ? atoi(e) : 0;
++    const char *e = getenv("DM_PSO_PREPARE_THREADS"); int requested = e ? atoi(e) : 0, n = requested;
+     if (n <= 0) { size_t sz = sizeof n; if (sysctlbyname("hw.activecpu", &n, &sz, NULL, 0) || n < 2) n = 2; }
++#if TARGET_OS_IPHONE
++    if (no_bc()) {
++        n = fallback_prepare_workers(requested, n);
++        static int logged; if (!logged++) MLOG("fallback shader preparation: %d workers (requested %d)", n, requested);
++    }
++#endif
+     return n;
+ }
+ static void warm_prepare(NSArray<WarmTask *> *tasks, long lines) {
+--- a/dm/gfx/nvn/hle_nvn.c
++++ b/dm/gfx/nvn/hle_nvn.c
+@@ -3257,13 +3257,27 @@
+ // The longest hold the frame step may give at cap c (nvn_fstep_next's kmax), and why it may go no higher, for the log: a 30 fps cap's display link runs at 30 Hz, where a hold of 3
+ // would take two ticks (66.7 ms), so it holds 2 and late frames are shown at the next vsync instead (nvn_fstep.h fine). fps_hold decides first at every target: off keeps kmax at
+ // the cap's vsyncs (1 tick at 120, 2 when capped to 60); on keeps the 120 rule, where three late frames step down to 60 so games that step by their target keep real speed
++// Optional limit on intentional adaptive holds, not an FPS guarantee.
++// Two 60-Hz ticks are 30 Hz; on a 120-Hz timing base that is four ticks.
++static int fstep_limit_hold(int kmin, int kv, int normal, int limit) {
++    if (limit != 2 || kv <= 0) return normal;
++    int ceiling = 2 * kv;
++    if (ceiling < kmin) ceiling = kmin;
++    return normal < ceiling ? normal : ceiling;
++}
+ static int fstep_kmax(int c, const char **why) {
+     int t120 = fstep_t120(), kv = t120 ? 2 : 1, kmin = fstep_hz() / c;
+     if (!fstep_hold()) { *why = "fps_hold off: frames are not held longer than the cap's vsyncs"; return kmin; }
+     if (fps_high()) { *why = "120 fps: the game steps by its target, so a late frame steps down to 60 and no further"; return 2; }
+     if (c == 40 && t120) { *why = "at 40 fps the hold falls back one tick to 30 fps (4 ticks of 1/120 s) and no further"; return 4; }
+     if (kmin >= 2 * kv) { *why = "the 30 fps cap's display link runs at 30 Hz, where a hold of 3 would take 66.7 ms; late frames are shown at the next vsync of a 60 Hz link instead"; return 2 * kv; }
+-    *why = "the games' own interval logic uses 1-3"; return FSTEP_MAX * kv;
++    int normal = FSTEP_MAX * kv;
++    static int limit = -1;
++    if (limit < 0) { const char *e = getenv("DM_FPS_HOLD_LIMIT"); limit = e && !strcmp(e, "2") ? 2 : 0; }
++    int capped = fstep_limit_hold(kmin, kv, normal, limit);
++    *why = capped < normal ? "bounded adaptive hold (DM_FPS_HOLD_LIMIT=2): no intentional hold below 30 fps"
++                           : "the games' own interval logic uses 1-3";
++    return capped;
+ }
+ // Once per present, before this frame's period is taken: the time since the previous frame's start (shown) and the frame's cost decide this frame's hold and the next frame's step.
+ // Cost = max(CPU: the time between the frames' starts without the pacing wait, GPU: the latest finished frame's GPU time), in vsyncs (ticks of 1/120 s at 120 fps and with t120)
+--- a/dm/ios/Sources/Launcher.swift
++++ b/dm/ios/Sources/Launcher.swift
+@@ -224,15 +224,18 @@
+         } header: {
+             Text("ภาพและเฟรมเรต")
+         } footer: {
+-            Text("ชุดการตั้งค่าจะเริ่มใช้เมื่อกดเล่น หาก 60 FPS แกว่งให้ลองโหมดเน้นเฟรมนิ่ง")
++            Text("ชุดการตั้งค่าจะเริ่มใช้เมื่อกดเล่น หาก 60 FPS แกว่งให้ลองโหมดเน้นเฟรมนิ่ง ค่าที่ตั้งในส่วน Shader และโหมดคอนโซลจะไม่ถูกเปลี่ยน")
++            if m.values["DM_RENDER_SCALE"] == nil {
++                Text("รุ่นนี้ยังไม่มีสเกลเรนเดอร์ภายในที่รองรับโดยตรง เลือกโหมดพกพาเพื่อลดภาระตามที่เกมรองรับ ค่าความละเอียด 540p / 720p / 1080p ด้านบนเป็นภาพขาออกเท่านั้น")
++            }
+         }
+     }
+ 
+     private func applyGraphicsPreset(fps: String, output: String, upscale: String, filtering: String) {
+         let choices = [
+-            "DM_FPS_TARGET": fps, "DM_OUTPUT_SCALE": output, "DM_OPMODE": "0",
++            "DM_FPS_TARGET": fps, "DM_OUTPUT_SCALE": output,
+             "DM_PRESENT_UPSCALE": upscale, "DM_NVN_ANISO": filtering,
+-            "DM_PSO_MTL4": "0", "DM_NVN_MEM_PRESSURE": "1",
++            "DM_NVN_MEM_PRESSURE": "1",
+         ]
+         var updated = m.values
+         for setting in m.settings {

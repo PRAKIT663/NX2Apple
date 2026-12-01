@@ -24,6 +24,9 @@ on:
       - 'tools/activation/test_bc_replay.py'
       - 'tools/activation/dragon-ball-bc-exact-mips.patch'
       - 'tools/activation/test_bc_exact_mips.py'
+      - 'tools/activation/apply_dragon_performance.py'
+      - 'tools/activation/dragon-ball-performance-tuning.patch'
+      - 'tools/activation/test_dragon_performance.py'
 
 permissions:
   contents: read
@@ -70,6 +73,8 @@ jobs:
           git -C engine apply ../activation-integration/tools/activation/dragon-ball-bc-exact-mips.patch
           python3 activation-integration/tools/activation/test_bc_replay.py engine
           python3 activation-integration/tools/activation/test_bc_exact_mips.py engine
+          python3 activation-integration/tools/activation/apply_dragon_performance.py engine
+          python3 activation-integration/tools/activation/test_dragon_performance.py engine
           mkdir -p "$RUNNER_TEMP/dragon-ball-touch"
           cat > "$RUNNER_TEMP/dragon-ball-touch/game_profile.h" <<'EOF'
           #define DM_GAME_ID "010035F022078000"
@@ -102,6 +107,14 @@ jobs:
           assert rows["DM_OUTPUT_SCALE"]["default"] == "720", rows["DM_OUTPUT_SCALE"]
           assert {"0", "540", "720", "1080"} == {v for v, _ in rows["DM_OUTPUT_SCALE"]["options"]}
           assert rows["DM_NVN_MEM_PRESSURE"]["default"] == "1", rows["DM_NVN_MEM_PRESSURE"]
+          assert rows["DM_PSO_PREPARE"]["default"] == "1"
+          assert rows["DM_PSO_PREPARE_THREADS"]["default"] == "0"
+          assert rows["DM_PSO_MTL4"]["default"] == "0"
+          assert rows["DM_PSO_PREBUILD"]["default"] == "0"
+          assert rows["DM_FPS_HOLD_LIMIT"]["default"] == "2"
+          assert rows["DM_FPS_HOLD_LIMIT"]["needs"] == "DM_FPS_HOLD=on"
+          assert "DM_RENDER_SCALE" not in rows, "Never advertise internal scaling without a fixup"
+
           assert {"0", "2", "4", "8", "16"} == {v for v, _ in rows["DM_NVN_ANISO"]["options"]}
           PY
           git -C engine diff --check
