@@ -1,0 +1,1 @@
+Original protected-data test fixture. No game assets.
