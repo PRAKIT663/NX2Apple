@@ -31,6 +31,28 @@ jobs:
           sdk="$(xcrun --sdk iphoneos --show-sdk-path)"
           xcrun --sdk iphoneos swiftc -typecheck -target arm64-apple-ios18.0 -sdk "$sdk" \
             "$src/ProtectedDataReader.swift" "$src/ProtectedDataSession.swift" "$src/ProtectedDataNativeBridge.swift"
+      - name: Build unsigned standalone protected-data demo for iPhone
+        run: |
+          set -euo pipefail
+          src="$PWD/tools/activation/protected-data"
+          app="$RUNNER_TEMP/demo/Payload/ProtectedDataDemo.app"
+          sdk="$(xcrun --sdk iphoneos --show-sdk-path)"
+          mkdir -p "$app"
+          cp "$src/DemoInfo.plist" "$app/Info.plist"
+          cp "$src/demo/example.nxdata" "$app/example.nxdata"
+          plutil -lint "$app/Info.plist"
+          xcrun --sdk iphoneos swiftc -parse-as-library -O -target arm64-apple-ios26.0 -sdk "$sdk" \
+            -framework SwiftUI -framework UIKit -framework Foundation -framework CryptoKit \
+            "$src/ProtectedDataReader.swift" "$src/ProtectedDataSession.swift" "$src/ProtectedDataNativeBridge.swift" "$src/ProtectedDataDemoApp.swift" \
+            -o "$app/ProtectedDataDemo"
+          cd "$RUNNER_TEMP/demo"
+          zip -X -q -r "$RUNNER_TEMP/ProtectedDataDemo.ipa" Payload
+          unzip -t "$RUNNER_TEMP/ProtectedDataDemo.ipa"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Protected-Data-Demo-Unsigned-IPA
+          path: ${{ runner.temp }}/ProtectedDataDemo.ipa
+          if-no-files-found: error
       - name: Package source for authorized data
         run: |
           cd tools/activation
