@@ -48,7 +48,48 @@ def generate(program):
     return "\n".join(out) + "\n"
 
 
+# V2 is a fixed, original fixture, not a general control-flow or PE loader.
+# The loop count is derived from three input bits, hence 1..8 iterations.
+def generate_v2():
+    out = [
+        ".text", ".p2align 2", ".globl _aot_v2_eval", "_aot_v2_eval:",
+        "    stp x29, x30, [sp, #-16]!", "    mov x29, sp",
+        "    stp x19, x20, [sp, #-16]!", "    stp x21, x22, [sp, #-16]!",
+        "    sub sp, sp, #32", "    stp xzr, xzr, [sp]", "    stp xzr, xzr, [sp, #16]",
+        "    mov w19, w0", "    and w20, w0, #7", "    add w20, w20, #1",
+        "    mov w21, #0", "    movz w22, #65535", "    movk w22, #32767, lsl #16",
+        "Lv2_loop:", "    str w19, [sp, x21, lsl #2]",
+        "    adds w19, w19, w22", "    b.cc Lv2_no_carry",
+        "    eor w19, w19, #1", "    b Lv2_parity",
+        "Lv2_no_carry:", "    add w19, w19, w21",
+        "Lv2_parity:", "    tbnz w19, #0, Lv2_odd",
+        "    mov w0, w19", "    mov w1, #3", "    bl _aot_fallback_rotate",
+        "    mov w19, w0", "    b Lv2_next",
+        "Lv2_odd:", "    ldr w1, [sp, x21, lsl #2]", "    eor w19, w19, w1",
+        "Lv2_next:", "    add w21, w21, #1", "    cmp w21, w20", "    b.lo Lv2_loop",
+        "    sub w21, w20, #1", "    ldr w1, [sp, x21, lsl #2]", "    eor w0, w19, w1",
+        "    add sp, sp, #32", "    ldp x21, x22, [sp], #16",
+        "    ldp x19, x20, [sp], #16", "    ldp x29, x30, [sp], #16", "    ret",
+    ]
+    # Pack CF, ZF, SF, OF, AF, PF into bits 0..5. AArch64 subtraction's
+    # carry means no borrow, so invert it for the x86 SUB carry flag.
+    for name, instr, carry in [("add", "adds", "cs"), ("sub", "subs", "cc")]:
+        out += [".p2align 2", f".globl _aot_flags_{name}", f"_aot_flags_{name}:",
+                f"    {instr} w2, w0, w1", f"    cset w3, {carry}",
+                "    cset w4, eq", "    orr w3, w3, w4, lsl #1",
+                "    cset w4, mi", "    orr w3, w3, w4, lsl #2",
+                "    cset w4, vs", "    orr w3, w3, w4, lsl #3",
+                "    eor w4, w0, w1", "    eor w4, w4, w2",
+                "    ubfx w4, w4, #4, #1", "    orr w3, w3, w4, lsl #4",
+                "    and w4, w2, #255", "    eor w4, w4, w4, lsr #4",
+                "    eor w4, w4, w4, lsr #2", "    eor w4, w4, w4, lsr #1",
+                "    mvn w4, w4", "    and w4, w4, #1", "    orr w0, w3, w4, lsl #5", "    ret"]
+    out += [".p2align 2", ".globl _aot_v2_float", "_aot_v2_float:",
+            "    fmul d0, d0, d1", "    fadd d0, d0, d1", "    ret"]
+    return "\n".join(out) + "\n"
+
+
 if __name__ == "__main__":
     if len(sys.argv) != 2:
         raise SystemExit("usage: generate.py output.S")
-    Path(sys.argv[1]).write_text(generate(PROGRAM))
+    Path(sys.argv[1]).write_text(generate(PROGRAM) + generate_v2())

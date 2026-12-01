@@ -5,6 +5,8 @@ import Foundation
 final class AOTProbeModel: ObservableObject {
     @Published var status = "Ready"
     @Published var matched = "—"
+    @Published var flags = "—"
+    @Published var floating = "—"
     @Published var aotTime = "—"
     @Published var referenceTime = "—"
     @Published var checksum = "—"
@@ -18,6 +20,8 @@ final class AOTProbeModel: ObservableObject {
             await Task.yield()
             let result = Self.measure()
             matched = result.matched
+            flags = result.flags
+            floating = result.floating
             aotTime = result.aot
             referenceTime = result.reference
             checksum = result.checksum
@@ -26,28 +30,34 @@ final class AOTProbeModel: ObservableObject {
         }
     }
 
-    private static func measure() -> (ok: Bool, matched: String, aot: String, reference: String, checksum: String) {
+    private static func measure() -> (ok: Bool, matched: String, flags: String, floating: String, aot: String, reference: String, checksum: String) {
         var state: UInt32 = 42
         let cases = 10_000
-        for index in 0..<cases {
+        var integerMatches = 0
+        var flagMatches = 0
+        var floatMatches = 0
+        for _ in 0..<cases {
             state = state &* 1664525 &+ 1013904223
-            if aot_eval(state) != reference_eval(state) {
-                return (false, "\(index)/\(cases)", "—", "—", "Mismatch")
+            let other = state &* 22695477 &+ 1
+            if aot_eval(state) == reference_eval(state) && aot_v2_eval(state) == reference_v2_eval(state) {
+                integerMatches += 1
             }
+            if aot_flags_add(state, other) == reference_flags_add(state, other) { flagMatches += 1 }
+            if aot_flags_sub(state, other) == reference_flags_sub(state, other) { flagMatches += 1 }
+            let x = Double(state & 0xffff) / 8 - 4096
+            let y = Double(other & 0x7ff) / 16 - 64
+            if aot_v2_float(x, y) == reference_v2_float(x, y) { floatMatches += 1 }
         }
         let loops = 200_000
         var aotSum: UInt64 = 0
         var referenceSum: UInt64 = 0
         let start = DispatchTime.now().uptimeNanoseconds
-        for i in 0..<loops {
-            aotSum = aotSum &+ UInt64(aot_eval(UInt32(i)))
-        }
+        for i in 0..<loops { aotSum = aotSum &+ UInt64(aot_v2_eval(UInt32(i))) }
         let middle = DispatchTime.now().uptimeNanoseconds
-        for i in 0..<loops {
-            referenceSum = referenceSum &+ UInt64(reference_eval(UInt32(i)))
-        }
+        for i in 0..<loops { referenceSum = referenceSum &+ UInt64(reference_v2_eval(UInt32(i))) }
         let end = DispatchTime.now().uptimeNanoseconds
-        return (aotSum == referenceSum, "\(cases)/\(cases)",
+        return (integerMatches == cases && flagMatches == cases * 2 && floatMatches == cases && aotSum == referenceSum,
+                "\(integerMatches)/\(cases)", "\(flagMatches)/\(cases * 2)", "\(floatMatches)/\(cases)",
                 String(format: "%.3f ms", Double(middle - start) / 1_000_000),
                 String(format: "%.3f ms", Double(end - middle) / 1_000_000),
                 String(aotSum, radix: 16))
@@ -62,13 +72,15 @@ struct HybridAOTProbeApp: App {
             NavigationStack {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 15) {
-                        Text("Hybrid AOT")
+                        Text("Hybrid AOT V2")
                             .font(.largeTitle.bold())
-                        Text("Native ARM64 • synthetic arithmetic only")
+                        Text("Native ARM64 • synthetic control flow and arithmetic")
                             .foregroundStyle(.secondary)
                         metric("Result", model.status)
-                        metric("Matching inputs", model.matched)
-                        metric("AOT · 200,000 calls", model.aotTime)
+                        metric("Integer / bounded memory", model.matched)
+                        metric("ADD / SUB flags", model.flags)
+                        metric("Floating point", model.floating)
+                        metric("V2 AOT · 200,000 calls", model.aotTime)
                         metric("Reference C · 200,000 calls", model.referenceTime)
                         metric("Checksum", model.checksum)
                         Text("This benchmark measures a small original program, not x86 game speed. Both timed paths run natively on ARM64.")

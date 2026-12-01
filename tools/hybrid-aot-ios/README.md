@@ -10,3 +10,13 @@ an unsigned iOS 26+ diagnostic app. On an iPhone the app validates another
 10,000 inputs and reports timings for two native ARM64 paths. These times
 do not predict emulated Windows game performance. Normal Apple signing is
 required for device installation.
+
+## V2
+
+V2 adds a fixed one-to-eight iteration loop, carry-dependent branches,
+eight initialized scratch words, ABI-preserved registers around a compiled
+fallback call, the six ADD/SUB status flags (CF, ZF, SF, OF, AF, PF), and a
+double-precision multiply/add fixture. The independent native C reference
+checks every result with edge and pseudorandom inputs. This is still a
+fixed synthetic demonstration, not a general x86 translator. It does not
+implement arbitrary guest memory, x87/SSE, Windows DLLs or executable loading.
