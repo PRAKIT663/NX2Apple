@@ -61,7 +61,9 @@ jobs:
       - name: Preserve original BC blocks on fallback uploads
         run: |
           git -C engine apply ../integration/tools/activation/dragon-ball-bc-upload-writeback.patch
+          git -C engine apply ../integration/tools/activation/dragon-ball-bc-replay.patch
           python integration/tools/activation/test_bc_upload_writeback.py engine
+          python integration/tools/activation/test_bc_replay.py engine
       - name: Compile-check iOS controls before downloading game files
         shell: bash
         run: |

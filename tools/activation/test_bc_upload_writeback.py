@@ -36,7 +36,7 @@ class BCUploadTests(unittest.TestCase):
 
     def test_helper_preserves_region_and_stride(self):
         start = self.source.index("static void bc_fallback_store_upload(")
-        end = self.source.index("static void copy_b2t(", start)
+        end = self.source.index("\n}\n", start) + 3
         helper = self.source[start:end]
         harness = r'''
 #include <assert.h>

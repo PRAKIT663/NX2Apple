@@ -1,0 +1,22 @@
+# iOS fallback graphics audit
+
+Scope: pinned renderer `mianmuhammadse/nxnative-nobc@634829096267587aed7a578cdcc2ea72ed77ecd8`, on devices lacking native BC. The reported symptom is missing/dark terrain and grass on A14/A16, with the same older app rendering correctly on A18 Pro. This is evidence for testing the fallback path, not proof that every missing pixel has the same cause.
+
+## Changes
+
+- Keep original BC blocks in guest storage after buffer uploads, including ASTC-transcoded and unpacked uploads. Never write unpacked/ASTC bytes into BC storage.
+- Decode a single supported 2D slice of BC1–5 in GPU replay order, behind earlier writes and inline updates. Existing upload-batch decoding uses origin (0,0), replay decoding takes the validated mip and region origin. The GPU ASTC path keeps the original compressed representation where appropriate.
+- For raw integer texture aliases of BC1–5, propagate explicit copied regions to the compressed peer in GPU order, including nonzero mip levels and partial edge blocks. The native alias path stays unchanged. Reverse copies are not attempted from a lossy host representation.
+- Keep RGB DXT1 opaque in CPU and GPU decompression, while RGBA DXT1 retains its punch-through alpha. Preserve the existing ASTC transcoder and format swizzles.
+- Reject undersized CPU decode strides and use aligned temporary blocks for unaligned source/destination addresses. BC6H retains the existing RGBA16F representation and BC7 retains its linear/sRGB format mapping.
+- Cap extra GPU staging per operation and limit new diagnostic output. Keep the existing FPS, resolution, graphics settings, shader data identity and shader translation unchanged.
+
+## Tests and limitations
+
+The preflight tests use synthetic blocks, not game data. They exercise signed BC4/5, BC6H/BC7 format mapping and edge mips, RGB/RGBA BC1 alpha, strides, GPU replay region bounds and source-order contracts. The Xcode runner checks the new replay routines against the iOS Metal SDK and compiles the decoder shader if the offline Metal compiler is present.
+
+These changes do not implement a GPU BC6H/BC7 decoder, reverse alias synchronization, arbitrary image-store dirty-region tracking, or lossless reconstruction of original compressed blocks from an arbitrary decoded texture-to-texture copy. Multi-slice/3D uploads keep their existing fallback. The shader translator, texture eviction and frame scheduler have not been shown to be defective by the available logs. Do not change them speculatively.
+
+## Device verification
+
+Use the same scene, resolution, graphics preset, camera and IPA/code revision on each device. Compare the terrain first on A14 and A16, then ensure A18 Pro still uses its working native path. Check near/far mip transitions, grass/leaf alpha, texture normal maps, and HDR lighting. Test repeated scene transitions to detect stale textures or memory growth. Record median FPS, frame-time spikes and memory before/after rather than judging from a single screenshot. Capture the bounded `[dbz-terrain]` GPU replay/alias/writeback messages and remaining writeback misses. Use `DM_NVN_BC_ALIAS=0` only as a controlled developer A/B comparison. No hardware result is implied by a green preflight.

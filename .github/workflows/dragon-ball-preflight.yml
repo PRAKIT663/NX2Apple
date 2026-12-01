@@ -20,6 +20,8 @@ on:
       - 'tools/activation/dragon-ball-terrain-diagnostic.patch'
       - 'tools/activation/dragon-ball-bc-upload-writeback.patch'
       - 'tools/activation/test_bc_upload_writeback.py'
+      - 'tools/activation/dragon-ball-bc-replay.patch'
+      - 'tools/activation/test_bc_replay.py'
 
 permissions:
   contents: read
@@ -61,7 +63,9 @@ jobs:
           python3 activation-integration/tools/activation/apply_ios_preferences.py engine
           git -C engine apply ../activation-integration/tools/activation/dragon-ball-terrain-diagnostic.patch
           git -C engine apply ../activation-integration/tools/activation/dragon-ball-bc-upload-writeback.patch
+          git -C engine apply ../activation-integration/tools/activation/dragon-ball-bc-replay.patch
           python3 activation-integration/tools/activation/test_bc_upload_writeback.py engine
+          python3 activation-integration/tools/activation/test_bc_replay.py engine
           mkdir -p "$RUNNER_TEMP/dragon-ball-touch"
           cat > "$RUNNER_TEMP/dragon-ball-touch/game_profile.h" <<'EOF'
           #define DM_GAME_ID "010035F022078000"
