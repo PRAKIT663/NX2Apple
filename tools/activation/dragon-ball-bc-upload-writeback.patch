@@ -1,0 +1,40 @@
+--- a/dm/gfx/nvn/nvn_mtl.m
++++ b/dm/gfx/nvn/nvn_mtl.m
+@@ -20081,6 +20081,21 @@
+     if (pf >= MTLPixelFormatEAC_R11Unorm && pf <= MTLPixelFormatETC2_RGB8A1_sRGB) return pf == MTLPixelFormatEAC_RG11Unorm || pf == MTLPixelFormatEAC_RG11Snorm || pf == MTLPixelFormatEAC_RGBA8 || pf == MTLPixelFormatEAC_RGBA8_sRGB ? 16 : 8;
+     return mtl_pf_bytes(pf);
+ }
++// The fallback host texture is not a lossless copy of the guest BC blocks.
++// Preserve the original blocks while the upload source is still available, so
++// a later upload from guest storage does not discard the texture copy.
++static void bc_fallback_store_upload(const p_copy_b2t *c, unsigned level, unsigned layer0,
++                                     int is3d, unsigned nz, uint64_t src, size_t row, size_t img) {
++    uint64_t before = g_gsb_stores;
++    gsb_store_buf(c->tex, level, is3d ? (unsigned)c->r.zoffset : layer0 + (unsigned)c->r.zoffset,
++                  nz, &c->r, src, row, img);
++    static unsigned samples;
++    if (g_gsb_stores != before && samples < 32) {
++        samples++;
++        MLOG("[dbz-terrain] BC source writeback preserved: format=%#x level=%u %dx%dx%u row=%zu image=%zu",
++             (unsigned)c->tex->d.format, level, c->r.width, c->r.height, nz, row, img);
++    }
++}
+ static void copy_b2t(const p_copy_b2t *c, uint32_t size) {
+     if (!c->tex) return;
+     id<MTLTexture> t = tex_mtl_all(c->tex); sparse_gpu_wrote(c->tex); tu_wrote(t);
+@@ -20125,6 +20140,7 @@
+         id<MTL4ComputeCommandEncoder> b = blit();
+         for (int z = 0; z < nz; z++) enc_b_copy_buffer_texture(b, tb, z * aimg, ap, aimg, MTLSizeMake(c->r.width, c->r.height, 1), t, layer0 + c->r.zoffset + z, level, MTLOriginMake(c->r.xoffset, c->r.yoffset, 0));
+         defer_obj_release(tb);
++        bc_fallback_store_upload(c, level, layer0, is3d, (unsigned)nz, sb.gpuAddress + mo, row, img);
+         return;
+     }
+     if (bc_unpack(c->tex->d.format, &upf, &ubpp)) {   // No BC: the compressed blocks in the source are decompressed on the CPU into a temporary buffer, then copied pixel-wise into the decompressed-format texture
+@@ -20138,6 +20154,7 @@
+         if (is3d) enc_b_copy_buffer_texture(b, tb, 0, up, uimg, MTLSizeMake(c->r.width, c->r.height, nz), t, 0, level, MTLOriginMake(c->r.xoffset, c->r.yoffset, c->r.zoffset));
+         else for (int z = 0; z < nz; z++) enc_b_copy_buffer_texture(b, tb, z * uimg, up, uimg, MTLSizeMake(c->r.width, c->r.height, 1), t, layer0 + c->r.zoffset + z, level, MTLOriginMake(c->r.xoffset, c->r.yoffset, 0));
+         defer_obj_release(tb);   // Release after this submit has finished running (and remove from residency)
++        bc_fallback_store_upload(c, level, layer0, is3d, (unsigned)nz, sb.gpuAddress + mo, row, img);
+         return;
+     }
+     // Into Metal's order (rb_copy_shift): converted on the GPU into a staging area of the frame arena, which the blit copies from

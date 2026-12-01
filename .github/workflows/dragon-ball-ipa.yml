@@ -58,6 +58,10 @@ jobs:
         run: python integration/tools/activation/apply_external_shaders.py engine
       - name: Apply terrain rendering diagnostics
         run: git -C engine apply ../integration/tools/activation/dragon-ball-terrain-diagnostic.patch
+      - name: Preserve original BC blocks on fallback uploads
+        run: |
+          git -C engine apply ../integration/tools/activation/dragon-ball-bc-upload-writeback.patch
+          python integration/tools/activation/test_bc_upload_writeback.py engine
       - name: Compile-check iOS controls before downloading game files
         shell: bash
         run: |
