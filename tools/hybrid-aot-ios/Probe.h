@@ -20,4 +20,8 @@ uint32_t v3_check_memory(uint32_t seed);
 uint32_t aot_v5_fixture(uint32_t a, uint32_t b);
 uint32_t reference_v5_fixture(uint32_t a, uint32_t b);
 uint32_t v5_validate(uint64_t *digest);
+uint32_t aot_v6_optimized(uint32_t a, uint32_t b);
+uint32_t aot_v6_stack(uint32_t a, uint32_t b);
+uint32_t reference_v6_stack(uint32_t a, uint32_t b);
+void v6_validate(uint32_t *optMatches, uint32_t *stackMatches, uint64_t *optDigest, uint64_t *stackDigest);
 #endif

@@ -24,6 +24,86 @@ final class AOTProbeModel: ObservableObject {
     @Published var quick = "—"
     @Published var currentThermal = SceneProbe.thermalName(ProcessInfo.processInfo.thermalState)
     @Published var busy = false
+    @Published var v6Status = "Ready"
+    @Published var v6Optimized = "—"
+    @Published var v6Stack = "—"
+    @Published var v6Baseline = "—"
+    @Published var v6Fast = "—"
+    @Published var v6Reference = "—"
+    @Published var v6Speedup = "—"
+
+    func runV6() {
+        guard !busy else { return }
+        refreshThermal()
+        v6Optimized = "—"; v6Stack = "—"; v6Baseline = "—"
+        v6Fast = "—"; v6Reference = "—"; v6Speedup = "—"
+        guard !SceneProbe.tooHot() else {
+            v6Status = "Deferred (thermal limit)"
+            return
+        }
+        busy = true
+        v6Status = "Checking optimized and stack fixtures"
+        Task {
+            await Task.yield()
+            guard !SceneProbe.tooHot() else {
+                v6Status = "Deferred (thermal limit)"
+                busy = false
+                return
+            }
+            var opt: UInt32 = 0, stack: UInt32 = 0
+            var optDigest: UInt64 = 0, stackDigest: UInt64 = 0
+            v6_validate(&opt, &stack, &optDigest, &stackDigest)
+            v6Optimized = "\(opt)/10049 · " + String(format: "%016llx", optDigest)
+            v6Stack = "\(stack)/10049 · " + String(format: "%016llx", stackDigest)
+            let valid = opt == 10049 && stack == 10049
+                && optDigest == 0x36b5a91180562492 && stackDigest == 0x824baa8dea35e1fc
+            v6Status = valid ? "PASS" : "FAIL"
+            if valid {
+                var times = [[Double](), [Double](), [Double]()]
+                var checksum: UInt64?
+                var equal = true
+                // Rotate order to reduce systematic warm-up / frequency bias.
+                for round in 0..<5 {
+                    for offset in 0..<3 {
+                        if SceneProbe.tooHot() { break }
+                        let path = (round + offset) % 3
+                        let sample = Self.v6Time(path)
+                        times[path].append(sample.0)
+                        if let prior = checksum { equal = equal && prior == sample.1 }
+                        else { checksum = sample.1 }
+                    }
+                    if SceneProbe.tooHot() { break }
+                }
+                if !equal { v6Status = "FAIL (timing checksum)" }
+                if times.allSatisfy({ $0.count == 5 }) {
+                    let medians = times.map { $0.sorted()[2] }
+                    v6Baseline = String(format: "%.3f ms", medians[0])
+                    v6Fast = String(format: "%.3f ms", medians[1])
+                    v6Reference = String(format: "%.3f ms", medians[2])
+                    v6Speedup = medians[1] > 0 ? String(format: "%.2f× V5/optimized", medians[0]/medians[1]) : "—"
+                } else {
+                    v6Speedup = "Timing deferred (thermal limit)"
+                }
+            }
+            refreshThermal()
+            busy = false
+        }
+    }
+
+    private static func v6Time(_ path: Int) -> (Double, UInt64) {
+        var sum: UInt64 = 0
+        let start = DispatchTime.now().uptimeNanoseconds
+        switch path {
+        case 0:
+            for i in 0..<200_000 { sum &+= UInt64(aot_v5_fixture(UInt32(i), UInt32(i) &* 22695477 &+ 1)) }
+        case 1:
+            for i in 0..<200_000 { sum &+= UInt64(aot_v6_optimized(UInt32(i), UInt32(i) &* 22695477 &+ 1)) }
+        default:
+            for i in 0..<200_000 { sum &+= UInt64(reference_v5_fixture(UInt32(i), UInt32(i) &* 22695477 &+ 1)) }
+        }
+        return (Double(DispatchTime.now().uptimeNanoseconds - start) / 1_000_000, sum)
+    }
+
     @Published var v5Status = "Ready"
     @Published var v5Matches = "—"
     @Published var v5Digest = "—"
@@ -198,10 +278,29 @@ struct HybridAOTProbeApp: App {
             NavigationStack {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 15) {
-                        Text("Hybrid AOT V5")
+                        Text("Hybrid AOT V6")
                             .font(.largeTitle.bold())
-                        Text("Native ARM64 • original fixed x86-64 instruction fixture • native ARM64")
+                        Text("Native ARM64 • fixed x86-64 optimization, stack and calls")
                             .foregroundStyle(.secondary)
+                        metric("V6 result", model.v6Status)
+                        metric("Optimized arithmetic", model.v6Optimized)
+                        metric("Stack / call / bounded memory", model.v6Stack)
+                        metric("V5 baseline · median 200,000 calls", model.v6Baseline)
+                        metric("V6 optimized · median 200,000 calls", model.v6Fast)
+                        metric("Reference C · median 200,000 calls", model.v6Reference)
+                        metric("V6 speed ratio", model.v6Speedup)
+                        Button {
+                            model.runV6()
+                        } label: {
+                            Label(model.busy ? "Testing…" : "Run V6 test", systemImage: "play.fill")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(model.busy)
+                        Text("Fixed original x86 fixtures only. Timing compares five rounds per path, not game speed. Stack accesses are confined to three local words.")
+                            .font(.footnote).foregroundStyle(.secondary)
+                        Divider()
+                        Text("Previous V5 test").font(.title2.bold())
                         metric("V5 x86 fixture result", model.v5Status)
                         metric("Native x86 / ARM64 reference cases", model.v5Matches)
                         metric("Digest (native x86: 36b5a91180562492)", model.v5Digest)

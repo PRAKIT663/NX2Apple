@@ -1,5 +1,6 @@
 import unittest
 from fixture_translate import FIXTURE, translate, generate_v5
+from fixture_v6 import STACK, stack_translate, optimized, generate_v6
 from generate import PROGRAM, generate, generate_v2, generate_v3
 
 
@@ -38,6 +39,19 @@ class GeneratorTests(unittest.TestCase):
         for changed in [FIXTURE[:-1], FIXTURE + b"\x90", bytes([0x90]) + FIXTURE[1:]]:
             with self.assertRaises(ValueError):
                 translate(changed)
+
+    def test_v6_fixed_optimization_and_stack(self):
+        code = generate_v6()
+        self.assertIn("madd w0, w0, w4, w1", code)
+        self.assertIn("csel w0, w3, w5, eq", code)
+        self.assertIn("bl Lv6_stack_2c", code)
+        self.assertIn("stp x29, x30, [sp, #16]", code)
+        self.assertIn("ldp x29, x30, [sp, #16]", code)
+        for bad in [STACK[:-1], STACK + b"\x90"]:
+            with self.assertRaises(ValueError):
+                stack_translate(bad)
+        with self.assertRaises(ValueError):
+            optimized(FIXTURE[:-1])
 
     def test_memory_guards(self):
         for program in [[("store", -1)], [("store", 8)], [("load", 0)], [("add_mem", 7)]]:

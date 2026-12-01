@@ -67,3 +67,15 @@ the same cases and digest on macOS and in a separate iOS test. All native
 code is compiled before installation. There is no PE loader, JIT,
 general x86 decoder, Windows compatibility layer, or game content.
 The V4.1 graphics tests remain available separately.
+
+## V6
+
+A fixture-specific optimization of V5 hoists the multiplier, fuses integer
+multiply/add and replaces the two-way branch with conditional select.
+A second original 55-byte x86 fixture has a local call/return and three
+bounded stack words. The build-time translator accepts exactly that
+fixture and maps its local stack and return to an aligned ARM64 frame.
+Both are independently checked on 10,049 cases with native x86 digests
+36b5a91180562492 and 824baa8dea35e1fc. The app reports medians over five
+rotating-order timing rounds, with thermal gating. No arbitrary executable
+loading or general instruction translation is implemented.
