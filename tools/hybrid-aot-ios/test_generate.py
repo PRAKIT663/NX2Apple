@@ -1,6 +1,7 @@
 import unittest
 from fixture_translate import FIXTURE, translate, generate_v5
 from fixture_v6 import STACK, stack_translate, optimized, generate_v6
+from fixture_v7 import SSE, translate_sse, generate_v7
 from generate import PROGRAM, generate, generate_v2, generate_v3
 
 
@@ -52,6 +53,16 @@ class GeneratorTests(unittest.TestCase):
                 stack_translate(bad)
         with self.assertRaises(ValueError):
             optimized(FIXTURE[:-1])
+
+    def test_v7_sse2_fixture(self):
+        code = generate_v7()
+        self.assertIn("ext v0.16b, v0.16b, v0.16b, #4", code)
+        self.assertIn("fmul v2.2d, v2.2d, v3.2d", code)
+        self.assertIn("fadd v2.2d, v2.2d, v3.2d", code)
+        self.assertIn("str q2, [x2, #16]", code)
+        for bad in [SSE[:-1], SSE + b"\x90"]:
+            with self.assertRaises(ValueError):
+                translate_sse(bad)
 
     def test_memory_guards(self):
         for program in [[("store", -1)], [("store", 8)], [("load", 0)], [("add_mem", 7)]]:

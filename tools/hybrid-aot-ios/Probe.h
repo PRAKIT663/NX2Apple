@@ -24,4 +24,5 @@ uint32_t aot_v6_optimized(uint32_t a, uint32_t b);
 uint32_t aot_v6_stack(uint32_t a, uint32_t b);
 uint32_t reference_v6_stack(uint32_t a, uint32_t b);
 void v6_validate(uint32_t *optMatches, uint32_t *stackMatches, uint64_t *optDigest, uint64_t *stackDigest);
+void v7_validate(uint32_t *integer, uint32_t *fp, uint32_t *guard, uint32_t *digest);
 #endif

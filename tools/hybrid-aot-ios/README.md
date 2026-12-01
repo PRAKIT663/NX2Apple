@@ -79,3 +79,15 @@ Both are independently checked on 10,049 cases with native x86 digests
 36b5a91180562492 and 824baa8dea35e1fc. The app reports medians over five
 rotating-order timing rounds, with thermal gating. No arbitrary executable
 loading or general instruction translation is implemented.
+
+## V7
+
+An original 61-byte x86-32 cdecl fixture has four 32-bit integer lanes,
+lane rotation/XOR, and two double-precision SSE2 lanes. Its three buffers
+are fixed 32-byte objects. The ELF32 binary was assembled and checked in
+32-bit CPU emulation because the Linux host cannot execute ELF32 directly.
+An independent scalar oracle compares FP64 bits and verifies input data
+and surrounding guard words. The digest for 10,049 cases is 03b898b6,
+also matched in ARM64 emulation. CI runs the generated native ARM64
+fixture on Mac, and the iOS app provides a separate V7 test.
+This is not general SSE2 translation or Windows executable loading.

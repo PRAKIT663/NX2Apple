@@ -24,6 +24,46 @@ final class AOTProbeModel: ObservableObject {
     @Published var quick = "—"
     @Published var currentThermal = SceneProbe.thermalName(ProcessInfo.processInfo.thermalState)
     @Published var busy = false
+    @Published var v7Status = "Ready"
+    @Published var v7Integer = "—"
+    @Published var v7FP = "—"
+    @Published var v7Guard = "—"
+    @Published var v7Digest = "—"
+    @Published var v7Time = "—"
+
+    func runV7() {
+        guard !busy else { return }
+        refreshThermal()
+        v7Integer = "—"; v7FP = "—"; v7Guard = "—"; v7Digest = "—"; v7Time = "—"
+        guard !SceneProbe.tooHot() else {
+            v7Status = "Deferred (thermal limit)"
+            return
+        }
+        busy = true
+        v7Status = "Checking the original x86-32 SSE2 fixture"
+        Task {
+            await Task.yield()
+            guard !SceneProbe.tooHot() else {
+                v7Status = "Deferred (thermal limit)"
+                busy = false
+                return
+            }
+            var integer: UInt32 = 0, fp: UInt32 = 0, guardCount: UInt32 = 0, digest: UInt32 = 0
+            let start = DispatchTime.now().uptimeNanoseconds
+            v7_validate(&integer, &fp, &guardCount, &digest)
+            let elapsed = Double(DispatchTime.now().uptimeNanoseconds - start) / 1_000_000
+            v7Integer = "\(integer)/10049"
+            v7FP = "\(fp)/10049"
+            v7Guard = "\(guardCount)/10049"
+            v7Digest = String(format: "%08x", digest)
+            v7Time = String(format: "%.3f ms (validation + checks)", elapsed)
+            v7Status = integer == 10049 && fp == 10049 && guardCount == 10049
+                && digest == 0x03b898b6 ? "PASS" : "FAIL"
+            refreshThermal()
+            busy = false
+        }
+    }
+
     @Published var v6Status = "Ready"
     @Published var v6Optimized = "—"
     @Published var v6Stack = "—"
@@ -278,10 +318,28 @@ struct HybridAOTProbeApp: App {
             NavigationStack {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 15) {
-                        Text("Hybrid AOT V6")
+                        Text("Hybrid AOT V7")
                             .font(.largeTitle.bold())
-                        Text("Native ARM64 • fixed x86-64 optimization, stack and calls")
+                        Text("Native ARM64 • fixed x86-32 SSE2 → ARM64 NEON")
                             .foregroundStyle(.secondary)
+                        metric("V7 result", model.v7Status)
+                        metric("SSE2 integer / shuffle", model.v7Integer)
+                        metric("SSE2 FP64 bit-exact", model.v7FP)
+                        metric("Fixed buffer guards / read-only inputs", model.v7Guard)
+                        metric("Digest (x86-32 emulation: 03b898b6)", model.v7Digest)
+                        metric("Validation time", model.v7Time)
+                        Button {
+                            model.runV7()
+                        } label: {
+                            Label(model.busy ? "Testing…" : "Run V7 SSE2 test", systemImage: "play.fill")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(model.busy)
+                        Text("Original 61-byte x86-32 cdecl fixture, assembled and checked in 32-bit emulation. Native ARM64 runs precompiled NEON instructions. No executable loader or general SSE2 support.")
+                            .font(.footnote).foregroundStyle(.secondary)
+                        Divider()
+                        Text("Previous V6 test").font(.title2.bold())
                         metric("V6 result", model.v6Status)
                         metric("Optimized arithmetic", model.v6Optimized)
                         metric("Stack / call / bounded memory", model.v6Stack)

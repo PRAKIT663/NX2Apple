@@ -37,6 +37,10 @@ jobs:
             "$RUNNER_TEMP/native.S" "$src/reference.c" "$src/fixture_reference.c" "$src/fixture_v6_reference.c" "$src/fixture_v6_test.c" \
             -o "$RUNNER_TEMP/fixture-v6-test"
           "$RUNNER_TEMP/fixture-v6-test"
+          xcrun --sdk macosx clang -arch arm64 -O2 \
+            "$RUNNER_TEMP/native.S" "$src/reference.c" "$src/fixture_v7_reference.c" "$src/fixture_v7_test.c" \
+            -o "$RUNNER_TEMP/fixture-v7-test"
+          "$RUNNER_TEMP/fixture-v7-test"
       - name: Compile unsigned iOS test app
         shell: bash
         run: |
@@ -55,10 +59,12 @@ jobs:
             -O2 -c "$src/fixture_reference.c" -o "$RUNNER_TEMP/fixture_reference.o"
           xcrun --sdk iphoneos clang -target arm64-apple-ios26.0 -isysroot "$sdk" \
             -O2 -c "$src/fixture_v6_reference.c" -o "$RUNNER_TEMP/fixture_v6_reference.o"
+          xcrun --sdk iphoneos clang -target arm64-apple-ios26.0 -isysroot "$sdk" \
+            -O2 -c "$src/fixture_v7_reference.c" -o "$RUNNER_TEMP/fixture_v7_reference.o"
           xcrun --sdk iphoneos swiftc -parse-as-library \
             -target arm64-apple-ios26.0 -sdk "$sdk" -O \
             -import-objc-header "$src/Probe.h" -framework SwiftUI -framework UIKit -framework Foundation -framework Metal \
-            "$src/HybridAOTProbe.swift" "$src/MetalProbe.swift" "$src/SceneProbe.swift" "$RUNNER_TEMP/native.o" "$RUNNER_TEMP/reference.o" "$RUNNER_TEMP/fixture_reference.o" "$RUNNER_TEMP/fixture_v6_reference.o" \
+            "$src/HybridAOTProbe.swift" "$src/MetalProbe.swift" "$src/SceneProbe.swift" "$RUNNER_TEMP/native.o" "$RUNNER_TEMP/reference.o" "$RUNNER_TEMP/fixture_reference.o" "$RUNNER_TEMP/fixture_v6_reference.o" "$RUNNER_TEMP/fixture_v7_reference.o" \
             -o "$app/HybridAOTProbe"
           cd "$RUNNER_TEMP/probe"
           zip -X -q -r "$RUNNER_TEMP/HybridAOTProbe.ipa" Payload
