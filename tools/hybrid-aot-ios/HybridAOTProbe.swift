@@ -16,6 +16,11 @@ final class AOTProbeModel: ObservableObject {
     @Published var gpuTime = "—"
     @Published var mixedCPU = "—"
     @Published var ram = "—"
+    @Published var sceneStatus = "—"
+    @Published var low = "—"
+    @Published var high = "—"
+    @Published var thermal = "—"
+    @Published var sceneMemory = "—"
     @Published var busy = false
 
     func run() {
@@ -42,7 +47,25 @@ final class AOTProbeModel: ObservableObject {
             gpuTime = metal.timing
             mixedCPU = metal.cpu
             ram = metal.memory
-            status = result.ok && metal.passed ? "PASS" : "FAIL"
+            if result.ok && metal.passed {
+                status = "Testing textured scenes"
+                let scene = await Task.detached(priority: .userInitiated) {
+                    SceneProbe.run()
+                }.value
+                sceneStatus = scene.status
+                low = scene.low
+                high = scene.high
+                thermal = scene.thermal
+                sceneMemory = scene.memory
+                status = scene.passed ? "PASS" : (scene.partial ? "INCOMPLETE" : "FAIL")
+            } else {
+                status = "FAIL"
+                sceneStatus = "Skipped (V3 prerequisite failed)"
+                low = "—"
+                high = "—"
+                thermal = "—"
+                sceneMemory = "—"
+            }
             busy = false
         }
     }
@@ -93,9 +116,9 @@ struct HybridAOTProbeApp: App {
             NavigationStack {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 15) {
-                        Text("Hybrid AOT V3")
+                        Text("Hybrid AOT V4")
                             .font(.largeTitle.bold())
-                        Text("Native ARM64 • synthetic SIMD, bounded memory and Metal")
+                        Text("Native ARM64 • synthetic ARM64 and textured Metal scenes")
                             .foregroundStyle(.secondary)
                         metric("Result", model.status)
                         metric("Integer / bounded memory", model.matched)
@@ -110,7 +133,12 @@ struct HybridAOTProbeApp: App {
                         metric("GPU command time", model.gpuTime)
                         metric("CPU after GPU submission", model.mixedCPU)
                         metric("Allocated buffers / RAM", model.ram)
-                        Text("This benchmark measures a small original program, not x86 game speed. Both CPU paths run natively on ARM64. Metal measures a small offscreen fixture, not game FPS. Device RAM is total physical memory, not available app memory.")
+                        metric("Texture / mipmap / depth / alpha", model.sceneStatus)
+                        metric("640 × 360 scene", model.low)
+                        metric("1280 × 720 scene", model.high)
+                        metric("Thermal state", model.thermal)
+                        metric("Scene memory", model.sceneMemory)
+                        Text("This benchmark measures a small original program, not x86 game speed. Both CPU paths run natively on ARM64. Metal measures short synthetic offscreen workloads, not displayed or game FPS. The scene test stops for serious/critical thermal state or an eight-second profile limit. Device RAM is total physical memory, not available app memory.")
                             .font(.footnote).foregroundStyle(.secondary)
                         Button {
                             model.run()

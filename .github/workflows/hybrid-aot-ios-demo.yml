@@ -46,7 +46,7 @@ jobs:
           xcrun --sdk iphoneos swiftc -parse-as-library \
             -target arm64-apple-ios26.0 -sdk "$sdk" -O \
             -import-objc-header "$src/Probe.h" -framework SwiftUI -framework UIKit -framework Foundation -framework Metal \
-            "$src/HybridAOTProbe.swift" "$src/MetalProbe.swift" "$RUNNER_TEMP/native.o" "$RUNNER_TEMP/reference.o" \
+            "$src/HybridAOTProbe.swift" "$src/MetalProbe.swift" "$src/SceneProbe.swift" "$RUNNER_TEMP/native.o" "$RUNNER_TEMP/reference.o" \
             -o "$app/HybridAOTProbe"
           cd "$RUNNER_TEMP/probe"
           zip -X -q -r "$RUNNER_TEMP/HybridAOTProbe.ipa" Payload

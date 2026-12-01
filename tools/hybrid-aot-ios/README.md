@@ -32,3 +32,16 @@ readback, and reports GPU command timing, CPU work after GPU submission and
 buffer allocation size. Device physical RAM is not the app memory limit.
 The small fixtures do not establish real-game compatibility, sustained GPU
 throughput, or x86 game FPS.
+
+## V4
+
+After V3 passes, V4 renders original instanced tiles to 640×360 and
+1280×720 offscreen color/depth targets. The texture has independently
+specified mip levels, including a transparent mip. The pixel readback
+verifies explicit mip sampling, depth ordering and alpha discard. Each
+profile warms up three frames, measures up to 120 serial frames and reports
+mean/p95 CPU-to-completion frame time, offscreen throughput, available GPU
+command duration samples, thermal state and logical allocation size.
+It stops between frames at serious/critical thermal state or an
+eight-second profile budget, reporting incomplete rather than false PASS.
+It neither presents frames to the display nor measures game FPS.
