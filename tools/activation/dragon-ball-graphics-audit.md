@@ -11,11 +11,14 @@ Scope: pinned renderer `mianmuhammadse/nxnative-nobc@634829096267587aed7a578cdcc
 - Reject undersized CPU decode strides and use aligned temporary blocks for unaligned source/destination addresses. BC6H retains the existing RGBA16F representation and BC7 retains its linear/sRGB format mapping.
 - Cap extra GPU staging per operation and limit new diagnostic output. Keep the existing FPS, resolution, graphics settings, shader data identity and shader translation unchanged.
 
+- Preserve exact small CPU-decoded BC6H/BC7 mip payloads in a bounded, immutable per-host-texture cache, invalidated on a GPU write or upload reuse. Exact full-mip copies reuse the original blocks for guest storage; transformed or unknown copies do not. The cache is bounded to 16 MiB including a per-entry overhead allowance.
+- Guard the slim signing archive at 256 MiB compressed and 512 MiB unpacked; ROM and shader data stay external and identity-matched. These caps do not include iOS's temporary installation storage or the separately installed data.
+
 ## Tests and limitations
 
 The preflight tests use synthetic blocks, not game data. They exercise signed BC4/5, BC6H/BC7 format mapping and edge mips, RGB/RGBA BC1 alpha, strides, GPU replay region bounds and source-order contracts. The Xcode runner checks the new replay routines against the iOS Metal SDK and compiles the decoder shader if the offline Metal compiler is present.
 
-These changes do not implement a GPU BC6H/BC7 decoder, reverse alias synchronization, arbitrary image-store dirty-region tracking, or lossless reconstruction of original compressed blocks from an arbitrary decoded texture-to-texture copy. Multi-slice/3D uploads keep their existing fallback. The shader translator, texture eviction and frame scheduler have not been shown to be defective by the available logs. Do not change them speculatively.
+These changes do not implement a GPU BC6H/BC7 decoder, reverse alias synchronization, arbitrary image-store dirty-region tracking, or lossless reconstruction of original compressed blocks from an arbitrary decoded texture-to-texture copy. The new exact-mip path is intentionally limited to proven 2D whole-level copies of retained original blocks; missed or evicted provenance still logs a miss. Multi-slice/3D uploads keep their existing fallback. The shader translator, texture eviction and frame scheduler have not been shown to be defective by the available logs. Do not change them speculatively. The present-resolution control does not alter internal rendering resolution; an internal scale needs an explicitly supported renderer hook.
 
 ## Device verification
 

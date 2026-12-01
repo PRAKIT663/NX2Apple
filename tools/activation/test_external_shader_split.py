@@ -4,9 +4,9 @@ import plistlib
 import sys
 import tempfile
 import unittest
-from zipfile import ZipFile
+from zipfile import ZipFile, ZipInfo
 
-from stage_dragon_ball_romfs import load_romfs, stage
+from stage_dragon_ball_romfs import load_romfs, stage, validate_slim_size, SLIM_COMPRESSED_MAX, SLIM_UNPACKED_MAX
 
 ENGINE = Path(sys.argv.pop(1)).resolve() if len(sys.argv) > 1 and not sys.argv[1].startswith('-') else None
 
@@ -41,6 +41,16 @@ class SplitTests(unittest.TestCase):
             z.writestr(self.prefix + 'Assets.car', b'example artwork')
             z.writestr(self.prefix + 'romfs.id', identity or self.romfs.identity(self.rom))
             z.writestr(self.prefix + shader_path, self.shader.read_bytes() if shader_bytes is None else shader_bytes)
+
+    def test_signing_archive_size_limits(self):
+        e = ZipInfo("Payload/Synthetic.app/Synthetic")
+        e.file_size = SLIM_UNPACKED_MAX
+        self.assertEqual(validate_slim_size([e], SLIM_COMPRESSED_MAX), SLIM_UNPACKED_MAX)
+        with self.assertRaises(ValueError):
+            validate_slim_size([e], SLIM_COMPRESSED_MAX + 1)
+        e.file_size += 1
+        with self.assertRaises(ValueError):
+            validate_slim_size([e], 1)
 
     def test_matching_external_assets(self):
         self.fixture()

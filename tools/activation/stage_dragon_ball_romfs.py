@@ -15,6 +15,21 @@ from pathlib import Path, PurePosixPath
 from zipfile import ZIP_STORED, ZipFile
 
 
+# Limits for the signing archive, not for total installed data. A slim
+# build must fail closed if large data accidentally returns to Payload.
+SLIM_COMPRESSED_MAX = 256 * 1024**2
+SLIM_UNPACKED_MAX = 512 * 1024**2
+
+
+def validate_slim_size(entries, archive_size):
+    unpacked = sum(e.file_size for e in entries if not e.is_dir())
+    if archive_size > SLIM_COMPRESSED_MAX:
+        raise ValueError(f"Signing IPA exceeds {SLIM_COMPRESSED_MAX:,} bytes compressed")
+    if unpacked > SLIM_UNPACKED_MAX:
+        raise ValueError(f"Signing IPA exceeds {SLIM_UNPACKED_MAX:,} bytes unpacked")
+    return unpacked
+
+
 def load_romfs(engine):
     spec = importlib.util.spec_from_file_location(
         "romfs_image", engine / "dm/tools/romfs_image.py"
@@ -97,6 +112,7 @@ def stage(engine, ipa, build, output, destination):
                         shutil.copyfileobj(incoming, outgoing, 1024 * 1024)
                 slim.writestr(f"{app}/ExternalShaders", identity + "\n", compress_type=ZIP_STORED)
         with ZipFile(slim_path) as check:
+            unpacked = validate_slim_size(check.infolist(), slim_path.stat().st_size)
             if bad := check.testzip():
                 raise ValueError(f"Invalid IPA member: {bad}")
             assert not any(n.startswith(f"{app}/msl/") for n in check.namelist())
@@ -104,6 +120,7 @@ def stage(engine, ipa, build, output, destination):
         os.replace(data, destination)
         os.replace(slim_path, output)
         print(f"Signing IPA: {output.stat().st_size:,} bytes (previous {ipa.stat().st_size:,})")
+        print(f"Signing IPA unpacked: {unpacked:,} bytes (additional installation space is required by iOS)")
         print(f"Matching ROM: {(destination / 'romfs.img').stat().st_size:,} bytes")
         print(f"Matching shader image: {(destination / relative_shader).stat().st_size:,} bytes")
 
