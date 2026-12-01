@@ -54,6 +54,8 @@ jobs:
         run: python integration/tools/activation/apply_ios_gate.py engine
       - name: Apply Dragon Ball touch controls and launcher defaults
         run: python integration/tools/activation/apply_ios_preferences.py engine
+      - name: Support matching external shader data
+        run: python integration/tools/activation/apply_external_shaders.py engine
       - name: Apply terrain rendering diagnostics
         run: git -C engine apply ../integration/tools/activation/dragon-ball-terrain-diagnostic.patch
       - name: Compile-check iOS controls before downloading game files
@@ -65,12 +67,18 @@ jobs:
           #define DM_GAME_ID "010035F022078000"
           #define DM_GAME_PAD_LAYOUT 1
           #define DM_GAME_MEM_ALIAS 0x10000000ull
+          #define DM_GAME_ROMFS_MARKER "SparkingZERO/Content/Paks/pakchunk0-Switch.pak"
           EOF
           xcrun --sdk iphoneos clang -target arm64-apple-ios18.0 \
             -isysroot "$(xcrun --sdk iphoneos --show-sdk-path)" \
             -fobjc-arc -fsyntax-only -I engine/dm/host -I "$RUNNER_TEMP/dragon-ball-touch" \
             engine/dm/ios/Sources/DmGamepad.m
+          xcrun --sdk iphoneos clang -target arm64-apple-ios18.0 \
+            -isysroot "$(xcrun --sdk iphoneos --show-sdk-path)" \
+            -fobjc-arc -fsyntax-only -I engine/dm/host -I "$RUNNER_TEMP/dragon-ball-touch" \
+            engine/dm/ios/Sources/main.m
           xcrun --sdk iphoneos swiftc -frontend -parse engine/dm/ios/Sources/Launcher.swift
+          python integration/tools/activation/test_external_shader_split.py engine
           git -C engine diff --check
       - name: Download files and verify game metadata
         env:
@@ -88,15 +96,16 @@ jobs:
           set -euo pipefail
           python scripts/build_ipa_from_nsp.py "$RUNNER_TEMP/dragon-ball/packages" \
             --title-id 010035F022078000 -k "$RUNNER_TEMP/dragon-ball/prod.keys" \
-            --romfs separate --keep-extracted --shader-files \
+            --romfs separate --keep-extracted --no-shader-files \
             --work-dir "$RUNNER_TEMP/dragon-ball/build" \
-            -o "$RUNNER_TEMP/DragonBall-Slim.ipa"
-      - name: Verify IPA and stage matching RomFS
+            -o "$RUNNER_TEMP/DragonBall-BundledShaders.ipa"
+      - name: Separate signing IPA and matching external assets
         if: ${{ !inputs.validate_only }}
         run: |
           python integration/tools/activation/stage_dragon_ball_romfs.py \
-            engine "$RUNNER_TEMP/DragonBall-Slim.ipa" \
-            "$RUNNER_TEMP/dragon-ball/build" "$RUNNER_TEMP/romfs.img"
+            engine "$RUNNER_TEMP/DragonBall-BundledShaders.ipa" \
+            "$RUNNER_TEMP/dragon-ball/build" "$RUNNER_TEMP/DragonBall-Slim.ipa" \
+            "$RUNNER_TEMP/dragon-ball-game-data"
       - uses: actions/upload-artifact@v4
         if: ${{ !inputs.validate_only }}
         with:
@@ -108,6 +117,6 @@ jobs:
         if: ${{ !inputs.validate_only }}
         with:
           name: DragonBall-Game-Data
-          path: ${{ runner.temp }}/romfs.img
+          path: ${{ runner.temp }}/dragon-ball-game-data/
           compression-level: 0
           if-no-files-found: error

@@ -7,6 +7,10 @@ on:
       - '.github/workflows/dragon-ball-preflight.yml'
       - 'tools/activation/DragonBallActivation.h'
       - 'tools/activation/apply_ios_gate.py'
+      - 'tools/activation/apply_external_shaders.py'
+      - 'tools/activation/stage_dragon_ball_romfs.py'
+      - 'tools/activation/test_external_shader_split.py'
+      - '.github/workflows/dragon-ball-ipa.yml'
       - 'tools/activation/apply_ios_preferences.py'
       - 'tools/activation/combat-touch-icons.patch'
       - 'tools/activation/dragon-ball-controls/**'
@@ -46,6 +50,7 @@ jobs:
         run: |
           set -euo pipefail
           python3 activation-integration/tools/activation/apply_ios_gate.py engine
+          python3 activation-integration/tools/activation/apply_external_shaders.py engine
           xcrun --sdk iphoneos clang -target arm64-apple-ios17.0 \
             -isysroot "$(xcrun --sdk iphoneos --show-sdk-path)" \
             -fobjc-arc -fsyntax-only -x objective-c \
@@ -56,12 +61,18 @@ jobs:
           #define DM_GAME_ID "010035F022078000"
           #define DM_GAME_PAD_LAYOUT 1
           #define DM_GAME_MEM_ALIAS 0x10000000ull
+          #define DM_GAME_ROMFS_MARKER "SparkingZERO/Content/Paks/pakchunk0-Switch.pak"
           EOF
           xcrun --sdk iphoneos clang -target arm64-apple-ios18.0 \
             -isysroot "$(xcrun --sdk iphoneos --show-sdk-path)" \
             -fobjc-arc -fsyntax-only -I engine/dm/host -I "$RUNNER_TEMP/dragon-ball-touch" \
             engine/dm/ios/Sources/DmGamepad.m
+          xcrun --sdk iphoneos clang -target arm64-apple-ios18.0 \
+            -isysroot "$(xcrun --sdk iphoneos --show-sdk-path)" \
+            -fobjc-arc -fsyntax-only -I engine/dm/host -I "$RUNNER_TEMP/dragon-ball-touch" \
+            engine/dm/ios/Sources/main.m
           xcrun --sdk iphoneos swiftc -frontend -parse engine/dm/ios/Sources/Launcher.swift
+          python3 activation-integration/tools/activation/test_external_shader_split.py engine
           GFXAPI=nvn python3 engine/dm/games/settings.py 010035F022078000 "$RUNNER_TEMP" "$RUNNER_TEMP/no-control.nacp" "$RUNNER_TEMP/dragon-ball-launcher.json"
           python3 - "$RUNNER_TEMP/dragon-ball-launcher.json" <<'PY'
           import json
