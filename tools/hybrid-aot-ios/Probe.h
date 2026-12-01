@@ -17,4 +17,7 @@ void aot_v3_simd_float(const float *a, const float *b, float *out);
 uint32_t aot_v3_store(uint32_t *words, uint32_t index, uint32_t value);
 uint32_t v3_check_simd(uint32_t seed);
 uint32_t v3_check_memory(uint32_t seed);
+uint32_t aot_v5_fixture(uint32_t a, uint32_t b);
+uint32_t reference_v5_fixture(uint32_t a, uint32_t b);
+uint32_t v5_validate(uint64_t *digest);
 #endif

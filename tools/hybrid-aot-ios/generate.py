@@ -5,6 +5,7 @@ files, map arbitrary memory, or translate real applications.
 """
 from pathlib import Path
 import sys
+from fixture_translate import generate_v5
 
 # The synthetic program has one 32-bit accumulator and eight scratch words.
 PROGRAM = [
@@ -112,4 +113,4 @@ def generate_v3():
 if __name__ == "__main__":
     if len(sys.argv) != 2:
         raise SystemExit("usage: generate.py output.S")
-    Path(sys.argv[1]).write_text(generate(PROGRAM) + generate_v2() + generate_v3())
+    Path(sys.argv[1]).write_text(generate(PROGRAM) + generate_v2() + generate_v3() + generate_v5())

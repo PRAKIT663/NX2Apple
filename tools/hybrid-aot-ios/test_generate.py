@@ -1,4 +1,5 @@
 import unittest
+from fixture_translate import FIXTURE, translate, generate_v5
 from generate import PROGRAM, generate, generate_v2, generate_v3
 
 
@@ -27,6 +28,16 @@ class GeneratorTests(unittest.TestCase):
         self.assertIn("fmul v2.4s, v0.4s, v1.4s", code)
         self.assertLess(code.index("b.hs Lv3_reject"), code.index("str w2"))
         self.assertIn("cmp w1, #64", code)
+
+    def test_v5_original_x86_bytes(self):
+        code = generate_v5()
+        self.assertIn("b.eq Lv5_1f", code)
+        self.assertIn("b.ne Lv5_c", code)
+        self.assertIn("ror w0, w0, #27", code)
+        self.assertIn("subs w2, w2, #1", code)
+        for changed in [FIXTURE[:-1], FIXTURE + b"\x90", bytes([0x90]) + FIXTURE[1:]]:
+            with self.assertRaises(ValueError):
+                translate(changed)
 
     def test_memory_guards(self):
         for program in [[("store", -1)], [("store", 8)], [("load", 0)], [("add_mem", 7)]]:

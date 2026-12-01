@@ -55,3 +55,15 @@ At Critical, no new scene work is submitted. Full profiles still stop for
 Serious or Critical. A successful quick check is shown separately and
 does not claim that the full benchmark passed. The UI follows the iOS
 thermal-state notification.
+
+## V5
+
+A new original 42-byte x86-64 function was assembled from fixture_x86.S
+and executed on an x86-64 host against a separately written C oracle.
+The 10,049 cases produce the digest 36b5a91180562492. The build-time
+translator accepts only those exact bytes and resolves the three branch
+destinations from their encoded displacements. The ARM64 build validates
+the same cases and digest on macOS and in a separate iOS test. All native
+code is compiled before installation. There is no PE loader, JIT,
+general x86 decoder, Windows compatibility layer, or game content.
+The V4.1 graphics tests remain available separately.

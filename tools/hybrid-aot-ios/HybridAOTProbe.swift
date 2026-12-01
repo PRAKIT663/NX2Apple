@@ -24,6 +24,59 @@ final class AOTProbeModel: ObservableObject {
     @Published var quick = "—"
     @Published var currentThermal = SceneProbe.thermalName(ProcessInfo.processInfo.thermalState)
     @Published var busy = false
+    @Published var v5Status = "Ready"
+    @Published var v5Matches = "—"
+    @Published var v5Digest = "—"
+    @Published var v5AOTTime = "—"
+    @Published var v5ReferenceTime = "—"
+
+    func runV5() {
+        guard !busy else { return }
+        refreshThermal()
+        v5Matches = "—"
+        v5Digest = "—"
+        v5AOTTime = "—"
+        v5ReferenceTime = "—"
+        guard !SceneProbe.tooHot() else {
+            v5Status = "Deferred (thermal limit)"
+            return
+        }
+        busy = true
+        v5Status = "Validating original x86 fixture"
+        Task {
+            await Task.yield()
+            guard !SceneProbe.tooHot() else {
+                v5Status = "Deferred (thermal limit)"
+                busy = false
+                return
+            }
+            var digest: UInt64 = 0
+            let count = v5_validate(&digest)
+            v5Matches = "\(count)/10049"
+            v5Digest = String(format: "%016llx", digest)
+            let valid = count == 10049 && digest == 0x36b5a91180562492
+            v5Status = valid ? "PASS" : "FAIL"
+            if valid && !SceneProbe.tooHot() {
+                let loops = 200_000
+                var armSum: UInt64 = 0
+                var refSum: UInt64 = 0
+                let begin = DispatchTime.now().uptimeNanoseconds
+                for i in 0..<loops {
+                    armSum &+= UInt64(aot_v5_fixture(UInt32(i), UInt32(i) &* 22695477 &+ 1))
+                }
+                let middle = DispatchTime.now().uptimeNanoseconds
+                for i in 0..<loops {
+                    refSum &+= UInt64(reference_v5_fixture(UInt32(i), UInt32(i) &* 22695477 &+ 1))
+                }
+                let end = DispatchTime.now().uptimeNanoseconds
+                v5AOTTime = String(format: "%.3f ms", Double(middle - begin) / 1_000_000)
+                v5ReferenceTime = String(format: "%.3f ms", Double(end - middle) / 1_000_000)
+                if armSum != refSum { v5Status = "FAIL" }
+            }
+            refreshThermal()
+            busy = false
+        }
+    }
 
     func refreshThermal() {
         currentThermal = SceneProbe.thermalName(ProcessInfo.processInfo.thermalState)
@@ -145,11 +198,28 @@ struct HybridAOTProbeApp: App {
             NavigationStack {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 15) {
-                        Text("Hybrid AOT V4.1")
+                        Text("Hybrid AOT V5")
                             .font(.largeTitle.bold())
-                        Text("Native ARM64 • synthetic ARM64 and textured Metal scenes")
+                        Text("Native ARM64 • original fixed x86-64 instruction fixture • native ARM64")
                             .foregroundStyle(.secondary)
-                        metric("Result", model.status)
+                        metric("V5 x86 fixture result", model.v5Status)
+                        metric("Native x86 / ARM64 reference cases", model.v5Matches)
+                        metric("Digest (native x86: 36b5a91180562492)", model.v5Digest)
+                        metric("Translated ARM64 · 200,000 calls", model.v5AOTTime)
+                        metric("Reference C · 200,000 calls", model.v5ReferenceTime)
+                        Button {
+                            model.runV5()
+                        } label: {
+                            Label(model.busy ? "Testing…" : "Run x86 → ARM64 test", systemImage: "play.fill")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(model.busy)
+                        Text("A fixed 42-byte original x86-64 function was assembled and tested on x86. The translated ARM64 result must match the native x86 digest and the C oracle. This is not a general executable translator.")
+                            .font(.footnote).foregroundStyle(.secondary)
+                        Divider()
+                        Text("Previous V4.1 tests").font(.title2.bold())
+                        metric("V4.1 result", model.status)
                         metric("Live thermal state", model.currentThermal)
                         metric("Quick texture / mipmap / depth / alpha", model.quick)
                         metric("Integer / bounded memory", model.matched)
@@ -174,7 +244,7 @@ struct HybridAOTProbeApp: App {
                         Button {
                             model.run()
                         } label: {
-                            Label(model.busy ? "Testing…" : "Run ARM64 test", systemImage: "play.fill")
+                            Label(model.busy ? "Testing…" : "Run V4.1 graphics test", systemImage: "play.fill")
                                 .frame(maxWidth: .infinity)
                         }
                         .buttonStyle(.borderedProminent)
