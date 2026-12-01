@@ -1,0 +1,42 @@
+name: UE4 NVN iOS Compatibility Probe
+
+on:
+  push:
+    branches: [experiment/ue4-nvn-ios-compat]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: xcode-27
+    timeout-minutes: 15
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Compile unsigned synthetic iOS probe
+        shell: bash
+        run: |
+          set -euo pipefail
+          app="$RUNNER_TEMP/probe/Payload/CompatibilityProbe.app"
+          mkdir -p "$app"
+          cp tools/compat-probe/Info.plist "$app/Info.plist"
+          plutil -lint "$app/Info.plist"
+          sdk="$(xcrun --sdk iphoneos --show-sdk-path)"
+          xcrun --sdk iphoneos swiftc -parse-as-library \
+            -target arm64-apple-ios26.0 -sdk "$sdk" -O \
+            -framework SwiftUI -framework UIKit -framework Metal -framework Foundation \
+            tools/compat-probe/CompatibilityProbe.swift -o "$app/CompatibilityProbe"
+          cd "$RUNNER_TEMP/probe"
+          zip -X -q -r "$RUNNER_TEMP/CompatibilityProbe.ipa" Payload
+          unzip -t "$RUNNER_TEMP/CompatibilityProbe.ipa"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Compatibility-Probe-Unsigned-IPA
+          path: ${{ runner.temp }}/CompatibilityProbe.ipa
+          compression-level: 0
+          if-no-files-found: error
