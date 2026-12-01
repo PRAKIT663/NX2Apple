@@ -29,6 +29,8 @@ on:
       - 'tools/activation/test_dragon_performance.py'
       - 'tools/activation/dragon-ball-texture-controls.patch'
       - 'tools/activation/test_dragon_texture_controls.py'
+      - 'tools/activation/dragon-ball-monitor-profiles.patch'
+      - 'tools/activation/test_dragon_monitor_profiles.py'
 
 permissions:
   contents: read
@@ -78,6 +80,7 @@ jobs:
           python3 activation-integration/tools/activation/apply_dragon_performance.py engine
           python3 activation-integration/tools/activation/test_dragon_performance.py engine
           python3 activation-integration/tools/activation/test_dragon_texture_controls.py engine
+          python3 activation-integration/tools/activation/test_dragon_monitor_profiles.py engine
           mkdir -p "$RUNNER_TEMP/dragon-ball-touch"
           cat > "$RUNNER_TEMP/dragon-ball-touch/game_profile.h" <<'EOF'
           #define DM_GAME_ID "010035F022078000"
@@ -124,6 +127,11 @@ jobs:
           assert {v for v, _ in rows["DM_NVN_ANISO_MAX"]["options"]} == {"0", "2", "4", "8"}
           assert rows["DM_NVN_TEX_EVICT_IDLE"]["default"] == "auto"
           assert rows["DM_NVN_TEX_CACHE_IDLE"]["default"] == "30"
+          assert rows["DM_SHOW_PERF"]["default"] == "0"
+          assert rows["DM_THERMAL_GUARD"]["default"] == "1"
+          assert "DM_PRESENT_SNAP" in rows and "DM_METAL_HUD" in rows
+          assert "DM_NVN_TEX_MIP_SKIP" not in rows, "No mip trimming until the fallback texture path supports it"
+
 
 
           assert {"0", "2", "4", "8", "16"} == {v for v, _ in rows["DM_NVN_ANISO"]["options"]}

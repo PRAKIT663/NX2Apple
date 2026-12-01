@@ -1,0 +1,279 @@
+--- a/dm/ios/Sources/front_ios.m
++++ b/dm/ios/Sources/front_ios.m
+@@ -8,6 +8,8 @@
+ #import <Metal/Metal.h>
+ #import <AVFAudio/AVFAudio.h>
+ #include <errno.h>
++#include <mach/mach.h>
++#include <os/proc.h>
+ #include <math.h>
+ #include <stdlib.h>
+ #include <stdatomic.h>   // g_screen_hz: read on the main thread, used from the render thread (front_screen_max_fps)
+@@ -37,6 +39,17 @@
+ static void front_ios_notify_ask(void);
+ static void front_ios_power_watch(void);
+ static void screen_refresh(void);
++static void front_ios_thermal_refresh(void);
++static int g_thermal_cap; // main thread: optional presentation cap, not the 3D render size
++static BOOL g_perf_hud;
++static int thermal_output_cap(int current, int state, int enabled, int cooled) {
++    if (!enabled) return 0;
++    if (state >= 2) {
++        int target = state >= 3 ? 540 : 720;
++        return current > 0 && current < target ? current : target;
++    }
++    return cooled ? 0 : current;
++}
+ static void front_ios_audio_watch(void);
+ 
+ @interface DmGameView : UIView
+@@ -72,6 +85,7 @@
+     CGFloat shortSide = MIN(self.bounds.size.width, self.bounds.size.height);
+     if ((cap == 540 || cap == 720 || cap == 1080) && shortSide > 0)
+         scale = MIN(scale, cap / shortSide);
++    if (g_thermal_cap && shortSide > 0) scale = MIN(scale, g_thermal_cap / shortSide);
+     l.contentsScale = scale;
+     screen_refresh();   // an iPad window moved to another display lays out again (the display scale trait above)
+     CGSize px = CGSizeMake(round(self.bounds.size.width * scale), round(self.bounds.size.height * scale));
+@@ -189,14 +203,16 @@
+     dm_prewarm_upload_schedule();
+     [self.view addSubview:self.game];
+     g_layer = (CAMetalLayer *)self.game.layer;
++    front_ios_thermal_refresh();
+     if (getenv("DM_METAL_HUD") && atoi(getenv("DM_METAL_HUD"))) { g_layer.developerHUDProperties = @{@"mode": @"default"}; LOG("front end: Metal performance HUD on (DM_METAL_HUD)"); }   // Apple's HUD over the game: frame rate, frame and GPU time, memory
+     else if (front_ios_hud_enabled_from_saved_choice()) g_layer.developerHUDProperties = @{@"mode": @"disabled"};   // the launcher switched off a HUD enabled by the saved choice
+     dm_haptics_apple_init();
+     self.pad = dm_gamepad_view(self.view.bounds);
+     self.pad.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+     [self.view addSubview:self.pad];
+-    const char *fps = getenv("DM_SHOW_FPS");
+-    [self showFPS:fps ? atoi(fps) != 0 : [[NSBundle.mainBundle objectForInfoDictionaryKey:@"DMShowFPS"] boolValue]];
++    const char *fps = getenv("DM_SHOW_FPS"), *perf = getenv("DM_SHOW_PERF");
++    g_perf_hud = perf && !strcmp(perf, "1");
++    [self showFPS:g_perf_hud || (fps ? atoi(fps) != 0 : [[NSBundle.mainBundle objectForInfoDictionaryKey:@"DMShowFPS"] boolValue])];
+     [self.view setNeedsLayout]; [self.view layoutIfNeeded];
+     UIApplication.sharedApplication.idleTimerDisabled = YES;
+     tv_attach();   // a TV connected while the launcher showed
+@@ -230,7 +246,11 @@
+     if (self.fps) {   // the top row's free stretch: right of DmGamepad.m's L3 key (102 + 17 of its units from the safe edge), level with − / + (22 units down); u is its unit
+         CGRect s = CGRectIntersection(layout.controls, UIEdgeInsetsInsetRect(b, gameInsets));
+         CGFloat u = layout.separated ? MIN(MIN(s.size.height / 430.0, s.size.width / 700.0), 1.3) : MIN(b.size.height / 430.0, 1.3);
+-        self.fps.frame = CGRectMake(floor(CGRectGetMinX(s) + 130 * u), floor(CGRectGetMinY(s) + 22 * u - 11), 64, 22);
++        if (g_perf_hud) {
++            CGRect safe = UIEdgeInsetsInsetRect(b, gameInsets);
++            CGFloat width = MIN(224.0, MAX(1.0, safe.size.width));
++            self.fps.frame = CGRectMake(floor(CGRectGetMidX(safe) - width / 2), floor(CGRectGetMinY(safe) + 4), width, 55);
++        } else self.fps.frame = CGRectMake(floor(CGRectGetMinX(s) + 130 * u), floor(CGRectGetMinY(s) + 22 * u - 11), 64, 22);
+     }
+ }
+ - (void)showFPS:(BOOL)on {   // the frame-rate counter: DM_SHOW_FPS at Play, then the in-game menu
+@@ -349,7 +369,25 @@
+         return true;
+     }
+     if (!strcmp(env, "DM_ROTATION")) { if (value) dm_rotation_set(value); return true; }
+-    if (!strcmp(env, "DM_SHOW_FPS")) { if (value) [g_root showFPS:atoi(value) != 0]; return true; }
++    if (!strcmp(env, "DM_SHOW_FPS")) {
++        if (value) { setenv(env, atoi(value) ? "1" : "0", 1); [g_root showFPS:g_perf_hud || atoi(value) != 0]; }
++        return true;
++    }
++    if (!strcmp(env, "DM_SHOW_PERF")) {
++        if (value) {
++            g_perf_hud = !strcmp(value, "1");
++            setenv(env, g_perf_hud ? "1" : "0", 1);
++            const char *fps = getenv("DM_SHOW_FPS");
++            [g_root showFPS:g_perf_hud || (fps ? atoi(fps) != 0 : [[NSBundle.mainBundle objectForInfoDictionaryKey:@"DMShowFPS"] boolValue])];
++            g_root.fps.numberOfLines = g_perf_hud ? 3 : 1;
++            [g_root.view setNeedsLayout];
++        }
++        return true;
++    }
++    if (!strcmp(env, "DM_THERMAL_GUARD")) {
++        if (value) { setenv(env, !strcmp(value, "1") ? "1" : "0", 1); front_ios_thermal_refresh(); }
++        return true;
++    }
+     if (!strcmp(env, "DM_TOUCH_HAPTICS")) { if (value) dm_gamepad_touch_feedback(atoi(value) != 0); return true; }
+     if (!strcmp(env, "DM_RUMBLE")) { if (value) { dm_haptics_set_enabled(atoi(value) != 0); LOG("front end: game rumble %s (in-game menu)", atoi(value) ? "on" : "off"); } return true; }
+     return false;
+@@ -374,11 +412,34 @@
+ int dm_thermal_now(void) { return (int)NSProcessInfo.processInfo.thermalState; }
+ int dm_low_power_now(void) { return NSProcessInfo.processInfo.lowPowerModeEnabled; }   // the frame step does not probe in it (hle_nvn.c fstep_cpu_slowed)
+ double dm_brightness_now(void) { return g_brightness; }
++static unsigned g_thermal_generation;
++static int thermal_guard_enabled(void) {
++    const char *e = getenv("DM_THERMAL_GUARD");
++    return e && !strcmp(e, "1");
++}
++static void thermal_apply_cap(int cap) {
++    if (cap == g_thermal_cap) return;
++    g_thermal_cap = cap;
++    LOG("front end: thermal presentation cap %d (0 = user selection)", cap);
++    [g_root.game setNeedsLayout];
++}
++static void front_ios_thermal_refresh(void) {
++    unsigned generation = ++g_thermal_generation;
++    int state = dm_thermal_now(), enabled = thermal_guard_enabled();
++    thermal_apply_cap(thermal_output_cap(g_thermal_cap, state, enabled, 0));
++    if (enabled && state < 2 && g_thermal_cap) {
++        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 30 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
++            if (generation == g_thermal_generation && dm_thermal_now() < 2)
++                thermal_apply_cap(thermal_output_cap(g_thermal_cap, dm_thermal_now(), thermal_guard_enabled(), 1));
++        });
++    }
++}
+ static void front_ios_power_watch(void) {
+     g_brightness = UIScreen.mainScreen.brightness;
+     [NSNotificationCenter.defaultCenter addObserverForName:UIScreenBrightnessDidChangeNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n) { (void)n; g_brightness = UIScreen.mainScreen.brightness; }];
+-    [NSNotificationCenter.defaultCenter addObserverForName:NSProcessInfoThermalStateDidChangeNotification object:nil queue:nil usingBlock:^(NSNotification *n) {
+-        (void)n; LOG("front end: thermal state → %d (%.0f s after launch)", dm_thermal_now(), (now_ns() - g_t0_ns) / 1e9); }];
++    [NSNotificationCenter.defaultCenter addObserverForName:NSProcessInfoThermalStateDidChangeNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n) {
++        (void)n; LOG("front end: thermal state → %d (%.0f s after launch)", dm_thermal_now(), (now_ns() - g_t0_ns) / 1e9);
++        front_ios_thermal_refresh(); }];
+     [NSNotificationCenter.defaultCenter addObserverForName:NSProcessInfoPowerStateDidChangeNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n) {
+         (void)n; LOG("front end: Low Power Mode → %s (%.0f s after launch)", dm_low_power_now() ? "on" : "off", (now_ns() - g_t0_ns) / 1e9); screen_refresh(); }];
+     [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidReceiveMemoryWarningNotification object:nil queue:nil usingBlock:^(NSNotification *n) {
+@@ -392,15 +453,38 @@
+ // On when the IPA was built with it (the NSP script's SHOW_FPS / --show-fps → DMShowFPS in Info.plist); DM_SHOW_FPS=0 / 1 (the launcher, Documents/env.txt) overrides that without a rebuild,
+ // and the in-game menu turns it on and off ([DmRootVC showFPS:])
+ uint64_t mtl_present_count(void);
++double mtl_latest_gpu_ms(void);
++static uint64_t perf_footprint_mb(void) {
++    task_vm_info_data_t info = {0};
++    mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
++    if (task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&info, &count) != KERN_SUCCESS ||
++        count < TASK_VM_INFO_REV1_COUNT) return UINT64_MAX;
++    return info.phys_footprint / (1024 * 1024);
++}
+ static UILabel *front_ios_fps_label(void) {
+     UILabel *l = [UILabel new];
+     l.font = [UIFont monospacedDigitSystemFontOfSize:13 weight:UIFontWeightSemibold]; l.textColor = UIColor.whiteColor; l.textAlignment = NSTextAlignmentCenter;
+     l.backgroundColor = [UIColor colorWithWhite:0 alpha:0.45]; l.layer.cornerRadius = 6; l.layer.masksToBounds = YES; l.userInteractionEnabled = NO;
+-    l.text = @"-- fps";
++    l.numberOfLines = g_perf_hud ? 3 : 1;
++    l.text = g_perf_hud ? @"-- FPS · -- ms/frame\nGPU -- · Thermal --\nRAM --" : @"-- fps";
+     __block uint64_t n0 = mtl_present_count(); __block double t0 = CACurrentMediaTime();
+     [NSTimer scheduledTimerWithTimeInterval:1.0 repeats:YES block:^(NSTimer *t) {
+         (void)t; uint64_t n = mtl_present_count(); double now = CACurrentMediaTime();
+-        if (now - t0 < 1.5) l.text = [NSString stringWithFormat:@"%.0f fps", (n - n0) / (now - t0)];   // a longer span is the time in the background: no reading
++        if (!l.hidden && now > t0 && now - t0 < 1.5 && n >= n0) {
++            double fps = (n - n0) / (now - t0);
++            if (g_perf_hud) {
++                uint64_t footprint = perf_footprint_mb();
++                NSString *ram = footprint == UINT64_MAX ? @"--" : [NSString stringWithFormat:@"%llu MB", (unsigned long long)footprint];
++                int state = dm_thermal_now();
++                NSArray<NSString *> *states = @[@"Nominal", @"Fair", @"Serious", @"Critical"];
++                NSString *thermal = state >= 0 && state < (int)states.count ? states[(NSUInteger)state] : @"--";
++                double gpu = fps > 0 ? mtl_latest_gpu_ms() : -1.0;
++                NSString *gpuText = gpu >= 0 ? [NSString stringWithFormat:@"%.1f ms", gpu] : @"--";
++                NSString *frameText = fps > 0 ? [NSString stringWithFormat:@"%.1f ms/frame", 1000.0 / fps] : @"-- ms/frame";
++                l.text = [NSString stringWithFormat:@"%.0f FPS · %@\nGPU %@ · %@%@\nRAM %@ · free %zu MB", fps, frameText, gpuText, thermal,
++                          g_thermal_cap ? @" • guard" : @"", ram, os_proc_available_memory() / (1024 * 1024)];
++            } else l.text = [NSString stringWithFormat:@"%.0f fps", fps];
++        } // Skip long spans spent in the background.
+         n0 = n; t0 = now;
+     }];
+     LOG("front end: frame-rate counter on");
+--- a/dm/ios/Sources/Launcher.swift
++++ b/dm/ios/Sources/Launcher.swift
+@@ -95,10 +95,41 @@
+     }
+ }
+ 
++// Graphics profiles are local preferences only. Never save account, file,
++// activation, or control values. Validate every choice again when restoring.
++private enum GraphicsProfileStore {
++    static let allowed: Set<String> = [
++        "DM_FPS_TARGET", "DM_FPS", "DM_FPS_HOLD", "DM_FPS_HOLD_LIMIT",
++        "DM_OPMODE", "DM_OUTPUT_SCALE", "DM_RENDER_SCALE", "DM_DYNAMIC_RESOLUTION",
++        "DM_PRESENT_UPSCALE", "DM_UPSCALER", "DM_NVN_ANISO", "DM_NVN_ANISO_MAX",
++        "DM_NVN_TEX_LOD_BIAS", "DM_NVN_TEX_EVICT_IDLE", "DM_NVN_TEX_CACHE_IDLE",
++        "DM_PSO_MTL4", "DM_PSO_PREBUILD", "DM_PSO_PREPARE", "DM_PSO_PREPARE_THREADS",
++        "DM_NVN_MEM_PRESSURE", "DM_PRESENT_SNAP", "DM_SHOW_FPS", "DM_METAL_HUD",
++        "DM_SHOW_PERF", "DM_THERMAL_GUARD"
++    ]
++    static let storageKey = "launcher.graphicsProfiles.v1"
++    static func capture(_ values: [String: String], valid: (String, String) -> Bool) -> [String: String] {
++        values.filter { allowed.contains($0.key) && valid($0.key, $0.value) }
++    }
++    static func restore(_ saved: [String: String], current: [String: String],
++                        valid: (String, String) -> Bool) -> [String: String] {
++        var result = current
++        for (key, value) in capture(saved, valid: valid) { result[key] = value }
++        return result
++    }
++    static func read(_ defaults: UserDefaults = .standard) -> [String: [String: String]] {
++        defaults.dictionary(forKey: storageKey) as? [String: [String: String]] ?? [:]
++    }
++    static func write(_ slots: [String: [String: String]], _ defaults: UserDefaults = .standard) {
++        defaults.set(slots, forKey: storageKey)
++    }
++}
++
+ private struct LauncherView: View {
+     @ObservedObject var m: LauncherModel
+     let play: () -> Void
+     @State private var memory = os_proc_available_memory()
++    @State private var graphicsSlots = GraphicsProfileStore.read()
+     @State private var checking = false
+     @State private var check = 0   // which Play the running check is for: one the player went on from without it is dropped
+     @State private var report: SaveSyncReport?
+@@ -168,6 +199,7 @@
+         List {
+             if m.values["DM_OUTPUT_SCALE"] != nil {
+                 graphicsPresets
++                graphicsProfiles
+             }
+             ForEach(m.sections, id: \.self) { section in
+                 let rows = m.rows(in: section)
+@@ -204,6 +236,34 @@
+         .contentMargins(.horizontal, 12, for: .scrollContent)
+     }
+ 
++    private func graphicsValueValid(_ key: String, _ value: String) -> Bool {
++        !m.fixed.contains(key) && (m.settings.first { $0.env == key }?.accepts(value) ?? false)
++    }
++
++    private var graphicsProfiles: some View {
++        Section {
++            ForEach(["1", "2"], id: \.self) { slot in
++                HStack {
++                    Text("โปรไฟล์ \(slot)")
++                    Spacer()
++                    Button("บันทึก") {
++                        graphicsSlots[slot] = GraphicsProfileStore.capture(m.values, valid: graphicsValueValid)
++                        GraphicsProfileStore.write(graphicsSlots)
++                    }.buttonStyle(.borderless)
++                    Button("โหลด") {
++                        guard let saved = graphicsSlots[slot] else { return }
++                        m.values = GraphicsProfileStore.restore(saved, current: m.values, valid: graphicsValueValid)
++                    }.buttonStyle(.borderless)
++                        .disabled(graphicsSlots[slot]?.isEmpty ?? true)
++                }
++            }
++        } header: {
++            Text("โปรไฟล์กราฟิกส่วนตัว")
++        } footer: {
++            Text("บันทึกได้ 2 โปรไฟล์ในเครื่องนี้ การบันทึกทับช่องเดิมแทนที่ค่ากราฟิกเดิมเท่านั้น ไม่เปลี่ยนเซฟเกมหรือข้อมูลเปิดใช้งาน")
++        }
++    }
++
+     private var graphicsPresets: some View {
+         Section {
+             Button("เน้นเฟรมนิ่ง · 540p / 30 FPS") {
+--- a/dm/gfx/nvn/nvn_mtl.m
++++ b/dm/gfx/nvn/nvn_mtl.m
+@@ -3245,6 +3245,15 @@
+     if (atomic_load_explicit(&g_gpu[k].frame, memory_order_acquire) != tag) return -1;
+     return ns / 1e6;
+ }
++// A UI monitor can sample completed frame timing without waiting on the GPU.
++double mtl_latest_gpu_ms(void) {
++    uint64_t f = atomic_load_explicit(&g_cur_frame, memory_order_relaxed);
++    for (unsigned i = 0; i < 8 && f > 0; i++) {
++        double ms = mtl_gpu_ms(--f);
++        if (ms >= 0.0) return ms;
++    }
++    return -1.0;
++}
+ int mtl_gpu_span(uint64_t f, uint64_t *t0, uint64_t *t1) {
+     unsigned k = f % GRING; uint64_t tag = f + 1;
+     if (atomic_load_explicit(&g_gpu[k].frame, memory_order_acquire) != tag) return 0;
