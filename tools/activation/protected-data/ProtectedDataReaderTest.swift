@@ -1,4 +1,6 @@
 import Foundation
+@_silgen_name("nxpd_bridge_test")
+private func nxpd_bridge_test(_ handle: UInt64, _ bytes: UnsafePointer<UInt8>, _ size: UInt64) -> Int32
 
 private final class FixtureProtocol: URLProtocol, @unchecked Sendable {
     override class func canInit(with request: URLRequest) -> Bool { request.url?.host == "example.invalid" }
@@ -73,6 +75,13 @@ private final class FixtureProtocol: URLProtocol, @unchecked Sendable {
                 installationToken: String(repeating: "b", count: 64), configuration: config)
             fatalError("Unauthorized session accepted")
         } catch ProtectedDataSession.Failure.forbidden {}
+        let handle = ProtectedDataNativeBridge.retain(session)
+        precondition(handle != 0)
+        let bridgeResult = plain.withUnsafeBytes { raw in
+            nxpd_bridge_test(handle, raw.bindMemory(to: UInt8.self).baseAddress!, UInt64(plain.count))
+        }
+        precondition(bridgeResult == 0, "Native C bridge result \(bridgeResult)")
         print("PASS: native Swift CryptoKit and same-installation session; no second activation code")
+        print("PASS: native C bridge, cross-chunk and concurrent reads, range and closed-handle rejection")
     }
 }

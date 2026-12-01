@@ -57,3 +57,14 @@ test_single_activation.mjs ใช้ SQL schema เดิมกับฐาน�
 ProtectedDataReaderTest.swift ใช้ URLProtocol จำลองเฉพาะ local fixture
 ทดสอบรับคีย์จาก installation ที่อนุญาตแล้วอ่านไฟล์สำเร็จ
 สาขาทดสอบนี้ไม่ deploy, ไม่สั่ง Build เกม, ไม่เปลี่ยนกราฟิก/controls
+
+Native integration (โค้ด C):
+ProtectedDataNativeBridge.swift + protected_data_native.h
+รับ handle จาก session ที่เปิดใช้งานแล้ว ไม่ส่งคีย์เข้า native engine
+nxpd_size, nxpd_read, nxpd_close เป็น API สำหรับอ่านข้อมูลตามตำแหน่ง
+จำกัด 16 MiB ต่อคำขอ และ cache สอง chunk เท่านั้น
+ทดสอบกับข้อมูลต้นฉบับตัวอย่างหลาย chunk และอ่านพร้อมกันจากสองเธรด
+ยังไม่ได้เปลี่ยน engine ที่ใช้ mmap: ระบบเก่าต้องเปลี่ยนมาใช้ API นี้
+การปิด handle หยุดการอ่านครั้งต่อไป แต่การอ่านที่เริ่มก่อนปิดอาจเสร็จได้
+ไฟล์ข้อมูลต้องไม่ถูกแก้ระหว่าง session; chunk ที่ cache เป็นข้อมูลที่ตรวจแล้ว
+ไม่มีการ deploy server จริงหรือสร้าง Game Data เชิงพาณิชย์

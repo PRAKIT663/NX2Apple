@@ -11,6 +11,8 @@ public final class ProtectedDataReader {
     private let key: SymmetricKey
     private let chunkSize: UInt64
     private let chunkCount: UInt64
+    // Two verified blocks at most. Reader lock serializes random accesses.
+    private var cache: [(index: UInt64, data: Data)] = []
     public let size: UInt64
     public let packageID: String
 
@@ -70,6 +72,11 @@ public final class ProtectedDataReader {
 
     private func readChunk(_ index: UInt64) throws -> Data {
         guard index < chunkCount else { throw Failure.invalidRange }
+        if let i = cache.firstIndex(where: { $0.index == index }) {
+            let hit = cache.remove(at: i)
+            cache.append(hit)
+            return hit.data
+        }
         let plainLength = Int(min(chunkSize, size-index*chunkSize))
         try handle.seek(toOffset: 44 + index*(chunkSize+16))
         let raw = try Self.exact(handle, plainLength+16)
@@ -79,7 +86,10 @@ public final class ProtectedDataReader {
         let box = try AES.GCM.SealedBox(nonce: nonce,
                                        ciphertext: raw.prefix(plainLength),
                                        tag: raw.suffix(16))
-        return try AES.GCM.open(box, using: key, authenticating: aad)
+        let plain = try AES.GCM.open(box, using: key, authenticating: aad)
+        cache.append((index, plain))
+        if cache.count > 2 { cache.removeFirst() }
+        return plain
     }
 
     private static func exact(_ f: FileHandle, _ count: Int) throws -> Data {
