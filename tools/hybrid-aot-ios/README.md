@@ -91,3 +91,18 @@ and surrounding guard words. The digest for 10,049 cases is 03b898b6,
 also matched in ARM64 emulation. CI runs the generated native ARM64
 fixture on Mac, and the iOS app provides a separate V7 test.
 This is not general SSE2 translation or Windows executable loading.
+
+## V8
+
+A new original interactive Metal scene loads a separate bundled JSON mesh.
+The asset loader limits file size, vertex/index counts, floating-point
+ranges, unit normals and indices before allocating GPU buffers. The
+Apple Silicon CI test validates the original mesh and five rejection
+cases. The scene uses a precompiled V6 CPU function and compares it to
+the reference per frame. It presents a shaded rotating cube with depth,
+rotation, tilt, zoom and 30/60 FPS target controls. Completed command
+throughput, CPU encoding time and GPU command duration are shown.
+Only one command is in flight, and rendering stops when paused, leaving
+the scene, backgrounded, or at Serious/Critical thermal state.
+The file contains original geometry only. No game files or executable
+loading. V4.1–V7 tests remain separately available.

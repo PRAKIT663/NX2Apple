@@ -313,15 +313,28 @@ final class AOTProbeModel: ObservableObject {
 @main
 struct HybridAOTProbeApp: App {
     @StateObject private var model = AOTProbeModel()
+    @State private var showInteractiveScene = false
     var body: some Scene {
         WindowGroup {
             NavigationStack {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 15) {
-                        Text("Hybrid AOT V7")
+                        Text("Hybrid AOT V8")
                             .font(.largeTitle.bold())
-                        Text("Native ARM64 • fixed x86-32 SSE2 → ARM64 NEON")
+                        Text("Original interactive 3D • native ARM64 and Metal")
                             .foregroundStyle(.secondary)
+                        Button {
+                            showInteractiveScene = true
+                        } label: {
+                            Label("Open V8 interactive 3D", systemImage: "cube.transparent")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(model.busy)
+                        Text("Load the bundled original mesh, rotate and zoom it in Metal, and check CPU/GPU timing. No game files required.")
+                            .font(.footnote).foregroundStyle(.secondary)
+                        Divider()
+                        Text("Previous V7 test").font(.title2.bold())
                         metric("V7 result", model.v7Status)
                         metric("SSE2 integer / shuffle", model.v7Integer)
                         metric("SSE2 FP64 bit-exact", model.v7FP)
@@ -410,6 +423,7 @@ struct HybridAOTProbeApp: App {
                     .padding(20)
                 }
                 .navigationTitle("AOT Probe")
+                .sheet(isPresented: $showInteractiveScene) { InteractiveSceneView() }
                 .onReceive(NotificationCenter.default.publisher(for: ProcessInfo.thermalStateDidChangeNotification)) { _ in
                     model.refreshThermal()
                 }

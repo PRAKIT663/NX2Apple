@@ -41,6 +41,8 @@ jobs:
             "$RUNNER_TEMP/native.S" "$src/reference.c" "$src/fixture_v7_reference.c" "$src/fixture_v7_test.c" \
             -o "$RUNNER_TEMP/fixture-v7-test"
           "$RUNNER_TEMP/fixture-v7-test"
+          xcrun --sdk macosx swiftc -parse-as-library -O "$src/MeshAsset.swift" "$src/MeshAssetTest.swift" -o "$RUNNER_TEMP/mesh-test"
+          "$RUNNER_TEMP/mesh-test" "$src/SceneFixture.json"
       - name: Compile unsigned iOS test app
         shell: bash
         run: |
@@ -50,6 +52,7 @@ jobs:
           app="$RUNNER_TEMP/probe/Payload/HybridAOTProbe.app"
           mkdir -p "$app"
           cp "$src/Info.plist" "$app/Info.plist"
+          cp "$src/SceneFixture.json" "$app/SceneFixture.json"
           plutil -lint "$app/Info.plist"
           xcrun --sdk iphoneos clang -target arm64-apple-ios26.0 -isysroot "$sdk" \
             -O2 -c "$RUNNER_TEMP/native.S" -o "$RUNNER_TEMP/native.o"
@@ -63,8 +66,8 @@ jobs:
             -O2 -c "$src/fixture_v7_reference.c" -o "$RUNNER_TEMP/fixture_v7_reference.o"
           xcrun --sdk iphoneos swiftc -parse-as-library \
             -target arm64-apple-ios26.0 -sdk "$sdk" -O \
-            -import-objc-header "$src/Probe.h" -framework SwiftUI -framework UIKit -framework Foundation -framework Metal \
-            "$src/HybridAOTProbe.swift" "$src/MetalProbe.swift" "$src/SceneProbe.swift" "$RUNNER_TEMP/native.o" "$RUNNER_TEMP/reference.o" "$RUNNER_TEMP/fixture_reference.o" "$RUNNER_TEMP/fixture_v6_reference.o" "$RUNNER_TEMP/fixture_v7_reference.o" \
+            -import-objc-header "$src/Probe.h" -framework SwiftUI -framework UIKit -framework Foundation -framework Metal -framework MetalKit \
+            "$src/HybridAOTProbe.swift" "$src/MetalProbe.swift" "$src/SceneProbe.swift" "$src/MeshAsset.swift" "$src/InteractiveScene.swift" "$RUNNER_TEMP/native.o" "$RUNNER_TEMP/reference.o" "$RUNNER_TEMP/fixture_reference.o" "$RUNNER_TEMP/fixture_v6_reference.o" "$RUNNER_TEMP/fixture_v7_reference.o" \
             -o "$app/HybridAOTProbe"
           cd "$RUNNER_TEMP/probe"
           zip -X -q -r "$RUNNER_TEMP/HybridAOTProbe.ipa" Payload
