@@ -21,11 +21,43 @@ final class AOTProbeModel: ObservableObject {
     @Published var high = "—"
     @Published var thermal = "—"
     @Published var sceneMemory = "—"
+    @Published var quick = "—"
+    @Published var currentThermal = SceneProbe.thermalName(ProcessInfo.processInfo.thermalState)
     @Published var busy = false
+
+    func refreshThermal() {
+        currentThermal = SceneProbe.thermalName(ProcessInfo.processInfo.thermalState)
+    }
+
+    private func runScene(quickOnly: Bool) async {
+        status = quickOnly ? "Testing one lightweight frame" : "Testing textured scenes"
+        let scene = await Task.detached(priority: .userInitiated) {
+            SceneProbe.run(quickOnly: quickOnly)
+        }.value
+        quick = scene.quick
+        sceneStatus = scene.status
+        low = scene.low
+        high = scene.high
+        thermal = scene.thermal
+        sceneMemory = scene.memory
+        status = scene.passed ? "PASS" : (scene.partial ? "INCOMPLETE" : "FAIL")
+        refreshThermal()
+    }
 
     func run() {
         guard !busy else { return }
+        refreshThermal()
         busy = true
+        matched = "—"; flags = "—"; floating = "—"; aotTime = "—"; referenceTime = "—"
+        checksum = "—"; simd = "—"; memory = "—"; gpu = "—"; gpuTime = "—"; mixedCPU = "—"; ram = "—"
+        quick = "—"; sceneStatus = "—"; low = "—"; high = "—"; thermal = "—"; sceneMemory = "—"
+        if SceneProbe.tooHot() {
+            Task {
+                await runScene(quickOnly: true)
+                busy = false
+            }
+            return
+        }
         status = "Testing native ARM64"
         Task {
             await Task.yield()
@@ -38,6 +70,12 @@ final class AOTProbeModel: ObservableObject {
             checksum = result.checksum
             simd = result.simd
             memory = result.memory
+            if SceneProbe.tooHot() {
+                if result.ok { await runScene(quickOnly: true) }
+                else { status = "FAIL" }
+                busy = false
+                return
+            }
             status = "Testing Metal"
             await Task.yield()
             let metal = await Task.detached(priority: .userInitiated) {
@@ -48,16 +86,7 @@ final class AOTProbeModel: ObservableObject {
             mixedCPU = metal.cpu
             ram = metal.memory
             if result.ok && metal.passed {
-                status = "Testing textured scenes"
-                let scene = await Task.detached(priority: .userInitiated) {
-                    SceneProbe.run()
-                }.value
-                sceneStatus = scene.status
-                low = scene.low
-                high = scene.high
-                thermal = scene.thermal
-                sceneMemory = scene.memory
-                status = scene.passed ? "PASS" : (scene.partial ? "INCOMPLETE" : "FAIL")
+                await runScene(quickOnly: SceneProbe.tooHot())
             } else {
                 status = "FAIL"
                 sceneStatus = "Skipped (V3 prerequisite failed)"
@@ -116,11 +145,13 @@ struct HybridAOTProbeApp: App {
             NavigationStack {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 15) {
-                        Text("Hybrid AOT V4")
+                        Text("Hybrid AOT V4.1")
                             .font(.largeTitle.bold())
                         Text("Native ARM64 • synthetic ARM64 and textured Metal scenes")
                             .foregroundStyle(.secondary)
                         metric("Result", model.status)
+                        metric("Live thermal state", model.currentThermal)
+                        metric("Quick texture / mipmap / depth / alpha", model.quick)
                         metric("Integer / bounded memory", model.matched)
                         metric("ADD / SUB flags", model.flags)
                         metric("Floating point", model.floating)
@@ -138,7 +169,7 @@ struct HybridAOTProbeApp: App {
                         metric("1280 × 720 scene", model.high)
                         metric("Thermal state", model.thermal)
                         metric("Scene memory", model.sceneMemory)
-                        Text("This benchmark measures a small original program, not x86 game speed. Both CPU paths run natively on ARM64. Metal measures short synthetic offscreen workloads, not displayed or game FPS. The scene test stops for serious/critical thermal state or an eight-second profile limit. Device RAM is total physical memory, not available app memory.")
+                        Text("This benchmark measures a small original program, not x86 game speed. Both CPU paths run natively on ARM64. Metal measures short synthetic offscreen workloads, not displayed or game FPS. At Serious, only one 64 × 64 correctness frame is allowed. At Critical, new GPU work is skipped. Full profiles stop for Serious/Critical or an eight-second profile limit. Device RAM is total physical memory, not available app memory.")
                             .font(.footnote).foregroundStyle(.secondary)
                         Button {
                             model.run()
@@ -152,6 +183,9 @@ struct HybridAOTProbeApp: App {
                     .padding(20)
                 }
                 .navigationTitle("AOT Probe")
+                .onReceive(NotificationCenter.default.publisher(for: ProcessInfo.thermalStateDidChangeNotification)) { _ in
+                    model.refreshThermal()
+                }
             }
         }
     }

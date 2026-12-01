@@ -45,3 +45,13 @@ command duration samples, thermal state and logical allocation size.
 It stops between frames at serious/critical thermal state or an
 eight-second profile budget, reporting incomplete rather than false PASS.
 It neither presents frames to the display nor measures game FPS.
+
+## V4.1
+
+Separates a one-frame 64×64 correctness check from the full two-resolution
+benchmark. At Serious, skips CPU/compute benchmarks and full profiles,
+permitting only the tiny correctness fixture (three quads and readback).
+At Critical, no new scene work is submitted. Full profiles still stop for
+Serious or Critical. A successful quick check is shown separately and
+does not claim that the full benchmark passed. The UI follows the iOS
+thermal-state notification.
