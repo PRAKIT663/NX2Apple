@@ -1,0 +1,59 @@
+name: Hybrid AOT iOS Synthetic Demo
+
+on:
+  push:
+    branches: [experiment/hybrid-aot-ios-demo]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: xcode-27
+    timeout-minutes: 15
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Generate and verify native ARM64 demonstration
+        shell: bash
+        run: |
+          set -euo pipefail
+          src="$PWD/tools/hybrid-aot-ios"
+          python3 "$src/test_generate.py"
+          python3 "$src/generate.py" "$RUNNER_TEMP/native.S"
+          xcrun --sdk macosx clang -arch arm64 -O2 \
+            "$RUNNER_TEMP/native.S" "$src/reference.c" "$src/native_test.c" \
+            -o "$RUNNER_TEMP/native-test"
+          "$RUNNER_TEMP/native-test"
+      - name: Compile unsigned iOS test app
+        shell: bash
+        run: |
+          set -euo pipefail
+          src="$PWD/tools/hybrid-aot-ios"
+          sdk="$(xcrun --sdk iphoneos --show-sdk-path)"
+          app="$RUNNER_TEMP/probe/Payload/HybridAOTProbe.app"
+          mkdir -p "$app"
+          cp "$src/Info.plist" "$app/Info.plist"
+          plutil -lint "$app/Info.plist"
+          xcrun --sdk iphoneos clang -target arm64-apple-ios26.0 -isysroot "$sdk" \
+            -O2 -c "$RUNNER_TEMP/native.S" -o "$RUNNER_TEMP/native.o"
+          xcrun --sdk iphoneos clang -target arm64-apple-ios26.0 -isysroot "$sdk" \
+            -O2 -c "$src/reference.c" -o "$RUNNER_TEMP/reference.o"
+          xcrun --sdk iphoneos swiftc -parse-as-library \
+            -target arm64-apple-ios26.0 -sdk "$sdk" -O \
+            -import-objc-header "$src/Probe.h" -framework SwiftUI -framework UIKit -framework Foundation \
+            "$src/HybridAOTProbe.swift" "$RUNNER_TEMP/native.o" "$RUNNER_TEMP/reference.o" \
+            -o "$app/HybridAOTProbe"
+          cd "$RUNNER_TEMP/probe"
+          zip -X -q -r "$RUNNER_TEMP/HybridAOTProbe.ipa" Payload
+          unzip -t "$RUNNER_TEMP/HybridAOTProbe.ipa"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Hybrid-AOT-Probe-Unsigned-IPA
+          path: ${{ runner.temp }}/HybridAOTProbe.ipa
+          compression-level: 0
+          if-no-files-found: error
