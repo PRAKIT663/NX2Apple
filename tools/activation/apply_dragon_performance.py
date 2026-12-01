@@ -24,7 +24,7 @@ def update_settings(path):
             fields += [""] * (9 - len(fields))
             for column, value in changes[fields[0]].items():
                 fields[column] = value
-            lines[index] = "\t".join(fields)
+            lines[index] = "\t".join(fields).rstrip("\t")
     for row in additions:
         key = row.split("\t", 1)[0]
         indices = [i for i, line in enumerate(lines) if line.startswith(key + "\t")]

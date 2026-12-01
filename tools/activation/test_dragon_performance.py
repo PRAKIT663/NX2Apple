@@ -51,6 +51,9 @@ int main(void) {
             initial = copy.read_bytes()
             update_settings(copy)
             self.assertEqual(copy.read_bytes(), initial)
+            for line in copy.read_text().splitlines():
+                if line.startswith(("DM_PSO_MTL4\t", "DM_FPS_HOLD\t")):
+                    self.assertFalse(line.endswith("\t"))
             rows = {}
             for line in copy.read_text().splitlines():
                 if line.strip() and not line.startswith("#"):
