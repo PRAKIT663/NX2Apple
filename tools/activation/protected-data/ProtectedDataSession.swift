@@ -37,6 +37,13 @@ public final class ProtectedDataSession {
 
     public static func open(file: URL, endpoint: URL, game: String,
                             installationToken: String) async throws -> ProtectedDataSession {
+        return try await open(file: file, endpoint: endpoint, game: game,
+                              installationToken: installationToken, configuration: .ephemeral)
+    }
+
+    // Internal configuration injection is used only by the native synthetic test.
+    static func open(file: URL, endpoint: URL, game: String, installationToken: String,
+                     configuration: URLSessionConfiguration) async throws -> ProtectedDataSession {
         guard endpoint.scheme?.lowercased() == "https",
               endpoint.host != nil, endpoint.user == nil, endpoint.password == nil,
               endpoint.query == nil, endpoint.fragment == nil else { throw Failure.badEndpoint }
@@ -47,7 +54,7 @@ public final class ProtectedDataSession {
         request.cachePolicy = .reloadIgnoringLocalCacheData
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try JSONEncoder().encode(RequestBody(game: game, installationToken: installationToken, packageId: id))
-        let config = URLSessionConfiguration.ephemeral
+        let config = configuration
         config.urlCache = nil
         config.httpCookieStorage = nil
         config.timeoutIntervalForResource = 20

@@ -49,3 +49,11 @@ ProtectedDataSession.swift: ขอคีย์ผ่าน HTTPS ไม่ตา
 การหมดอายุใน client ไม่สามารถเพิกถอนคีย์ที่ถูกคัดลอกออกไปแล้วได้
 ทดสอบด้วย node --test test_worker_data.mjs
 ยังไม่ติดตั้ง Worker จริง ไม่แก้ฐานข้อมูลจริง และไม่เปิดใช้กับ IPA/ROM เดิม
+
+การทดสอบรหัสเดียว:
+test_single_activation.mjs ใช้ SQL schema เดิมกับฐานข้อมูล SQLite ชั่วคราว
+ออก code -> redeem ครั้งเดียว -> check -> ขอ data key โดยไม่ส่ง code ซ้ำ
+ตรวจการปฏิเสธใช้รหัสซ้ำบนเครื่องอื่นและการถอนสิทธิ์
+ProtectedDataReaderTest.swift ใช้ URLProtocol จำลองเฉพาะ local fixture
+ทดสอบรับคีย์จาก installation ที่อนุญาตแล้วอ่านไฟล์สำเร็จ
+สาขาทดสอบนี้ไม่ deploy, ไม่สั่ง Build เกม, ไม่เปลี่ยนกราฟิก/controls

@@ -22,7 +22,7 @@ jobs:
         run: |
           set -euo pipefail
           src="$PWD/tools/activation/protected-data"
-          node --test "$src/test_worker_data.mjs"
+          node --test "$src/test_worker_data.mjs" "$src/test_single_activation.mjs"
           xcrun --sdk macosx swiftc -parse-as-library -O \
             "$src/ProtectedDataReader.swift" "$src/ProtectedDataSession.swift" "$src/ProtectedDataReaderTest.swift" \
             -o "$RUNNER_TEMP/protected-data-test"
@@ -32,8 +32,8 @@ jobs:
             "$src/ProtectedDataReader.swift" "$src/ProtectedDataSession.swift"
       - name: Package source for authorized data
         run: |
-          cd tools/activation/protected-data
-          zip -q -r "$RUNNER_TEMP/DragonBall-ProtectedData-Source.zip" .
+          cd tools/activation
+          zip -q -r "$RUNNER_TEMP/DragonBall-ProtectedData-Source.zip" protected-data schema.sql
           unzip -t "$RUNNER_TEMP/DragonBall-ProtectedData-Source.zip"
       - uses: actions/upload-artifact@v4
         with:
