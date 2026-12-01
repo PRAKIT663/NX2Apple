@@ -14,6 +14,10 @@ def update_settings(path):
         "DM_OPMODE": {6: "โหมดเรนเดอร์ของคอนโซล", 7: "โหมดพกพาหรือโหมดแท่นมีผลต่อความละเอียดตามที่เกมกำหนด ไม่ใช่การปรับสเกลแบบอิสระ"},
     }
     additions = [
+        "DM_NVN_ANISO_MAX\tchoice\t0=ไม่จำกัด (ภาพเดิม),2=สูงสุด 2x,4=สูงสุด 4x,8=สูงสุด 8x\t0\tplatform:ios&gfxapi:nvn\tGame\tจำกัดความคมชัดพื้นผิวเพื่อ FPS\tจำกัด anisotropy เฉพาะ sampler พื้นผิวที่เหมาะสม ไม่เปลี่ยน sampler เงาและตัวลดค่าพิเศษ\tlevel=basic",
+        "DM_NVN_TEX_LOD_BIAS\tchoice\t0=ภาพต้นฉบับ,0.5=ลดรายละเอียดเล็กน้อย,1=ลดรายละเอียดเพิ่ม\t0\tplatform:ios&gfxapi:nvn\tGame\tรายละเอียดพื้นผิว (Texture LOD)\tปรับการสุ่มอ่าน mip ที่หยาบขึ้นเฉพาะพื้นผิวประเภทที่เหมาะสม ไม่ลดขนาด Texture ที่จัดสรรใน RAM\tlevel=basic",
+        "DM_NVN_TEX_EVICT_IDLE\tchoice\tauto=อัตโนมัติ (แนะนำ),1=คืนแคชเป็นระยะ,0=คืนเมื่อหน่วยความจำตึงตัว\tauto\tplatform:ios&gfxapi:nvn\tPerformance\tนโยบายแคชพื้นผิว\tคืนเฉพาะ Texture ที่ไม่ได้ใช้งานและสร้างใหม่ได้ ไม่ตัด mip หรือพื้นผิวที่ GPU เขียน",
+        "DM_NVN_TEX_CACHE_IDLE\tchoice\t15=15 วินาที (ประหยัด RAM),30=30 วินาที (สมดุล),60=60 วินาที (ลดการโหลดซ้ำ)\t30\tplatform:ios&gfxapi:nvn\tPerformance\tเวลาคืนแคชพื้นผิว\tTexture ที่ไม่ได้ใช้งานนานพอและผ่านการตรวจความปลอดภัยจึงคืนหน่วยความจำ ค่า 15 อาจทำให้โหลดซ้ำบ่อยขึ้น",
         "DM_PSO_PREPARE\ttoggle\t-\t1\tplatform:ios&gfxapi:nvn\tPerformance\tเตรียม Shader ก่อนเริ่มเล่น\tอุ่น Shader และไปป์ไลน์ที่รู้จักก่อนเฟรมแรก ลดการแย่งทรัพยากรระหว่างเล่น ไม่ต้องเปิด Metal 4 archive\tlevel=basic",
         "DM_PSO_PREPARE_THREADS\tchoice\t0=อัตโนมัติ (A16 ไม่เกิน 2),1=1 งาน (ประหยัดที่สุด),2=2 งาน,4=4 งาน (เตรียมเร็วขึ้น)\t0\tplatform:ios&gfxapi:nvn\tPerformance\tจำนวนงานเตรียม Shader\tจำนวนงานพร้อมกันระหว่างเตรียม Shader อัตโนมัติจำกัดไว้ที่ 2 งานบนชิปที่ไม่มี Native BC\tneeds=DM_PSO_PREPARE=1",
         "DM_FPS_HOLD_LIMIT\tchoice\t0=ตามระบบเดิม,2=จำกัดการค้างเฟรมที่ 30 FPS\t2\tplatform:ios&gfxapi:nvn&DM_GAME_FPS_TARGET!=0\tPerformance\tขอบเขตการค้างเฟรม\tจำกัดเฉพาะการค้างเฟรมโดยเจตนา หาก GPU ไม่ทันจริง FPS ยังอาจต่ำกว่า 30 ได้\tneeds=DM_FPS_HOLD=on",
@@ -43,6 +47,10 @@ def apply(engine):
     if subprocess.run([*command, "--reverse", "--check", str(patch)], capture_output=True).returncode:
         subprocess.run([*command, "--check", str(patch)], check=True)
         subprocess.run([*command, str(patch)], check=True)
+    texture_patch = patch.with_name("dragon-ball-texture-controls.patch")
+    if subprocess.run([*command, "--reverse", "--check", str(texture_patch)], capture_output=True).returncode:
+        subprocess.run([*command, "--check", str(texture_patch)], check=True)
+        subprocess.run([*command, str(texture_patch)], check=True)
     update_settings(engine / "dm/games/settings.tsv")
 
 

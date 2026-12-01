@@ -1,0 +1,110 @@
+--- a/dm/gfx/nvn/nvn_mtl.m
++++ b/dm/gfx/nvn/nvn_mtl.m
+@@ -10082,6 +10082,35 @@
+     }
+     return s;
+ }
++// Optional coarser sampling for ordinary repeating surface samplers.
++// Do not alter explicit game LOD biases, comparisons, reduction samplers,
++// non-mipmapped sampling, or clamped/border samplers (UI, atlases, shadows).
++static float texture_lod_choice(const char *e) {
++    if (e && !strcmp(e, "0.5")) return 0.5f;
++    if (e && !strcmp(e, "1")) return 1.0f;
++    return 0.0f;
++}
++static int texture_surface_eligible(int minf, int magf, int compare, int reduction,
++                                    int ws, int wt, float lod_min, float lod_max) {
++    return minf == 5 && magf && !compare && !reduction &&
++        (ws == 1 || ws == 6) && (wt == 1 || wt == 6) && lod_min <= 0.0f && lod_max >= 2.0f;
++}
++static float texture_lod_bias(float original, float amount, int minf, int magf,
++                              int compare, int reduction, int ws, int wt, float lod_min, float lod_max) {
++    if (amount <= 0.0f || original != 0.0f ||
++        !texture_surface_eligible(minf, magf, compare, reduction, ws, wt, lod_min, lod_max))
++        return original;
++    return amount;
++}
++static unsigned texture_aniso_cap(const char *e) {
++    if (e && !strcmp(e, "2")) return 2;
++    if (e && !strcmp(e, "4")) return 4;
++    if (e && !strcmp(e, "8")) return 8;
++    return 0;
++}
++static float texture_limit_aniso(float original, unsigned cap, int eligible) {
++    return eligible && cap && original > cap ? (float)cap : original;
++}
+ static id<MTLSamplerState> samp_by_id(int sid) {   // Caller holds g_rmu
+     if (sid == SAMP_POOL_ZERO) return samp_pool_zero();
+     if (g_spool_n && sid >= g_spool_n) { if (!g_stat_samp_oob++) MLOG("sampler ID %d outside the pool (capacity %d) treated as an empty slot", sid, g_spool_n); return nil; }
+@@ -10095,12 +10124,27 @@
+     d.sAddressMode = wrapm(p.ws); d.tAddressMode = wrapm(p.wt); d.rAddressMode = wrapm(p.wr);
+     d.lodMinClamp = p.lod_min < 0 ? 0 : p.lod_min; d.lodMaxClamp = p.lod_max;
+     d.lodBias = p.lod_bias < -16 ? -16 : p.lod_bias > 15.99f ? 15.99f : p.lod_bias;   // SetLodBias: Maxwell's sampler bias, Metal 26's range [-16, 15.99]
++    static float lod_extra = -1.0f;
++    if (lod_extra < 0.0f) {
++        lod_extra = texture_lod_choice(getenv("DM_NVN_TEX_LOD_BIAS"));
++        if (lod_extra) MLOG("surface texture LOD bias: +%.1f (eligible repeating trilinear samplers only)", lod_extra);
++    }
++    d.lodBias = texture_lod_bias(d.lodBias, lod_extra, p.minf, p.magf, p.cmp_mode, p.reduction,
++                                p.ws, p.wt, p.lod_min, p.lod_max);
+     static int aniso_floor = -1;
+     if (aniso_floor < 0) {
+         aniso_floor = nvn_aniso_env(getenv("DM_NVN_ANISO"));
+         if (aniso_floor) MLOG("DM_NVN_ANISO: surface samplers filter with anisotropy %d or more", aniso_floor);
+     }
+     float aniso = nvn_aniso_floor(p.minf, p.magf, p.cmp_mode, p.reduction, p.lod_min, p.lod_max, p.aniso, aniso_floor);
++    static int aniso_cap = -1;
++    if (aniso_cap < 0) {
++        aniso_cap = (int)texture_aniso_cap(getenv("DM_NVN_ANISO_MAX"));
++        if (aniso_cap) MLOG("surface anisotropy capped at %dx", aniso_cap);
++    }
++    aniso = texture_limit_aniso(aniso, (unsigned)aniso_cap,
++                                texture_surface_eligible(p.minf, p.magf, p.cmp_mode, p.reduction,
++                                                         p.ws, p.wt, p.lod_min, p.lod_max));
+     d.maxAnisotropy = aniso < 1 ? 1 : aniso > 16 ? 16 : (NSUInteger)aniso;
+     if (p.cmp_mode) d.compareFunction = (MTLCompareFunction)(p.cmp_func - 1);
+     // Reduction (NVN 1 min / 2 max): the minimum or maximum of the texels a filtered sample covers, per channel (Metal 26). Pokémon Legends: Z-A builds its depth pyramid with a min sampler
+@@ -15315,10 +15359,21 @@
+ // walk either (used_tu), when it is not sparse, placed or bound as a view, the GPU never wrote its storage (gws_owned) nor stored writes into it (stored), and no pin, sharing-table entry or
+ // serial that took its texture over holds it. Everything naming the copy lets go together: its serials' entries (live and ghost via own_drop_where_locked), its g_pkg_share entry, each texture
+ // ID's views, the view cache, and the pool-table entries (marked evicted so a pool walk leaves the ID its stand-in or dummy until a shader reads it; a bind makes it again at once). Submit thread
+-enum { PKG_IDLE_DS = 300, PKG_SWEEP_DS = 100 };   // deciseconds: 30 s idle threshold, 10 s periodic sweep on small devices
++enum { PKG_IDLE_DS = 300, PKG_SWEEP_DS = 100 };   // default idle threshold, periodic sweep in deciseconds
++static unsigned texture_idle_ds(const char *e) {
++    if (e && !strcmp(e, "15")) return 150;
++    if (e && !strcmp(e, "60")) return 600;
++    return PKG_IDLE_DS;
++}
++static unsigned pkg_idle_ds(void) { return texture_idle_ds(getenv("DM_NVN_TEX_CACHE_IDLE")); }
++static int texture_sweep_policy(const char *e, int small) {
++    if (e && !strcmp(e, "1")) return 1;
++    if (e && !strcmp(e, "0")) return 0;
++    return small;
++}
+ static _Atomic uint64_t g_evict_n, g_evict_bytes;
+ static uint64_t pkg_evict_idle(unsigned *n_out) { @autoreleasepool {
+-    unsigned n = 0; uint64_t bytes = 0; uint32_t now = g_tu_now;
++    unsigned n = 0; uint64_t bytes = 0; uint32_t now = g_tu_now; unsigned idle_ds = pkg_idle_ds();
+     if (n_out) *n_out = 0;
+     NSMutableArray<NvPkg *> *pkgs = [NSMutableArray array]; NSHashTable *seen = [NSHashTable hashTableWithOptions:NSPointerFunctionsOpaqueMemory | NSPointerFunctionsOpaquePersonality];
+     nvn_hmap last = {.klen = sizeof(uintptr_t)};   // package address → newest use + 1
+@@ -15341,7 +15396,7 @@
+     memset(g_evict_why, 0, sizeof g_evict_why); g_evict_why[0] = (unsigned)pkgs.count;
+     for (NvPkg *pk in pkgs) { uintptr_t k = (uintptr_t)(__bridge void *)pk, u = (uintptr_t)nvn_hm_get(&last, &k);
+         uint32_t last_use = u ? (uint32_t)(u - 1) : 0;
+-        if (!u || now < last_use || now - last_use < PKG_IDLE_DS) { g_evict_why[1]++; continue; }
++        if (!u || now < last_use || now - last_use < idle_ds) { g_evict_why[1]++; continue; }
+         if (pk->sparse || pk->ps || pk->view || !pk->tex || pk->tex.heap || !pk->mem || !pk->size) { g_evict_why[2]++; continue; }
+         if (pk->stored || pk->movie_gen || gws_owned(pk->mem, pk->mem + pk->size)) { g_evict_why[3]++; continue; }
+         [victims addObject:pk]; }
+@@ -15385,8 +15440,8 @@
+ static int g_sweep_on = -1; static uint32_t g_sweep_last;
+ static void pkg_sweep(void) {
+     if (g_sweep_on < 0) {
+-        const char *e = getenv("DM_NVN_TEX_EVICT_IDLE"); g_sweep_on = e && *e ? atoi(e) > 0 : small_working_set(g_dev ? g_dev.recommendedMaxWorkingSetSize : 0);
+-        if (g_sweep_on) MLOG("uploaded textures nothing used for %d s are freed every %d s, not only at memory pressure (%s)", PKG_IDLE_DS / 10, PKG_SWEEP_DS / 10, e && *e ? "DM_NVN_TEX_EVICT_IDLE" : "Metal's working set under 6 GB");
++        const char *e = getenv("DM_NVN_TEX_EVICT_IDLE"); g_sweep_on = texture_sweep_policy(e, small_working_set(g_dev ? g_dev.recommendedMaxWorkingSetSize : 0));
++        if (g_sweep_on) MLOG("uploaded textures nothing used for %d s are freed every %d s, not only at memory pressure (%s)", pkg_idle_ds() / 10, PKG_SWEEP_DS / 10, e && *e ? "DM_NVN_TEX_EVICT_IDLE" : "Metal's working set under 6 GB");
+     }
+     if (!g_sweep_on || (g_sweep_last && g_tu_now >= g_sweep_last && g_tu_now - g_sweep_last < PKG_SWEEP_DS)) return;
+     g_sweep_last = g_tu_now;
