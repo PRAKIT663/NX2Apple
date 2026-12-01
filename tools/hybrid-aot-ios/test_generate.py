@@ -1,5 +1,5 @@
 import unittest
-from generate import PROGRAM, generate, generate_v2
+from generate import PROGRAM, generate, generate_v2, generate_v3
 
 
 class GeneratorTests(unittest.TestCase):
@@ -19,6 +19,14 @@ class GeneratorTests(unittest.TestCase):
         self.assertIn("cset w3, cc", code)
         self.assertIn("fmul d0, d0, d1", code)
         self.assertIn("ldp x19, x20, [sp], #16", code)
+
+    def test_v3_fixture(self):
+        code = generate_v3()
+        self.assertIn("mul v2.4s, v2.4s, v1.4s", code)
+        self.assertIn("ext v2.16b, v2.16b, v2.16b, #4", code)
+        self.assertIn("fmul v2.4s, v0.4s, v1.4s", code)
+        self.assertLess(code.index("b.hs Lv3_reject"), code.index("str w2"))
+        self.assertIn("cmp w1, #64", code)
 
     def test_memory_guards(self):
         for program in [[("store", -1)], [("store", 8)], [("load", 0)], [("add_mem", 7)]]:

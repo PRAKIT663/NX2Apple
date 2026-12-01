@@ -89,7 +89,27 @@ def generate_v2():
     return "\n".join(out) + "\n"
 
 
+def generate_v3():
+    # Fixed four-lane SSE-like fixtures, lowered to NEON. Arrays are exactly
+    # four words. The separate memory fixture accepts only indices 0..63.
+    return "\n".join([
+        ".text", ".p2align 2", ".globl _aot_v3_simd", "_aot_v3_simd:",
+        "    ldr q0, [x0]", "    ldr q1, [x1]",
+        "    add v2.4s, v0.4s, v1.4s", "    mul v2.4s, v2.4s, v1.4s",
+        "    ext v2.16b, v2.16b, v2.16b, #4",
+        "    eor v2.16b, v2.16b, v0.16b", "    str q2, [x2]", "    ret",
+        ".p2align 2", ".globl _aot_v3_simd_float", "_aot_v3_simd_float:",
+        "    ldr q0, [x0]", "    ldr q1, [x1]",
+        "    fmul v2.4s, v0.4s, v1.4s", "    fadd v2.4s, v2.4s, v1.4s",
+        "    str q2, [x2]", "    ret",
+        ".p2align 2", ".globl _aot_v3_store", "_aot_v3_store:",
+        "    cmp w1, #64", "    b.hs Lv3_reject",
+        "    str w2, [x0, w1, uxtw #2]", "    mov w0, #1", "    ret",
+        "Lv3_reject:", "    mov w0, #0", "    ret",
+    ]) + "\n"
+
+
 if __name__ == "__main__":
     if len(sys.argv) != 2:
         raise SystemExit("usage: generate.py output.S")
-    Path(sys.argv[1]).write_text(generate(PROGRAM) + generate_v2())
+    Path(sys.argv[1]).write_text(generate(PROGRAM) + generate_v2() + generate_v3())

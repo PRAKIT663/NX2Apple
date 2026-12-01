@@ -10,6 +10,12 @@ final class AOTProbeModel: ObservableObject {
     @Published var aotTime = "—"
     @Published var referenceTime = "—"
     @Published var checksum = "—"
+    @Published var simd = "—"
+    @Published var memory = "—"
+    @Published var gpu = "—"
+    @Published var gpuTime = "—"
+    @Published var mixedCPU = "—"
+    @Published var ram = "—"
     @Published var busy = false
 
     func run() {
@@ -25,17 +31,30 @@ final class AOTProbeModel: ObservableObject {
             aotTime = result.aot
             referenceTime = result.reference
             checksum = result.checksum
-            status = result.ok ? "PASS" : "FAIL"
+            simd = result.simd
+            memory = result.memory
+            status = "Testing Metal"
+            await Task.yield()
+            let metal = await Task.detached(priority: .userInitiated) {
+                MetalProbe.run()
+            }.value
+            gpu = metal.status
+            gpuTime = metal.timing
+            mixedCPU = metal.cpu
+            ram = metal.memory
+            status = result.ok && metal.passed ? "PASS" : "FAIL"
             busy = false
         }
     }
 
-    private static func measure() -> (ok: Bool, matched: String, flags: String, floating: String, aot: String, reference: String, checksum: String) {
+    private static func measure() -> (ok: Bool, matched: String, flags: String, floating: String, simd: String, memory: String, aot: String, reference: String, checksum: String) {
         var state: UInt32 = 42
         let cases = 10_000
         var integerMatches = 0
         var flagMatches = 0
         var floatMatches = 0
+        var simdMatches = 0
+        var memoryMatches = 0
         for _ in 0..<cases {
             state = state &* 1664525 &+ 1013904223
             let other = state &* 22695477 &+ 1
@@ -47,6 +66,8 @@ final class AOTProbeModel: ObservableObject {
             let x = Double(state & 0xffff) / 8 - 4096
             let y = Double(other & 0x7ff) / 16 - 64
             if aot_v2_float(x, y) == reference_v2_float(x, y) { floatMatches += 1 }
+            if v3_check_simd(state) == 1 { simdMatches += 1 }
+            if v3_check_memory(other) == 1 { memoryMatches += 1 }
         }
         let loops = 200_000
         var aotSum: UInt64 = 0
@@ -56,8 +77,8 @@ final class AOTProbeModel: ObservableObject {
         let middle = DispatchTime.now().uptimeNanoseconds
         for i in 0..<loops { referenceSum = referenceSum &+ UInt64(reference_v2_eval(UInt32(i))) }
         let end = DispatchTime.now().uptimeNanoseconds
-        return (integerMatches == cases && flagMatches == cases * 2 && floatMatches == cases && aotSum == referenceSum,
-                "\(integerMatches)/\(cases)", "\(flagMatches)/\(cases * 2)", "\(floatMatches)/\(cases)",
+        return (integerMatches == cases && flagMatches == cases * 2 && floatMatches == cases && simdMatches == cases && memoryMatches == cases && aotSum == referenceSum,
+                "\(integerMatches)/\(cases)", "\(flagMatches)/\(cases * 2)", "\(floatMatches)/\(cases)", "\(simdMatches)/\(cases)", "\(memoryMatches)/\(cases)",
                 String(format: "%.3f ms", Double(middle - start) / 1_000_000),
                 String(format: "%.3f ms", Double(end - middle) / 1_000_000),
                 String(aotSum, radix: 16))
@@ -72,9 +93,9 @@ struct HybridAOTProbeApp: App {
             NavigationStack {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 15) {
-                        Text("Hybrid AOT V2")
+                        Text("Hybrid AOT V3")
                             .font(.largeTitle.bold())
-                        Text("Native ARM64 • synthetic control flow and arithmetic")
+                        Text("Native ARM64 • synthetic SIMD, bounded memory and Metal")
                             .foregroundStyle(.secondary)
                         metric("Result", model.status)
                         metric("Integer / bounded memory", model.matched)
@@ -83,7 +104,13 @@ struct HybridAOTProbeApp: App {
                         metric("V2 AOT · 200,000 calls", model.aotTime)
                         metric("Reference C · 200,000 calls", model.referenceTime)
                         metric("Checksum", model.checksum)
-                        Text("This benchmark measures a small original program, not x86 game speed. Both timed paths run natively on ARM64.")
+                        metric("NEON SIMD (integer + float)", model.simd)
+                        metric("Guarded memory", model.memory)
+                        metric("Metal compute + 3D", model.gpu)
+                        metric("GPU command time", model.gpuTime)
+                        metric("CPU after GPU submission", model.mixedCPU)
+                        metric("Allocated buffers / RAM", model.ram)
+                        Text("This benchmark measures a small original program, not x86 game speed. Both CPU paths run natively on ARM64. Metal measures a small offscreen fixture, not game FPS. Device RAM is total physical memory, not available app memory.")
                             .font(.footnote).foregroundStyle(.secondary)
                         Button {
                             model.run()

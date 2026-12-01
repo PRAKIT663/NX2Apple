@@ -8,7 +8,7 @@ static int check(uint32_t a, uint32_t b) {
     if (aot_flags_add(a,b) != reference_flags_add(a,b) || aot_flags_sub(a,b) != reference_flags_sub(a,b)) return 0;
     double x = (double)(a & 0xffffu) / 8.0 - 4096.0;
     double y = (double)(b & 0x7ffu) / 16.0 - 64.0;
-    return aot_v2_float(x,y) == reference_v2_float(x,y);
+    return aot_v2_float(x,y) == reference_v2_float(x,y) && v3_check_simd(a) && v3_check_memory(b);
 }
 int main(void) {
     uint32_t values[] = {0, 1, 0xffffffffu, 0x80000000u, 0x7fffffffu, 15, 16};
@@ -28,6 +28,6 @@ int main(void) {
         }
         ++count;
     }
-    printf("Native ARM64 V2: %u inputs matched across V1/V2, flags and floating point\n", count);
+    printf("Native ARM64 V3: %u inputs matched across V1/V2, flags, floating point, SIMD and guarded memory\n", count);
     return 0;
 }

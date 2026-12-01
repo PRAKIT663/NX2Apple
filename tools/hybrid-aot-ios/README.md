@@ -20,3 +20,15 @@ double-precision multiply/add fixture. The independent native C reference
 checks every result with edge and pseudorandom inputs. This is still a
 fixed synthetic demonstration, not a general x86 translator. It does not
 implement arbitrary guest memory, x87/SSE, Windows DLLs or executable loading.
+
+## V3
+
+The fixed four-lane integer and floating-point SIMD fixtures lower to ARM
+NEON vector operations and compare with independent scalar reference results.
+A 64-word guarded memory fixture checks valid writes, rejected invalid indices,
+and unchanged sentinel words. On-device Metal submits an original compute
+workload and an offscreen perspective triangle, validates output and pixel
+readback, and reports GPU command timing, CPU work after GPU submission and
+buffer allocation size. Device physical RAM is not the app memory limit.
+The small fixtures do not establish real-game compatibility, sustained GPU
+throughput, or x86 game FPS.
