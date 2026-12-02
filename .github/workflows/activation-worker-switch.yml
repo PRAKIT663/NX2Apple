@@ -1,6 +1,8 @@
 name: Switch Staged Activation Worker
 
 on:
+  push:
+    branches: [experiment/protected-data-release-kit]
   workflow_dispatch:
     inputs:
       mode:
@@ -21,8 +23,7 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  switch:
-    if: github.ref == 'refs/heads/experiment/protected-data-release-kit'
+  verify:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -32,6 +33,15 @@ jobs:
       - name: Verify only the known staged and previous versions can be selected
         working-directory: tools/activation/protected-data
         run: python3 -m unittest -v test_cf_worker_stage.py test_cf_worker_activate.py
+  switch:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/experiment/protected-data-release-kit'
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - name: Check explicit production switch confirmation
         env:
           MODE: ${{ inputs.mode }}
