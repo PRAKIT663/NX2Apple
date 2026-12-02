@@ -5,17 +5,22 @@ on:
     branches: [experiment/protected-data-release-kit]
   workflow_dispatch:
     inputs:
+      mode:
+        description: Check configuration only or explicitly encrypt authorized data
+        type: choice
+        default: check-only
+        options: [check-only, encrypt]
       app_id:
         description: Existing authorized application ID
         required: true
         type: string
       source_run:
-        description: GitHub Actions run ID containing authorized data
-        required: true
+        description: GitHub Actions run ID containing authorized data (encrypt mode only)
+        required: false
         type: string
       source_artifact:
-        description: Exact name of an authorized input artifact (regular files)
-        required: true
+        description: Exact name of an authorized input artifact (encrypt mode only)
+        required: false
         type: string
 
 permissions:
@@ -43,9 +48,37 @@ jobs:
           set -euo pipefail
           python3 -m unittest -v test_protect_data.py test_prepare_release.py
           node --test test_worker_data.mjs test_single_activation.mjs test_release_service.mjs test_derived_release.mjs
-  encrypt:
+  check-config:
     if: github.event_name == 'workflow_dispatch'
     needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install cryptography
+      - name: Confirm the selected app root without displaying it
+        working-directory: tools/activation/protected-data
+        env:
+          APP_ID: ${{ inputs.app_id }}
+          PROTECTED_DATA_ROOTS: ${{ secrets.PROTECTED_DATA_ROOTS }}
+        run: |
+          python - <<'PY'
+          import os
+          from pack_authorized_tree import root_for
+          try:
+              root_for(os.environ["APP_ID"], os.environ["PROTECTED_DATA_ROOTS"])
+          except ValueError:
+              raise SystemExit("FAIL: missing or invalid application root")
+          print("PASS: the selected application has a valid 256-bit root configured")
+          PY
+  encrypt:
+    if: github.event_name == 'workflow_dispatch' && inputs.mode == 'encrypt'
+    needs: check-config
     runs-on: ubuntu-latest
     timeout-minutes: 90
     env:
