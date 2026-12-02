@@ -1,0 +1,52 @@
+name: Check or Stage Activation Worker
+
+on:
+  push:
+    branches: [experiment/protected-data-release-kit]
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Check existing Worker or upload inactive version (never deploy)
+        type: choice
+        default: check
+        options: [check, stage]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: activation-worker-stage
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify staging safeguards and Worker JavaScript
+        working-directory: tools/activation/protected-data
+        run: |
+          set -euo pipefail
+          python3 -m unittest -v test_cf_worker_stage.py
+          node --check worker-protected-data.mjs
+  cloudflare:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/experiment/protected-data-release-kit'
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify target and optionally upload inactive code version
+        working-directory: tools/activation/protected-data
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          STAGE_MODE: ${{ inputs.mode }}
+        run: |
+          set -euo pipefail
+          python3 cf_worker_stage.py --mode "$STAGE_MODE"
