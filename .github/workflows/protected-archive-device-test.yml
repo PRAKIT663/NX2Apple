@@ -1,0 +1,58 @@
+name: Protected Archive Device Test
+on:
+  push:
+    branches: [experiment/protected-archive-device-test]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  device:
+    runs-on: macos-15-intel
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Prepare generic archive reader with no game content
+        run: |
+          set -euo pipefail
+          python3 tools/engine.py -q sync
+          export NXPA_ENGINE="$PWD/engine" NXPA_SCRATCH="$RUNNER_TEMP/reader"
+          PYTHONPATH="$PWD/tools/activation/protected-data" python3 - <<'PY'
+          import os
+          from pathlib import Path
+          from test_archive_integration import prepare
+          prepare(Path(os.environ["NXPA_ENGINE"]),Path(os.environ["NXPA_SCRATCH"]))
+          PY
+      - name: Build standalone unsigned iPhone test application
+        run: |
+          set -euo pipefail
+          src="$PWD/tools/activation/protected-data"
+          reader="$RUNNER_TEMP/reader"
+          sdk="$(xcrun --sdk iphoneos --show-sdk-path)"
+          app="$RUNNER_TEMP/device/Payload/ProtectedArchiveDeviceTest.app"
+          mkdir -p "$app/Fixture"
+          cp "$src/DeviceTestInfo.plist" "$app/Info.plist"
+          cp "$src/device-fixture/manifest.json" "$app/Fixture/"
+          cp -R "$src/device-fixture/data" "$app/Fixture/"
+          plutil -lint "$app/Info.plist"
+          xcrun --sdk iphoneos clang -target arm64-apple-ios18.0 -isysroot "$sdk" \
+            -O2 -I"$reader/dm/host" -I"$reader/dm/gfx/nvn" \
+            -c "$src/archive_integration_test.c" -o "$RUNNER_TEMP/device-test.o"
+          xcrun --sdk iphoneos clang -target arm64-apple-ios18.0 -isysroot "$sdk" \
+            -O2 -c "$reader/dm/host/protected_archive_io.c" -o "$RUNNER_TEMP/device-io.o"
+          xcrun --sdk iphoneos swiftc -parse-as-library -O -target arm64-apple-ios18.0 -sdk "$sdk" \
+            -framework SwiftUI -framework UIKit -framework Foundation -framework CryptoKit \
+            "$src/ProtectedDataReader.swift" "$src/ProtectedDataSession.swift" "$src/ProtectedDataNativeBridge.swift" \
+            "$src/ProtectedDataAccess.swift" "$src/ProtectedArchiveCollection.swift" "$src/ProtectedArchiveLaunchGate.swift" \
+            "$src/ProtectedArchiveDeviceTestApp.swift" "$RUNNER_TEMP/device-test.o" "$RUNNER_TEMP/device-io.o" \
+            -o "$app/ProtectedArchiveDeviceTest"
+          file "$app/ProtectedArchiveDeviceTest"
+          cd "$RUNNER_TEMP/device"
+          zip -X -q -r "$RUNNER_TEMP/ProtectedArchiveDeviceTest.ipa" Payload
+          unzip -t "$RUNNER_TEMP/ProtectedArchiveDeviceTest.ipa"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Protected-Archive-iPhone-Test-Unsigned-IPA
+          path: ${{ runner.temp }}/ProtectedArchiveDeviceTest.ipa
+          if-no-files-found: error
