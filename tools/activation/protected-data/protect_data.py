@@ -58,11 +58,13 @@ def atomic_write(path, write):
     finally:
         os.unlink(temporary)
 
-def pack(source, output, key, chunk=DEFAULT_CHUNK):
+def pack(source, output, key, chunk=DEFAULT_CHUNK, *, package_id=None):
     if not MIN_CHUNK <= chunk <= MAX_CHUNK:
         raise ValueError("chunk size outside supported range")
     size = Path(source).stat().st_size
-    package = os.urandom(16)
+    package = os.urandom(16) if package_id is None else package_id
+    if not isinstance(package, bytes) or len(package) != 16:
+        raise ValueError("package ID must be 16 bytes")
     prefix = os.urandom(8)
     header = HEADER.pack(MAGIC, chunk, size, package, prefix)
     _, _, _, _, chunks = geometry(header)

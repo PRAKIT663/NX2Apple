@@ -1,0 +1,96 @@
+name: Protect Authorized App Data
+
+on:
+  push:
+    branches: [experiment/protected-data-release-kit]
+  workflow_dispatch:
+    inputs:
+      app_id:
+        description: Existing authorized application ID
+        required: true
+        type: string
+      source_run:
+        description: GitHub Actions run ID containing authorized data
+        required: true
+        type: string
+      source_artifact:
+        description: Exact name of an authorized input artifact (regular files)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - run: python -m pip install cryptography
+      - name: Verify release encryption and authorization on original fixtures
+        working-directory: tools/activation/protected-data
+        run: |
+          set -euo pipefail
+          python3 -m unittest -v test_protect_data.py test_prepare_release.py
+          node --test test_worker_data.mjs test_single_activation.mjs test_release_service.mjs test_derived_release.mjs
+  encrypt:
+    if: github.event_name == 'workflow_dispatch'
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      APP_ID: ${{ inputs.app_id }}
+      SOURCE_RUN: ${{ inputs.source_run }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install cryptography
+      - name: Validate configuration without printing credentials
+        env:
+          PROTECTED_DATA_ROOTS: ${{ secrets.PROTECTED_DATA_ROOTS }}
+        run: |
+          set -euo pipefail
+          [[ "$SOURCE_RUN" =~ ^[0-9]+$ ]]
+          cd tools/activation/protected-data
+          python - <<'PY'
+          import os
+          from pack_authorized_tree import root_for
+          root_for(os.environ["APP_ID"], os.environ["PROTECTED_DATA_ROOTS"])
+          print("Application root configured")
+          PY
+      - name: Retrieve authorized input from this repository
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.source_artifact }}
+          run-id: ${{ inputs.source_run }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/authorized-input
+      - name: Encrypt and authenticate all files
+        env:
+          PROTECTED_DATA_ROOTS: ${{ secrets.PROTECTED_DATA_ROOTS }}
+        run: |
+          set -euo pipefail
+          python tools/activation/protected-data/pack_authorized_tree.py \
+            --app "$APP_ID" --input "$RUNNER_TEMP/authorized-input" \
+            --output "$RUNNER_TEMP/protected-output"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Authorized-Protected-Data
+          path: ${{ runner.temp }}/protected-output
+          if-no-files-found: error
+          compression-level: 0
+          include-hidden-files: true

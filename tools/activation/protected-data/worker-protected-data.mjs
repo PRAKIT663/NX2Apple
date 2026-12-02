@@ -77,20 +77,39 @@ export default {
       if (!found) return json({ error: "not_authorized" }, 403);
       if (typeof packageId !== "string" || !id.test(packageId))
         return json({ error: "invalid_package" }, 400);
-      // Server-only secret: JSON mapping of game -> package ID -> 32-byte key in hex.
-      // Never send a key for a package outside its game or an inactive installation.
-      let packages;
-      try { packages = JSON.parse(env.PROTECTED_DATA_KEYS ?? "{}"); }
-      catch { return json({ error: "data_key_unavailable" }, 503); }
-      if (!packages || typeof packages !== "object" || Array.isArray(packages) ||
-          !Object.hasOwn(packages, game) || !packages[game] ||
-          typeof packages[game] !== "object" || Array.isArray(packages[game]) ||
-          !Object.hasOwn(packages[game], packageId)) {
-        return json({ error: "data_key_unavailable" }, 404);
+      // Existing explicitly registered package keys take precedence for compatibility.
+      // New releases may derive a unique package key using a server-only per-app root.
+      // Neither root secret is sent to a client or committed to the repository.
+      let packages, roots;
+      try {
+        packages = JSON.parse(env.PROTECTED_DATA_KEYS ?? "{}");
+        roots = JSON.parse(env.PROTECTED_DATA_ROOTS ?? "{}");
+      } catch { return json({ error: "data_key_unavailable" }, 503); }
+      const isMap = value => value && typeof value === "object" && !Array.isArray(value);
+      if (!isMap(packages) || !isMap(roots)) return json({ error: "data_key_unavailable" }, 503);
+      let keyHex;
+      if (Object.hasOwn(packages, game)) {
+        if (!isMap(packages[game])) return json({ error: "data_key_unavailable" }, 503);
+        if (Object.hasOwn(packages[game], packageId)) {
+          keyHex = packages[game][packageId];
+          if (typeof keyHex !== "string" || !token.test(keyHex))
+            return json({ error: "data_key_unavailable" }, 503);
+        }
       }
-      const keyHex = packages[game][packageId];
-      if (typeof keyHex !== "string" || !token.test(keyHex))
-        return json({ error: "data_key_unavailable" }, 503);
+      if (!keyHex && Object.hasOwn(roots, game)) {
+        const root = roots[game];
+        if (typeof root !== "string" || !token.test(root))
+          return json({ error: "data_key_unavailable" }, 503);
+        const bytes = hexText => Uint8Array.from(hexText.match(/../g), part => parseInt(part, 16));
+        const secret = await crypto.subtle.importKey("raw", bytes(root),
+          {name:"HMAC", hash:"SHA-256"}, false, ["sign"]);
+        const domain = new TextEncoder().encode("NXDATA1-KDF\0" + game + "\0");
+        const context = new Uint8Array(domain.length + 16);
+        context.set(domain);
+        context.set(bytes(packageId), domain.length);
+        keyHex = hex(new Uint8Array(await crypto.subtle.sign("HMAC", secret, context)));
+      }
+      if (!keyHex) return json({ error: "data_key_unavailable" }, 404);
       return json({ allowed: true, packageId, keyHex, expiresAt: now + 300 });
     }
     if (typeof activationCode !== "string" || !code.test(activationCode)) {
