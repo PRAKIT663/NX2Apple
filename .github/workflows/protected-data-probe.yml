@@ -25,12 +25,12 @@ jobs:
           node --test "$src/test_worker_data.mjs" "$src/test_single_activation.mjs"
           xcrun --sdk macosx clang -arch arm64 -O2 -c "$src/native_bridge_test.c" -o "$RUNNER_TEMP/native-bridge-test.o"
           xcrun --sdk macosx swiftc -parse-as-library -O \
-            "$src/ProtectedDataReader.swift" "$src/ProtectedDataSession.swift" "$src/ProtectedDataNativeBridge.swift" "$src/ProtectedDataReaderTest.swift" "$RUNNER_TEMP/native-bridge-test.o" \
+            "$src/ProtectedDataReader.swift" "$src/ProtectedDataSession.swift" "$src/ProtectedDataNativeBridge.swift" "$src/ProtectedDataAccess.swift" "$src/ProtectedDataReaderTest.swift" "$RUNNER_TEMP/native-bridge-test.o" \
             -o "$RUNNER_TEMP/protected-data-test"
           "$RUNNER_TEMP/protected-data-test" "$src/demo"
           sdk="$(xcrun --sdk iphoneos --show-sdk-path)"
           xcrun --sdk iphoneos swiftc -typecheck -target arm64-apple-ios18.0 -sdk "$sdk" \
-            "$src/ProtectedDataReader.swift" "$src/ProtectedDataSession.swift" "$src/ProtectedDataNativeBridge.swift"
+            "$src/ProtectedDataReader.swift" "$src/ProtectedDataSession.swift" "$src/ProtectedDataNativeBridge.swift" "$src/ProtectedDataAccess.swift"
       - name: Build unsigned standalone protected-data demo for iPhone
         run: |
           set -euo pipefail
@@ -56,7 +56,7 @@ jobs:
       - name: Package source for authorized data
         run: |
           cd tools/activation
-          zip -q -r "$RUNNER_TEMP/DragonBall-ProtectedData-Source.zip" protected-data schema.sql
+          zip -q -r "$RUNNER_TEMP/DragonBall-ProtectedData-Source.zip" protected-data schema.sql -x "*/__pycache__/*" "*.pyc"
           unzip -t "$RUNNER_TEMP/DragonBall-ProtectedData-Source.zip"
       - uses: actions/upload-artifact@v4
         with:
