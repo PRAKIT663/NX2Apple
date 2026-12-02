@@ -84,5 +84,45 @@ private final class OriginalFixtureService: URLProtocol, @unchecked Sendable {
             fatalError("Wrong application manifest accepted")
         } catch {}
         print("PASS: manifest authorized as a collection, explicit close and wrong installation/app are fail-closed")
+        // Application lifecycle: the consumer sees only authorized paths.
+        let gatedCollection = try ProtectedArchiveCollection(manifestURL:manifest,appID:"demo",
+                    opener:{ file,_ in try await open(file,token:token) })
+        let gate = ProtectedArchiveLaunchGate(collection:gatedCollection)
+        var starts = 0, stops = 0
+        let launched: Bool = await withCheckedContinuation { c in
+            gate.start(requiredNames:["archive.img"], startConsumer:{ paths in
+                starts += 1
+                guard let path = paths["archive.img"] else { return false }
+                return path.withCString{nativeConsumerTest($0)} == 0
+            }, stopConsumer:{ stops += 1 }, onAccessLost:{}, completion:{ c.resume(returning:$0) })
+        }
+        precondition(launched && starts == 1 && stops == 0)
+        let duplicate: Bool = await withCheckedContinuation { c in
+            gate.start(requiredNames:["archive.img"],startConsumer:{ _ in starts += 1; return true },
+                       stopConsumer:{ stops += 1 },onAccessLost:{},completion:{c.resume(returning:$0)})
+        }
+        precondition(!duplicate && starts == 1)
+        gate.stop()
+        gate.stop()
+        precondition(stops == 1 && path.withCString{nativeDeniedTest($0)} == 0)
+        let notFound: Bool = await withCheckedContinuation { c in
+            gate.start(requiredNames:["missing.img"],startConsumer:{ _ in starts += 1; return true },
+                       stopConsumer:{ stops += 1 },onAccessLost:{},completion:{c.resume(returning:$0)})
+        }
+        precondition(!notFound && starts == 1 && stops == 1)
+        let canceled: Bool = await withCheckedContinuation { c in
+            gate.start(requiredNames:["archive.img"],startConsumer:{ _ in starts += 1; return true },
+                       stopConsumer:{ stops += 1 },onAccessLost:{},completion:{c.resume(returning:$0)})
+            gate.stop()
+        }
+        precondition(!canceled && starts == 1 && stops == 1)
+        let deniedGate=ProtectedArchiveLaunchGate(collection:denied)
+        let noAccess: Bool = await withCheckedContinuation { c in
+            deniedGate.start(requiredNames:["archive.img"],startConsumer:{ _ in starts += 1; return true },
+                       stopConsumer:{ stops += 1 },onAccessLost:{},completion:{c.resume(returning:$0)})
+        }
+        precondition(!noAccess && starts == 1 && stops == 1)
+        print("PASS: application launch gate refuses duplicate, missing, canceled, and unauthorized starts; teardown denies further reads")
+
     }
 }

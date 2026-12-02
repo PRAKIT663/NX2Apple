@@ -7,7 +7,9 @@ No game asset or application executable is created by this integration check.
 The caller compiles the protected data Swift classes and C archive adapter into
 its own application. Apply `integrate_archive_headers.py` to a separate source
 checkout of the supported archive reader, then compile the adapted readers.
-The script validates the exact expected call sites before writing. Do not apply
+The script validates the exact expected call sites before writing.
+If linking the Swift package instead of compiling its native C file directly,
+use the script's `--headers-only` option to avoid duplicate implementations. Do not apply
 it twice or to an unknown upstream revision.
 
 ## Existing activation and file selection

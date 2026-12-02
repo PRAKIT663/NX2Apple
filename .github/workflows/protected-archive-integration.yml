@@ -42,7 +42,7 @@ jobs:
           xcrun --sdk macosx clang -arch "$(uname -m)" -O2 -c "$reader/dm/host/protected_archive_io.c" -o "$RUNNER_TEMP/archive-io.o"
           xcrun --sdk macosx swiftc -parse-as-library -O \
             "$src/ProtectedDataReader.swift" "$src/ProtectedDataSession.swift" "$src/ProtectedDataNativeBridge.swift" \
-            "$src/ProtectedDataAccess.swift" "$src/ProtectedArchiveCollection.swift" "$src/ProtectedArchiveIntegrationTest.swift" \
+            "$src/ProtectedDataAccess.swift" "$src/ProtectedArchiveCollection.swift" "$src/ProtectedArchiveLaunchGate.swift" "$src/ProtectedArchiveIntegrationTest.swift" \
             "$RUNNER_TEMP/archive-test.o" "$RUNNER_TEMP/archive-io.o" -o "$RUNNER_TEMP/archive-integration-test"
           "$RUNNER_TEMP/archive-integration-test" "$RUNNER_TEMP/archive-fixture"
       - name: Compile the reusable iOS archive integration library
@@ -58,13 +58,28 @@ jobs:
             -emit-library -static -emit-module -module-name ProtectedDataKit \
             -emit-objc-header-path "$kit/ProtectedDataKit-Swift.h" \
             "$src/ProtectedDataReader.swift" "$src/ProtectedDataSession.swift" "$src/ProtectedDataNativeBridge.swift" \
-            "$src/ProtectedDataAccess.swift" "$src/ProtectedArchiveCollection.swift" "$RUNNER_TEMP/archive-io-ios.o" \
+            "$src/ProtectedDataAccess.swift" "$src/ProtectedArchiveCollection.swift" "$src/ProtectedArchiveLaunchGate.swift" "$RUNNER_TEMP/archive-io-ios.o" \
             -o "$kit/libProtectedDataKit.a"
           cp "$src/protected_data_native.h" "$src/protected_file_source.h" "$src/protected_archive_io.h" "$kit/"
           cp "$src/integrate_archive_headers.py" "$src/protected_archive_io.c" "$src/ARCHIVE-INTEGRATION.md" "$kit/"
           xcrun --sdk iphoneos clang -target arm64-apple-ios18.0 -isysroot "$sdk" \
             -fobjc-arc -fblocks -Werror -I"$kit" -fsyntax-only "$src/objc_collection_check.m"
           file "$kit/libProtectedDataKit.a"
+      - name: Verify the drop-in Swift package builds for iOS
+        run: |
+          set -euo pipefail
+          src="$PWD/tools/activation/protected-data"
+          pkg="$RUNNER_TEMP/ProtectedDataKitPackage"
+          python3 "$src/make_ios_package.py" "$pkg"
+          cd "$pkg"
+          xcodebuild -scheme ProtectedDataKit -destination 'generic/platform=iOS' \
+            -configuration Release -derivedDataPath "$RUNNER_TEMP/ProtectedDataKitBuild" \
+            CODE_SIGNING_ALLOWED=NO build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Protected-Archive-iOS-SwiftPackage
+          path: ${{ runner.temp }}/ProtectedDataKitPackage
+          if-no-files-found: error
       - uses: actions/upload-artifact@v4
         with:
           name: Protected-Archive-Native-iOS-Kit
