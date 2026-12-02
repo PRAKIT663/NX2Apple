@@ -39,10 +39,11 @@ def execute(client, mode):
     result=client.call("/deployments",
                         json.dumps({"strategy":"percentage","versions":[{"version_id":target,"percentage":100}]}).encode(),
                         "application/json")
-    if not isinstance(result,dict) or result.get("versions")!=[{"version_id":target,"percentage":100}]:
-        raise CheckError("Deployment response uncertain; inspect current version before retrying")
+    # The authoritative active deployment is the verification, not the optional
+    # shape of the successful POST response (which may include extra fields).
+    # Never repeat an ambiguous write; the check mode can verify it read-only.
     if active_id(client)!=target:
-        raise CheckError("Deployment created but active version could not be confirmed")
+        raise CheckError("Deployment response uncertain; inspect current version before retrying")
     print("PASS: requested Worker version is serving 100 percent of traffic")
     print("Active version:",target)
     print("Previous version remains available:",source)

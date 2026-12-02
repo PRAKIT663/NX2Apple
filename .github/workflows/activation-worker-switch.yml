@@ -59,3 +59,7 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           SWITCH_MODE: ${{ inputs.mode }}
         run: python3 cf_worker_activate.py --mode "$SWITCH_MODE"
+      - name: Verify live access denial without changing any license
+        if: inputs.mode != 'rollback'
+        working-directory: tools/activation/protected-data
+        run: python3 cf_worker_smoke.py
