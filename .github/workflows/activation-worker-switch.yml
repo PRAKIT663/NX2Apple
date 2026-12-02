@@ -1,0 +1,51 @@
+name: Switch Staged Activation Worker
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Check, explicitly activate staged version, or roll back
+        type: choice
+        default: check
+        options: [check, activate, rollback]
+      confirm:
+        description: For activation or rollback enter SWITCH-ACTIVATION-WORKER
+        type: string
+        required: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: activation-worker-stage
+  cancel-in-progress: false
+
+jobs:
+  switch:
+    if: github.ref == 'refs/heads/experiment/protected-data-release-kit'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify only the known staged and previous versions can be selected
+        working-directory: tools/activation/protected-data
+        run: python3 -m unittest -v test_cf_worker_stage.py test_cf_worker_activate.py
+      - name: Check explicit production switch confirmation
+        env:
+          MODE: ${{ inputs.mode }}
+          CONFIRM: ${{ inputs.confirm }}
+        run: |
+          set -euo pipefail
+          if [[ "$MODE" != check && "$CONFIRM" != SWITCH-ACTIVATION-WORKER ]]; then
+            echo "Explicit confirmation is required"
+            exit 1
+          fi
+      - name: Check or switch the exact approved Worker version
+        working-directory: tools/activation/protected-data
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          SWITCH_MODE: ${{ inputs.mode }}
+        run: python3 cf_worker_activate.py --mode "$SWITCH_MODE"
