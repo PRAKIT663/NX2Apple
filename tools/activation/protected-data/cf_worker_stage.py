@@ -6,8 +6,8 @@ import os
 from pathlib import Path
 import re
 import secrets
-import urllib.error
-import urllib.request
+import subprocess
+import tempfile
 
 WORKER = "dragon-ball-activation"
 EXPECTED_DB = "5b29974e-ee05-4c7d-8723-5c2fd51d61a6"
@@ -18,31 +18,38 @@ UUID = re.compile(r"[a-f0-9-]{36}\Z")
 class CheckError(Exception):
     pass
 
-class NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, *args, **kwargs):
-        return None
-
 class Client:
     def __init__(self, account, token):
         if not re.fullmatch(r"[a-fA-F0-9]{32}", account) or not token or any(c.isspace() for c in token):
             raise CheckError("Missing or invalid Cloudflare account ID or API token")
         self.base = f"https://api.cloudflare.com/client/v4/accounts/{account}/workers/scripts/{WORKER}"
         self.token = token
-        self.opener = urllib.request.build_opener(NoRedirect())
     def call(self, path, body=None, content_type=None):
-        req = urllib.request.Request(self.base + path, data=body, method="POST" if body is not None else "GET",
-            headers={"Authorization": "Bearer " + self.token, "Accept":"application/json"})
-        if content_type:
-            req.add_header("Content-Type",content_type)
+        # A header file keeps the bearer token out of argv, logs and curl output.
+        # No redirects, no verbose/debug logging, and no retry of write requests.
+        with tempfile.NamedTemporaryFile(mode="w", encoding="ascii") as headers:
+            headers.write("Authorization: Bearer " + self.token + "\nAccept: application/json\n")
+            if content_type:
+                headers.write("Content-Type: " + content_type + "\n")
+            headers.flush()
+            args=["curl","--silent","--show-error","--connect-timeout","15","--max-time","35",
+                  "--max-redirs","0","--header","@"+headers.name,"--write-out","\n%{http_code}",
+                  "--request","POST" if body is not None else "GET",self.base+path]
+            if body is not None:
+                args.extend(["--data-binary","@-"])
+            reply=subprocess.run(args,input=body,stdout=subprocess.PIPE,stderr=subprocess.PIPE,check=False)
+        if reply.returncode:
+            raise CheckError(f"Cloudflare API transport failed at {path.split('?')[0]} (curl exit {reply.returncode})")
+        data,sep,status=reply.stdout.rpartition(b"\n")
+        if not sep or not status.isdigit():
+            raise CheckError("Cloudflare API returned an invalid response")
+        if not 200<=int(status)<300:
+            raise CheckError(f"Cloudflare API request failed at {path.split('?')[0]}: HTTP {status.decode('ascii')}")
         try:
-            with self.opener.open(req, timeout=40) as response:
-                obj = json.load(response)
-        except urllib.error.HTTPError as error:
-            # API errors can contain sensitive details. Never print raw bodies.
-            raise CheckError(f"Cloudflare API request failed: HTTP {error.code}") from None
-        except (urllib.error.URLError, TimeoutError, ValueError):
-            raise CheckError("Cloudflare API unavailable or invalid response") from None
-        if not isinstance(obj, dict) or obj.get("success") is not True:
+            obj=json.loads(data)
+        except (ValueError,TypeError):
+            raise CheckError("Cloudflare API returned invalid JSON") from None
+        if not isinstance(obj,dict) or obj.get("success") is not True:
             raise CheckError("Cloudflare API rejected the request")
         return obj.get("result")
 
