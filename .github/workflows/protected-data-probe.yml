@@ -23,6 +23,8 @@ jobs:
           set -euo pipefail
           src="$PWD/tools/activation/protected-data"
           node --test "$src/test_worker_data.mjs" "$src/test_single_activation.mjs"
+          xcrun --sdk macosx clang -arch arm64 -O2 -Wall -Wextra -Werror "$src/test_file_source.c" -o "$RUNNER_TEMP/file-source-test"
+          "$RUNNER_TEMP/file-source-test"
           xcrun --sdk macosx clang -arch arm64 -O2 -c "$src/native_bridge_test.c" -o "$RUNNER_TEMP/native-bridge-test.o"
           xcrun --sdk macosx swiftc -parse-as-library -O \
             "$src/ProtectedDataReader.swift" "$src/ProtectedDataSession.swift" "$src/ProtectedDataNativeBridge.swift" "$src/ProtectedDataAccess.swift" "$src/ProtectedDataReaderTest.swift" "$RUNNER_TEMP/native-bridge-test.o" \
@@ -31,6 +33,28 @@ jobs:
           sdk="$(xcrun --sdk iphoneos --show-sdk-path)"
           xcrun --sdk iphoneos swiftc -typecheck -target arm64-apple-ios18.0 -sdk "$sdk" \
             "$src/ProtectedDataReader.swift" "$src/ProtectedDataSession.swift" "$src/ProtectedDataNativeBridge.swift" "$src/ProtectedDataAccess.swift"
+      - name: Compile reusable native iOS access kit and verify Objective-C client
+        run: |
+          set -euo pipefail
+          src="$PWD/tools/activation/protected-data"
+          sdk="$(xcrun --sdk iphoneos --show-sdk-path)"
+          kit="$RUNNER_TEMP/ProtectedDataKit"
+          mkdir -p "$kit"
+          xcrun --sdk iphoneos swiftc -parse-as-library -O -target arm64-apple-ios18.0 -sdk "$sdk" \
+            -emit-library -static -emit-module -module-name ProtectedDataKit \
+            -emit-objc-header-path "$kit/ProtectedDataKit-Swift.h" \
+            "$src/ProtectedDataReader.swift" "$src/ProtectedDataSession.swift" "$src/ProtectedDataNativeBridge.swift" "$src/ProtectedDataAccess.swift" \
+            -o "$kit/libProtectedDataKit.a"
+          cp "$src/protected_data_native.h" "$src/protected_file_source.h" "$kit/"
+          xcrun --sdk iphoneos clang -target arm64-apple-ios18.0 -isysroot "$sdk" \
+            -fobjc-arc -fblocks -Werror -I"$kit" -fsyntax-only "$src/objc_consumer_check.m"
+          file "$kit/libProtectedDataKit.a"
+          cp "$src/INTEGRATION.md" "$kit/"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Protected-Data-Native-iOS-Kit
+          path: ${{ runner.temp }}/ProtectedDataKit
+          if-no-files-found: error
       - name: Build unsigned standalone protected-data demo for iPhone
         run: |
           set -euo pipefail

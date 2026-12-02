@@ -5,12 +5,19 @@ import Foundation
 public final class ProtectedDataSession {
     public enum Failure: Error { case badEndpoint, malformedPackage, forbidden, invalidResponse, expired }
     private let reader: ProtectedDataReader
-    private let expiresAt: Date
+    // Use a monotonic clock for the received lease, not changes to device wall clock.
+    private let leaseEnds: TimeInterval
+    var isValid: Bool { ProcessInfo.processInfo.systemUptime < leaseEnds }
+    var renewalDelay: TimeInterval {
+        let remaining = max(0, leaseEnds - ProcessInfo.processInfo.systemUptime)
+        return max(0.1, remaining - min(60, remaining / 2))
+    }
     public let size: UInt64
     public let packageID: String
 
     private init(reader: ProtectedDataReader, expiresAt: Date) {
-        self.reader = reader; self.expiresAt = expiresAt
+        self.reader = reader
+        self.leaseEnds = ProcessInfo.processInfo.systemUptime + max(0, expiresAt.timeIntervalSinceNow)
         self.size = reader.size; self.packageID = reader.packageID
     }
 
@@ -74,7 +81,7 @@ public final class ProtectedDataSession {
     }
 
     public func read(offset: UInt64, count: Int) throws -> Data {
-        guard expiresAt > Date() else { throw Failure.expired }
+        guard isValid else { throw Failure.expired }
         return try reader.read(offset: offset, count: count)
     }
 

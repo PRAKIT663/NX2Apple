@@ -1,4 +1,4 @@
-#include "protected_data_native.h"
+#include "protected_file_source.h"
 #include <stdint.h>
 #include <string.h>
 #include <pthread.h>
@@ -25,6 +25,15 @@ int nxpd_bridge_test(uint64_t handle, const uint8_t *plain, uint64_t expected_si
     if(nxpd_read(handle,size-1,out,256)>=0 || memcmp(out,sentinel,sizeof out)) return 3;
     if(nxpd_read(handle,0,out,-1)>=0 || nxpd_read(handle,0,NULL,1)>=0) return 4;
     if(nxpd_read(handle,size,NULL,0)!=0) return 5;
+    nxpd_file_source source;
+    nxpd_file_mapping map;
+    if (!nxpd_file_init(&source,handle) || source.length!=size) return 10;
+    if (!nxpd_file_read(&source,4090,out,256) || memcmp(out,plain+4090,256)) return 11;
+    if (!nxpd_file_map(&source,4090,256,&map) || map.size!=256 ||
+        memcmp(map.data,plain+4090,256)) return 12;
+    nxpd_file_unmap(&map);
+    if (map.base || map.size || nxpd_file_map(&source,size-1,256,&map)) return 13;
+    if (nxpd_file_map(&source,0,NXPD_MAX_MAPPING+1,&map)) return 14;
     struct job a={handle,plain,size,0}, b={handle,plain,size,0};
     pthread_t ta,tb;
     if(pthread_create(&ta,0,worker,&a)) return 6;
@@ -33,6 +42,7 @@ int nxpd_bridge_test(uint64_t handle, const uint8_t *plain, uint64_t expected_si
     if(!a.ok||!b.ok) return 8;
     nxpd_close(handle);
     if(nxpd_size(handle,&size)==0 || nxpd_read(handle,0,out,1)>=0) return 9;
+    if (nxpd_file_read(&source,0,out,1) || nxpd_file_map(&source,0,256,&map)) return 15;
     nxpd_close(handle);
     return 0;
 }

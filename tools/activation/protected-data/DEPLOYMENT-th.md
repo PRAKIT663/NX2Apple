@@ -36,7 +36,7 @@ Database binding: `DB` (D1 เดิม ไม่ต้องสร้างต�
 
 รวม Swift reader/session/native bridge ในแอปที่รองรับ CryptoKit จากนั้นใช้ ProtectedDataAccess เปิดแพ็กเกจด้วย installation token เดิมและ HTTPS endpoint เดิม
 - ใช้ handle ที่ได้รับจาก authorize เพื่ออ่านผ่าน nxpd_size/nxpd_read/nxpd_close
-- ต้องหยุดการอ่านและต่ออายุ handle ก่อนหมดอายุ 300 วินาที หรือเมื่อระบบอ่านคืน -2
+- ตัวอ่านต่ออายุ lease อัตโนมัติโดยใช้ handle เดิม หากถูกปฏิเสธหรือเชื่อมต่อไม่ได้จะปิด handle และแจ้ง onAccessLost ให้แอปหยุดอ่าน
 - ห้ามใช้ mmap/pread กับ ciphertext โดยตรง ให้เรียกตัวอ่านที่ตรวจ AES-GCM และจัดการข้อผิดพลาดก่อนส่งข้อมูลให้แอป
 - เรียก close เมื่อเลิกใช้ และเมื่อถูกถอนสิทธิ์
 - หากเครือข่ายหรือเซิร์ฟเวอร์ไม่อนุญาต ห้ามย้อนกลับไปเปิดไฟล์ plaintext
@@ -47,5 +47,5 @@ Database binding: `DB` (D1 เดิม ไม่ต้องสร้างต�
 ## ผลตรวจของชุดไฟล์นี้
 
 ผ่าน Python 10 tests และ Node 3 test suites รวมการสร้างแพ็กเกจใหม่ด้วยคีย์สุ่ม การถอดรหัสทุก chunk ด้วยคีย์ที่ Worker อนุญาต และการปฏิเสธหลังถอนสิทธิ์ (ฐานข้อมูลทดสอบเท่านั้น)
-Swift reader/session/native bridge เคยผ่าน Xcode และ iPhone ในแอปตัวอย่างแล้ว ส่วน ProtectedDataAccess.swift ที่เพิ่มใหม่ยังไม่ได้ตรวจคอมไพล์ใน Xcode จึงต้องผ่าน preflight ก่อนใช้
+Swift reader/session/native bridge เคยผ่าน Xcode และ iPhone ในแอปตัวอย่างแล้ว ชุด ProtectedDataAccess รุ่นแรกผ่าน Xcode แล้ว ส่วนการต่ออายุอัตโนมัติและ native file source รุ่นใหม่นี้ต้องผ่าน preflight เพิ่มเติม
 ไม่มีการเข้ารหัสข้อมูลจริงหรือ Deploy ระบบจริงในชุดไฟล์นี้
