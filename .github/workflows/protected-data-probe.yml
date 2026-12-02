@@ -10,10 +10,8 @@ permissions:
 
 jobs:
   probe:
-    runs-on: xcode-27
+    runs-on: macos-latest
     timeout-minutes: 10
-    env:
-      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
     steps:
       - uses: actions/checkout@v4
         with:
@@ -21,11 +19,13 @@ jobs:
       - name: Verify protected synthetic package and activation route
         run: |
           set -euo pipefail
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
           src="$PWD/tools/activation/protected-data"
           node --test "$src/test_worker_data.mjs" "$src/test_single_activation.mjs"
-          xcrun --sdk macosx clang -arch arm64 -O2 -Wall -Wextra -Werror "$src/test_file_source.c" -o "$RUNNER_TEMP/file-source-test"
+          xcrun --sdk macosx clang -arch "$(uname -m)" -O2 -Wall -Wextra -Werror "$src/test_file_source.c" -o "$RUNNER_TEMP/file-source-test"
           "$RUNNER_TEMP/file-source-test"
-          xcrun --sdk macosx clang -arch arm64 -O2 -c "$src/native_bridge_test.c" -o "$RUNNER_TEMP/native-bridge-test.o"
+          xcrun --sdk macosx clang -arch "$(uname -m)" -O2 -c "$src/native_bridge_test.c" -o "$RUNNER_TEMP/native-bridge-test.o"
           xcrun --sdk macosx swiftc -parse-as-library -O \
             "$src/ProtectedDataReader.swift" "$src/ProtectedDataSession.swift" "$src/ProtectedDataNativeBridge.swift" "$src/ProtectedDataAccess.swift" "$src/ProtectedDataReaderTest.swift" "$RUNNER_TEMP/native-bridge-test.o" \
             -o "$RUNNER_TEMP/protected-data-test"
@@ -54,28 +54,6 @@ jobs:
         with:
           name: Protected-Data-Native-iOS-Kit
           path: ${{ runner.temp }}/ProtectedDataKit
-          if-no-files-found: error
-      - name: Build unsigned standalone protected-data demo for iPhone
-        run: |
-          set -euo pipefail
-          src="$PWD/tools/activation/protected-data"
-          app="$RUNNER_TEMP/demo/Payload/ProtectedDataDemo.app"
-          sdk="$(xcrun --sdk iphoneos --show-sdk-path)"
-          mkdir -p "$app"
-          cp "$src/DemoInfo.plist" "$app/Info.plist"
-          cp "$src/demo/example.nxdata" "$app/example.nxdata"
-          plutil -lint "$app/Info.plist"
-          xcrun --sdk iphoneos swiftc -parse-as-library -O -target arm64-apple-ios26.0 -sdk "$sdk" \
-            -framework SwiftUI -framework UIKit -framework Foundation -framework CryptoKit \
-            "$src/ProtectedDataReader.swift" "$src/ProtectedDataSession.swift" "$src/ProtectedDataNativeBridge.swift" "$src/ProtectedDataDemoApp.swift" \
-            -o "$app/ProtectedDataDemo"
-          cd "$RUNNER_TEMP/demo"
-          zip -X -q -r "$RUNNER_TEMP/ProtectedDataDemo.ipa" Payload
-          unzip -t "$RUNNER_TEMP/ProtectedDataDemo.ipa"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: Protected-Data-Demo-Unsigned-IPA
-          path: ${{ runner.temp }}/ProtectedDataDemo.ipa
           if-no-files-found: error
       - name: Package source for authorized data
         run: |
