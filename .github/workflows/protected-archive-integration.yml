@@ -1,0 +1,72 @@
+name: Protected Archive Runtime Integration
+
+on:
+  push:
+    branches: [experiment/protected-data-release-kit]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  archive:
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install cryptography
+      - name: Sync open-source archive reader
+        run: python3 tools/engine.py -q sync
+      - name: Verify actual archive reader using only original fixture data
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          src="$PWD/tools/activation/protected-data"
+          python3 "$src/test_archive_integration.py" "$PWD/engine"
+          export NXPA_ENGINE="$PWD/engine" NXPA_SCRATCH="$RUNNER_TEMP/reader"
+          PYTHONPATH="$src" python3 - <<'PY'
+          import os
+          from pathlib import Path
+          from test_archive_integration import prepare
+          prepare(Path(os.environ["NXPA_ENGINE"]),Path(os.environ["NXPA_SCRATCH"]))
+          PY
+          python3 "$src/make_archive_fixture.py" "$RUNNER_TEMP/archive-fixture"
+          reader="$RUNNER_TEMP/reader"
+          xcrun --sdk macosx clang -arch "$(uname -m)" -O2 \
+            -I"$reader/dm/host" -I"$reader/dm/gfx/nvn" -c "$src/archive_integration_test.c" -o "$RUNNER_TEMP/archive-test.o"
+          xcrun --sdk macosx clang -arch "$(uname -m)" -O2 -c "$reader/dm/host/protected_archive_io.c" -o "$RUNNER_TEMP/archive-io.o"
+          xcrun --sdk macosx swiftc -parse-as-library -O \
+            "$src/ProtectedDataReader.swift" "$src/ProtectedDataSession.swift" "$src/ProtectedDataNativeBridge.swift" \
+            "$src/ProtectedDataAccess.swift" "$src/ProtectedArchiveCollection.swift" "$src/ProtectedArchiveIntegrationTest.swift" \
+            "$RUNNER_TEMP/archive-test.o" "$RUNNER_TEMP/archive-io.o" -o "$RUNNER_TEMP/archive-integration-test"
+          "$RUNNER_TEMP/archive-integration-test" "$RUNNER_TEMP/archive-fixture"
+      - name: Compile the reusable iOS archive integration library
+        run: |
+          set -euo pipefail
+          src="$PWD/tools/activation/protected-data"
+          sdk="$(xcrun --sdk iphoneos --show-sdk-path)"
+          kit="$RUNNER_TEMP/ProtectedArchiveKit"
+          mkdir -p "$kit"
+          xcrun --sdk iphoneos clang -target arm64-apple-ios18.0 -isysroot "$sdk" \
+            -O2 -c "$src/protected_archive_io.c" -o "$RUNNER_TEMP/archive-io-ios.o"
+          xcrun --sdk iphoneos swiftc -parse-as-library -O -target arm64-apple-ios18.0 -sdk "$sdk" \
+            -emit-library -static -emit-module -module-name ProtectedDataKit \
+            -emit-objc-header-path "$kit/ProtectedDataKit-Swift.h" \
+            "$src/ProtectedDataReader.swift" "$src/ProtectedDataSession.swift" "$src/ProtectedDataNativeBridge.swift" \
+            "$src/ProtectedDataAccess.swift" "$src/ProtectedArchiveCollection.swift" "$RUNNER_TEMP/archive-io-ios.o" \
+            -o "$kit/libProtectedDataKit.a"
+          cp "$src/protected_data_native.h" "$src/protected_file_source.h" "$src/protected_archive_io.h" "$kit/"
+          cp "$src/integrate_archive_headers.py" "$src/protected_archive_io.c" "$src/ARCHIVE-INTEGRATION.md" "$kit/"
+          xcrun --sdk iphoneos clang -target arm64-apple-ios18.0 -isysroot "$sdk" \
+            -fobjc-arc -fblocks -Werror -I"$kit" -fsyntax-only "$src/objc_collection_check.m"
+          file "$kit/libProtectedDataKit.a"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Protected-Archive-Native-iOS-Kit
+          path: ${{ runner.temp }}/ProtectedArchiveKit
+          if-no-files-found: error
