@@ -27,7 +27,7 @@ if __package__:
 else:
     from build_ios_ipa import ENGINE, ROOT, SHELL, PROFILES, archive_shell, check_core, core_flags, load_romfs_image, profile_environment, require_tools, run
 
-LEGACY_REF = '117bfe2bc5e858e1d6d9f899b84b7600577c565d'
+LEGACY_REF = '28fd8026ec5e5febaad9528e750fe5971e06c465'
 LEGACY_REPO = 'https://github.com/widmonstertony/nxnative.git'
 MAX_DOWNLOAD = 16 * 2**30
 MAX_EXPANDED = 24 * 2**30

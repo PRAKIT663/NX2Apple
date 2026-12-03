@@ -98,8 +98,10 @@ Run **Build unsigned iOS shell IPA** from the Actions tab and choose a profile:
 | A16_Optimized | Current pinned Metal 4 engine, iOS 26 | Modern DmShell library | Single-game DmIOS app, embedded DmGame framework |
 | Universal_ARM64 | Pinned classic Metal compatibility fork, iOS 17 | Compatibility fork's NXGameLibrary UI-only shell | Single-game DmIOS app with classic renderer |
 
-The legacy dependency is [widmonstertony/nxnative at 117bfe2bc5e8](https://github.com/widmonstertony/nxnative/tree/117bfe2bc5e858e1d6d9f899b84b7600577c565d),
-with a conservative older-GPU capability target. Its own compatible launcher is used rather
+The legacy dependency is [widmonstertony/nxnative at 28fd8026ec5e](https://github.com/widmonstertony/nxnative/tree/28fd8026ec5e5febaad9528e750fe5971e06c465),
+from the compatibility fork’s integrated main, with a conservative older-GPU capability target.
+The historical ios16-ios17-compat tip lacked required host and UI linker symbols. The pinned
+integrated revision contains the legacy audio, loader, rotation and controller implementations. Its own compatible launcher is used rather
 than forcing the modern SwiftUI package to compile against iOS 17. This is a separate
 build-time renderer and UI route, not a runtime Metal 4 fallback or a port of every modern
 ShellUI feature. The blank legacy shell is a UI-only library, not a game importer.

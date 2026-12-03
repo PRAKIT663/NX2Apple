@@ -65,7 +65,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: widmonstertony/nxnative
-          ref: 117bfe2bc5e858e1d6d9f899b84b7600577c565d
+          ref: 28fd8026ec5e5febaad9528e750fe5971e06c465
           path: legacy-engine
           persist-credentials: false
 
