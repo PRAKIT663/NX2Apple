@@ -88,3 +88,25 @@ GAME=<title id> W=<work dir> PATCHED=<patched dir> \
 behaviour, only sensible for small games.
 
 The RomFS no longer has to be packed into a shard archive: the build writes the game's data as a single `romfs.img`. Shard archives made earlier (`romfs.idx` with `romfs.00`, `romfs.01`, …) are no longer read; the launcher reports such a folder as having no game data, and the data is sent again once as a `romfs.img`.
+
+## GitHub Actions: unsigned iOS library shell
+
+Run **Build unsigned iOS shell IPA** in the Actions tab and select a Release CPU profile:
+
+- `A16_Optimized`: Clang targets Apple A16 explicitly.
+- `Universal_ARM64`: Clang uses its generic arm64 device target without the shell's default A18 CPU override.
+
+Both produce an unsigned `DmShell.app` in a `Payload/` IPA, with the requested signing entitlements
+as a separate plist. The workflow builds the library shell only, not game frameworks, game data,
+or keys. Build game frameworks separately using the existing game build pipeline. The shell does
+not link the C++ engine, so these flags do not change the separately built engine or shaders.
+
+Both profiles require iOS 26 or later, as specified by the Swift package and Xcode project.
+Universal ARM64 does not backport SwiftUI or Metal APIs to iOS 13–18. A16 tuning does not guarantee
+a performance improvement. Fast math changes floating-point semantics.
+
+An unsigned IPA must be signed using an authorized provisioning profile before device installation.
+The additional entitlement requests are not permissions granted by the OS. Increased memory does
+not reserve all device RAM, extended addressing is device/OS dependent, and dynamic-codesigning
+is restricted and may not be available to your signing team. Do not include unsupported entitlements
+in the final signature.
