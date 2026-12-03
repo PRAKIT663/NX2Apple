@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       build_profile:
-        description: Release CPU profile
+        description: Release CPU profile (current engine requires iOS 26)
         type: choice
         required: true
         default: Universal_ARM64
@@ -18,71 +18,50 @@ permissions:
 jobs:
   build:
     runs-on: xcode-27
-    timeout-minutes: 45
+    timeout-minutes: 90
     env:
       DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
       BUILD_PROFILE: ${{ inputs.build_profile }}
-      SHELL_DIR: ${{ runner.temp }}/nx2apple-shell
-      DM_SHELL_ALLOW_EMPTY: '1'
-      DM_SHELL_FRAMEWORKS: ''
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.14'
 
       - name: Install tools and sync pinned engine
         run: |
           set -euo pipefail
           xcodebuild -version
           brew install xcodegen
-          python3 -m venv "$RUNNER_TEMP/ipa-venv"
-          "$RUNNER_TEMP/ipa-venv/bin/python" -m pip install fonttools
+          python3 -m pip install fonttools
           python3 tools/engine.py sync
+          if ! xcrun --sdk iphoneos metal --version; then
+            xcodebuild -downloadComponent MetalToolchain
+          fi
+          xcrun --sdk iphoneos metal --version
 
-      - name: Prepare empty library shell
-        run: |
-          set -euo pipefail
-          FONT_PY="$RUNNER_TEMP/ipa-venv/bin/python" frontend-ios/Shell/build_shell.sh --prepare-xcode
-          cp frontend-ios/Shell/Runtime.entitlements "$SHELL_DIR/Gen/DmShell.entitlements"
-          plutil -lint "$SHELL_DIR/Gen/DmShell.entitlements"
+      - name: Compile and link the core framework with the selected profile
+        # The real DmShellGame target with a synthetic module fixture, not game
+        # content. This verifies the host, Xcode flags, and the exported glue.
+        run: python3 tools/build_ios_ipa.py check-core --profile "$BUILD_PROFILE"
 
-      - name: Archive Release for iPhone and iPad
+      - name: Archive and package the unsigned library shell
         run: |
-          set -euo pipefail
-          flags="-O3 -ffast-math -DNDEBUG"
-          case "$BUILD_PROFILE" in
-            A16_Optimized) flags="$flags -mcpu=apple-a16" ;;
-            Universal_ARM64) ;;
-            *) echo "::error::Unknown CPU profile"; exit 1 ;;
-          esac
-          # Replace the shell template's existing apple-a18 CPU flag rather than inheriting it.
-          xcodebuild -project "$SHELL_DIR/DmShell.xcodeproj" -scheme DmShell \
-            -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' \
-            -archivePath "$SHELL_DIR/DmShell.xcarchive" \
-            ARCHS=arm64 ONLY_ACTIVE_ARCH=NO SKIP_INSTALL=NO \
-            GCC_OPTIMIZATION_LEVEL=3 SWIFT_OPTIMIZATION_LEVEL=-O LLVM_LTO=YES \
-            "OTHER_CFLAGS=$flags" "OTHER_CPLUSPLUSFLAGS=$flags" \
-            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY= archive
-
-      - name: Package unsigned IPA
-        run: |
-          set -euo pipefail
-          app="$SHELL_DIR/DmShell.xcarchive/Products/Applications/DmShell.app"
-          test -x "$app/DmShell"
-          mkdir -p "$RUNNER_TEMP/ipa/Payload" "$RUNNER_TEMP/artifacts"
-          ditto "$app" "$RUNNER_TEMP/ipa/Payload/DmShell.app"
-          (
-            cd "$RUNNER_TEMP/ipa"
-            zip -qry "$RUNNER_TEMP/artifacts/NX2Apple-$BUILD_PROFILE-unsigned.ipa" Payload
-          )
-          unzip -t "$RUNNER_TEMP/artifacts/NX2Apple-$BUILD_PROFILE-unsigned.ipa"
-          # An unsigned binary carries no signing entitlements. Supply the requested plist
-          # separately for an authorized signing process to review against its profile.
-          cp "$SHELL_DIR/Gen/DmShell.entitlements" "$RUNNER_TEMP/artifacts/Runtime.entitlements"
-          /usr/libexec/PlistBuddy -c 'Print :MinimumOSVersion' "$app/Info.plist"
+          python3 tools/build_ios_ipa.py shell --profile "$BUILD_PROFILE" \
+            --output "$RUNNER_TEMP/nx2apple-shell"
+          {
+            echo '### IPA contents'
+            echo 'The core framework compile/link check used synthetic data.'
+            echo 'The uploaded IPA contains the shell only. Real game frameworks'
+            echo 'require user-owned local build inputs. See BUILDING.md for'
+            echo 'local-game packaging. The current minimum iOS version is 26.'
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-artifact@v4
         with:
-          name: NX2Apple-${{ inputs.build_profile }}-unsigned
-          path: ${{ runner.temp }}/artifacts/
+          name: NX2Apple-${{ inputs.build_profile }}-shell-only-unsigned
+          path: ${{ runner.temp }}/nx2apple-shell/artifacts/
           if-no-files-found: error
