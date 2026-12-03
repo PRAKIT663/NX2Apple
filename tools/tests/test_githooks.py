@@ -75,6 +75,23 @@ class ChecksFor(unittest.TestCase):
         self.assertEqual((ios.command, ios.cwd, ios.sync), ('swift build && swift test', 'frontend-ios', True))
 
 
+    def test_ios_shell_check_stays_mandatory_on_macos(self):
+        ios = next(c for c in H.CHECKS if c.cwd == 'frontend-ios')
+        with mock.patch.object(H.sys, 'platform', 'darwin'), mock.patch.object(H, 'sh', side_effect=[0, 1]) as sh:
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(H.run('pre-push', [ios]), 1)
+            self.assertEqual(sh.call_count, 2)
+            self.assertEqual(sh.call_args.args[0], ios.command)
+
+    def test_ios_shell_check_reports_ci_only_when_apple_sdk_unavailable(self):
+        ios = next(c for c in H.CHECKS if c.cwd == 'frontend-ios')
+        with mock.patch.object(H.sys, 'platform', 'linux'), mock.patch.object(H, 'sh', return_value=0) as sh:
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(H.run('pre-push', [ios]), 0)
+            self.assertIn('deferred to macOS CI', out.getvalue())
+            self.assertEqual(sh.call_count, 1)  # The engine sync still runs.
+
+
 def snapshot(repo):
     """Everything a stray git command could change in a repository: config, HEAD, refs, index, stash."""
     g = Path(repo) / '.git'

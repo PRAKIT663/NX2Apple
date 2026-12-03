@@ -220,6 +220,12 @@ def run(hook, todo):
         if c.cwd == 'frontend' and not shutil.which('swift'):
             print(f'{hook}: {c.name} skipped, swift is not installed. CI runs it.')
             continue
+        # ShellUI depends on Apple SDKs even for its macOS SwiftPM tests.
+        # Keep this check mandatory on Macs; non-Apple contributors use the
+        # required macOS engine-checks job, just as for the Mac launcher.
+        if c.cwd == 'frontend-ios' and sys.platform != 'darwin':
+            print(f'{hook}: {c.name} deferred to macOS CI; Apple SDKs are unavailable on {sys.platform}.')
+            continue
         print(f'{hook}: {c.name}: {c.command}', flush=True)
         if sh(c.command, ROOT / c.cwd):
             repro = c.command if c.cwd == '.' else f'cd {c.cwd} && {c.command}'
