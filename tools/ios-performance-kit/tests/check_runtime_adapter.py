@@ -40,8 +40,11 @@ def check(source, output):
         assert camera_pad.count('return dm_runtime_camera_hit(_layout.controls,p)')==1
         assert camera_menu.count('items.append(runtimeCameraMenu())')==1
         assert 'g_touch_lx = ax[0]; g_touch_ly = ax[1]' in camera_pad
-        assert input_section(camera_pad).replace(
-            '    dm_runtime_camera_apply(&ax[2],&ax[3]); // never modify the left stick or physical controllers\n','') == input_section(pad)
+        camera_input=input_section(camera_pad).replace(
+            '    dm_runtime_camera_apply(&ax[2],&ax[3]); // never modify the left stick or physical controllers\n','').replace(
+            '- (BOOL)inRightArea:(CGPoint)p { return dm_runtime_camera_hit(_layout.controls,p); }',
+            '- (BOOL)inRightArea:(CGPoint)p { CGRect b = _layout.controls; return p.x >= CGRectGetMaxX(b) - b.size.width * K_RSWIPE; }')
+        assert camera_input == input_section(pad)
         try: apply_runtime_camera.apply(dest)
         except ValueError: pass
         else: raise AssertionError('duplicate camera application must fail')
