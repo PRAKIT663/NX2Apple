@@ -48,7 +48,7 @@ struct ControlTouchLayer:UIViewRepresentable {
         override func point(inside point:CGPoint,with event:UIEvent?)->Bool {region(point) != nil || cameraAt(point)}
         private func emit(){
             let held=Set(touches.values)
-            let vector=options.pc.enabled ? options.pc.movementVector(held):stick
+            let vector=options.movement(held:held,analog:stick)
             changed?(.init(held:held,stick:vector,cameraDX:lookDX,cameraDY:lookDY,cameraActive:cameraTouch != nil))
             lookDX=0;lookDY=0
         }

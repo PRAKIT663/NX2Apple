@@ -38,6 +38,28 @@ struct ControlInputOptions: Codable, Equatable {
     var vibration: Bool = false
     var hideWithController: Bool = true
     var hidden: Set<String> = []
+    var hybridHidden:Set<String>? // independent hybrid visibility
+    var activeHidden:Set<String> {pc.mode == .hybrid ? (hybridHidden ?? PCKeyboardOptions.hybridDefaultHidden):hidden}
+    mutating func setVisible(_ slot:String,_ visible:Bool) {
+        guard ControlProfile.layoutSlots.contains(slot) else{return}
+        var set=activeHidden
+        if visible {set.remove(slot)} else {set.insert(slot)}
+        if pc.mode == .hybrid {hybridHidden=set} else {hidden=set}
+    }
+    func movement(held:Set<String>,analog:ControlPoint)->ControlPoint {
+        let pcVector=pc.movementVector(held)
+        switch pc.mode {
+        case .gamepad:return analog
+        case .pc:return pcVector
+        case .hybrid:
+            let x=analog.x+pcVector.x,y=analog.y+pcVector.y,d=max(1,hypot(x,y))
+            return .init(x:x/d,y:y/d)
+        }
+    }
+    func logicalActions(_ held:Set<String>)->Set<String> {
+        let gamepad=held.intersection(PCKeyboardOptions.controllerTargets)
+        return pc.mode == .gamepad ? gamepad : gamepad.union(pc.mappedActions(held))
+    }
     var camera: CameraLookOptions? // v1.2 migration
     var keyboard: PCKeyboardOptions? // v1.3 migration
     var pc:PCKeyboardOptions {(keyboard ?? PCKeyboardOptions()).sanitized()}
@@ -47,6 +69,7 @@ struct ControlInputOptions: Codable, Equatable {
         p.sensitivity=ControlProfile.limit(sensitivity,0.5,2,fallback:1)
         p.deadZone=ControlProfile.limit(deadZone,0,0.35,fallback:0.12)
         p.hidden=hidden.intersection(ControlProfile.layoutSlots)
+        p.hybridHidden=hybridHidden?.intersection(ControlProfile.layoutSlots)
         p.camera=camera?.sanitized()
         p.keyboard=keyboard?.sanitized()
         return p
@@ -80,9 +103,17 @@ struct ControlProfile: Codable, Identifiable, Equatable {
     var opacity: Double = 1
     var positions: [String:ControlPoint] = [:]
     var individualScale: [String:Double] = [:]
+    var hybridPositions:[String:ControlPoint]?
+    var hybridScale:[String:Double]?
     var options: ControlInputOptions? // optional for v1.1 profile migration
     var input: ControlInputOptions { (options ?? ControlInputOptions()).sanitized() }
-    var activeLayoutSlots:[String] {input.pc.enabled ? PCKeyboardOptions.slots : Self.gamepadSlots}
+    var activeLayoutSlots:[String] {
+        switch input.pc.mode {
+        case .gamepad:return Self.gamepadSlots
+        case .pc:return PCKeyboardOptions.slots
+        case .hybrid:return Self.layoutSlots
+        }
+    }
     func layoutLabel(_ slot:String)->String {PCKeyboardOptions.slots.contains(slot) ? input.pc.label(slot) : slot}
     static func limit(_ value: Double, _ lo: Double, _ hi: Double, fallback: Double) -> Double {
         guard value.isFinite else { return fallback }
@@ -100,14 +131,32 @@ struct ControlProfile: Codable, Identifiable, Equatable {
         p.positions=positions.filter { Self.layoutSlots.contains($0.key) }.mapValues { $0.sanitized() }
         p.individualScale=individualScale.filter { Self.layoutSlots.contains($0.key) }
             .mapValues { Self.limit($0,0.75,1.25,fallback:1) }
+        p.hybridPositions=hybridPositions?.filter{Self.layoutSlots.contains($0.key)}.mapValues{$0.sanitized()}
+        p.hybridScale=hybridScale?.filter{Self.layoutSlots.contains($0.key)}.mapValues{Self.limit($0,0.75,1.25,fallback:1)}
         p.options=options?.sanitized()
         return p
     }
     func point(_ name: String) -> ControlPoint {
-        (positions[name] ?? Self.defaultPositions[name] ?? PCKeyboardOptions.defaultPositions[name] ?? .init(x:0.5,y:0.5)).sanitized()
+        if input.pc.mode == .hybrid {
+            return (hybridPositions?[name] ?? Self.defaultPositions[name] ?? PCKeyboardOptions.hybridPositions[name]
+                    ?? .init(x:0.5,y:0.5)).sanitized()
+        }
+        return (positions[name] ?? Self.defaultPositions[name] ?? PCKeyboardOptions.defaultPositions[name] ?? .init(x:0.5,y:0.5)).sanitized()
+    }
+    mutating func setPoint(_ name:String,_ p:ControlPoint) {
+        if input.pc.mode == .hybrid {var saved=hybridPositions ?? [:];saved[name]=p;hybridPositions=saved}
+        else {positions[name]=p}
+    }
+    func individual(_ name:String)->Double {
+        let value=input.pc.mode == .hybrid ? hybridScale?[name] : individualScale[name]
+        return Self.limit(value ?? 1,0.75,1.25,fallback:1)
+    }
+    mutating func setIndividual(_ name:String,_ scale:Double) {
+        if input.pc.mode == .hybrid {var saved=hybridScale ?? [:];saved[name]=scale;hybridScale=saved}
+        else {individualScale[name]=scale}
     }
     func multiplier(_ name: String) -> Double {
-        Self.limit(scale,0.65,1.30,fallback:1) * Self.limit(individualScale[name] ?? 1,0.75,1.25,fallback:1)
+        Self.limit(scale,0.65,1.30,fallback:1) * individual(name)
     }
     func copy(named name: String) -> Self {
         var p=self; p.id=UUID();p.name=Self.safeName(name);return p.sanitized()

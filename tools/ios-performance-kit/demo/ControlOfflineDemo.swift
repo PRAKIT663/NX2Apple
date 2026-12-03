@@ -134,7 +134,7 @@ struct DemoView: View {
     @State private var now=Int64(Date().timeIntervalSince1970)
     private var hideTouch:Bool {controllerAttached && profiles.active.input.hideWithController}
     private var displayedSlots:[String] {
-        profiles.active.activeLayoutSlots.filter {editing || (!hideTouch && !profiles.active.input.hidden.contains($0))}
+        profiles.active.activeLayoutSlots.filter {!profiles.active.input.activeHidden.contains($0) && (editing || !hideTouch)}
     }
     private func clearTouch(){held=[];stickValue = .init(x:0,y:0)}
     private var performance:PerformanceMode {PerformanceMode(rawValue:performanceMode) ?? .automatic}
@@ -189,7 +189,7 @@ struct DemoView: View {
                 if editing,let point=livePositions[name] {
                     // Save the clamped visible center, not an invisible location outside the canvas.
                     let c=point.center(width:Double(width),height:Double(height),diameter:Double(size))
-                    profiles.update { $0.positions[name]=ControlPoint(x:c.x/Double(width),y:c.y/Double(height)) }
+                    profiles.update { $0.setPoint(name,ControlPoint(x:c.x/Double(width),y:c.y/Double(height))) }
                 }
                 livePositions.removeValue(forKey:name)
             }
@@ -297,12 +297,12 @@ struct DemoView: View {
                                 }
                                 let buttons=state.held.sorted().map{profiles.active.layoutLabel($0)}.joined(separator:" + ")
                                 let vector=String(format:"%.2f, %.2f",state.stick.x,state.stick.y)
-                                let actions=profiles.active.input.pc.enabled ?
-                                    profiles.active.input.pc.mappedActions(state.held).sorted().joined(separator:" + "):""
+                                let actions=profiles.active.input.pc.mode != .gamepad ?
+                                    profiles.active.input.logicalActions(state.held).sorted().joined(separator:" + "):""
                                 let mapping=actions.isEmpty ? "":" → "+actions
                                 last=state.cameraActive ? (buttons.isEmpty ? "หมุนกล้อง" : buttons+" + กล้อง"+mapping) :
                                     (buttons.isEmpty ? "Released" : buttons+mapping+" · "+vector)
-                            }.id(profiles.active.input.pc.enabled).accessibilityHidden(true)
+                            }.id(profiles.active.input.pc.mode).accessibilityHidden(true)
                         }
                         if hideTouch && !editing {
                             Label("เชื่อมต่อจอยแล้ว · ซ่อนปุ่มสัมผัส",systemImage:"gamecontroller.fill")
@@ -311,7 +311,7 @@ struct DemoView: View {
                     }.coordinateSpace(name:"control-canvas")
                 }
                 HStack(spacing:8) {
-                    Text(profiles.active.name+" · "+(profiles.active.input.pc.enabled ? "PC":"จอย")+" · "+profiles.active.theme.title).font(.caption).lineLimit(1)
+                    Text(profiles.active.name+" · "+profiles.active.input.pc.mode.title+" · "+profiles.active.theme.title).font(.caption).lineLimit(1)
                     if !editing {
                         Button {cameraLook=CameraLookState();walking=CameraWalkPosition()} label:{Label("คืนมุมกล้อง",systemImage:"arrow.counterclockwise")}
                             .font(.caption2).buttonStyle(.bordered).disabled(!access.enabled)
@@ -362,7 +362,7 @@ struct DemoView: View {
         .onChange(of: access.enabled) { _, enabled in if !enabled {clearTouch()} }
         .onChange(of: editor) { _, showing in if showing {clearTouch()} }
         .onChange(of: profiles.active.id) {_,_ in clearTouch()}
-        .onChange(of: profiles.active.input.pc.enabled) {_,_ in clearTouch()}
+        .onChange(of: profiles.active.input.pc.mode) {_,_ in clearTouch()}
     }
 }
 

@@ -226,6 +226,14 @@ struct ControlThemeEditor: View {
             }
         })
     }
+    private var layoutMode:Binding<ControlLayoutMode> {
+        Binding(get:{store.active.input.pc.mode},set:{mode in
+            store.update{p in
+                var input=p.input;var pc=input.pc
+                pc.setMode(mode);input.keyboard=pc;p.options=input
+            }
+        })
+    }
     private var pcLabel:Binding<String> {
         Binding(get:{store.active.input.pc.label(pcAction)},set:{value in
             store.update{p in
@@ -255,17 +263,14 @@ struct ControlThemeEditor: View {
             }
         })
     }
-    private var visibleButton:Binding<Bool> {
-        Binding(get:{!store.active.input.hidden.contains(hiddenChoice)},set:{visible in
-            store.update{p in
-                var input=p.input
-                if visible {input.hidden.remove(hiddenChoice)} else {input.hidden.insert(hiddenChoice)}
-                p.options=input
-            }
+    private func visibility(_ slot:String)->Binding<Bool> {
+        Binding(get:{!store.active.input.activeHidden.contains(slot)},set:{visible in
+            store.update{p in var input=p.input;input.setVisible(slot,visible);p.options=input}
         })
     }
+    private var visibleButton:Binding<Bool> {visibility(hiddenChoice)}
     private var individual: Binding<Double> {
-        Binding(get:{store.active.individualScale[chosenLayout] ?? 1},set:{v in store.update{$0.individualScale[chosenLayout]=v}})
+        Binding(get:{store.active.individual(chosenLayout)},set:{v in store.update{$0.setIndividual(chosenLayout,v)}})
     }
     var body: some View {
         NavigationStack {
@@ -293,12 +298,22 @@ struct ControlThemeEditor: View {
                     }
                 }
                 Section("รูปแบบการควบคุม") {
-                    Picker("โหมด",selection:pcBinding(\.enabled)) {
-                        Text("จอยปกติ").tag(false)
-                        Text("PC · WASD").tag(true)
+                    Picker("โหมด",selection:layoutMode) {
+                        ForEach(ControlLayoutMode.allCases){mode in Text(mode.title).tag(mode)}
                     }
-                    if store.active.input.pc.enabled {
-                        Text("WASD เดิน · ปัดจอหมุนกล้อง · ปุ่มอื่นส่งคำสั่งจอยที่เลือกไว้").font(.footnote).foregroundStyle(.secondary)
+                    if store.active.input.pc.mode == .hybrid {
+                        Text("ใช้ Analog และปุ่ม PC พร้อมกันได้ เลือกปุ่มด้านล่างได้อิสระ ตำแหน่งและขนาดรายปุ่มแยกจากสองโหมดเดิม").font(.footnote).foregroundStyle(.secondary)
+                        DisclosureGroup("เลือกปุ่มที่ต้องการแสดง") {
+                            ForEach(store.active.activeLayoutSlots,id:\.self){slot in
+                                Toggle(store.active.layoutLabel(slot)+(PCKeyboardOptions.slots.contains(slot) ? " (PC)":" (จอย)"),isOn:visibility(slot))
+                            }
+                        }
+                        Button("คืนค่าการแสดงปุ่ม Hybrid") {
+                            store.update{p in var input=p.input;input.hybridHidden=nil;p.options=input}
+                        }
+                    }
+                    if store.active.input.pc.mode != .gamepad {
+                        Text("WASD หรือ Analog เดิน · ปัดจอหมุนกล้อง · ปุ่ม PC ส่งคำสั่งจอยที่เลือกไว้").font(.footnote).foregroundStyle(.secondary)
                         Picker("เลือกปุ่ม PC",selection:$pcAction) {
                             ForEach(PCKeyboardOptions.actions,id:\.self){slot in
                                 Text(PCKeyboardOptions.defaultLabels[slot] ?? slot).tag(slot)
@@ -316,7 +331,16 @@ struct ControlThemeEditor: View {
                         ForEach(ControlTheme.allCases) {t in Text(t.title).tag(t)}
                     }
                     HStack(spacing:12) {
-                        if store.active.input.pc.enabled {
+                        if store.active.input.pc.mode == .hybrid {
+                            ForEach(["STICK_KNOB","A"],id:\.self) {slot in
+                                ControlArtwork(name:slot,theme:store.active.theme,imported:store.images[slot])
+                                    .frame(width:52,height:52).opacity(store.active.opacity)
+                            }
+                            ForEach(["PC_SPACE","PC_Q"],id:\.self) {slot in
+                                PCKeycap(label:store.active.layoutLabel(slot),theme:store.active.theme,movement:false)
+                                    .frame(width:52,height:52).opacity(store.active.opacity)
+                            }
+                        } else if store.active.input.pc.mode == .pc {
                             ForEach(["PC_W","PC_A","PC_S","PC_D"],id:\.self) {slot in
                                 PCKeycap(label:store.active.layoutLabel(slot),theme:store.active.theme,movement:true)
                                     .frame(width:52,height:52).opacity(store.active.opacity)
@@ -342,7 +366,7 @@ struct ControlThemeEditor: View {
                         ForEach(store.active.activeLayoutSlots,id:\.self){Text(store.active.layoutLabel($0)).tag($0)}
                     }
                     VStack(alignment:.leading) {
-                        Text("ขนาด \(store.active.layoutLabel(chosenLayout)) · \(Int((store.active.individualScale[chosenLayout] ?? 1)*100))%")
+                        Text("ขนาด \(store.active.layoutLabel(chosenLayout)) · \(Int(store.active.individual(chosenLayout)*100))%")
                         Slider(value:individual,in:0.75...1.25,step:0.05)
                     }
                     Button("ลากย้ายตำแหน่งปุ่ม") {dismiss();beginPlacement()}
@@ -403,7 +427,7 @@ struct ControlThemeEditor: View {
             }
             .onAppear {ensureActiveSelection()}
             .onChange(of:store.active.id){_,_ in ensureActiveSelection()}
-            .onChange(of:store.active.input.pc.enabled){_,_ in ensureActiveSelection()}
+            .onChange(of:store.active.input.pc.mode){_,_ in ensureActiveSelection()}
             .navigationTitle("ปรับแต่งคอนโทรล")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {ToolbarItem(placement:.confirmationAction){Button("เสร็จสิ้น"){dismiss()}}}

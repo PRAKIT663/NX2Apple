@@ -56,3 +56,11 @@ with the saved profile package. The original 3D preview now also walks
 relative to its viewing direction. These are app-owned virtual controller
 events, not native Windows keyboard/mouse execution or a title-specific
 key mapping.
+
+Version 1.5 adds Hybrid mode. Analog, virtual controller buttons and
+keyboard-shaped controls can be displayed and held together. The default
+mixed layout includes Space, Shift, Q and E, with the remaining PC keys
+available through individual visibility controls. Its positions, per-key
+sizes and visibility persist independently of the previous layouts.
+Digital and analog movement combine with a unit-vector cap, and duplicate
+logical button mappings are merged without losing a still-held action.

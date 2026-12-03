@@ -91,6 +91,26 @@ import Foundation
         walk=CameraWalkPosition()
         walk.step(pc.movementVector(["PC_W"]),yaw:90,seconds:0.1)
         require(walk.x>0 && abs(walk.z)<0.000001,"movement camera relative")
+        var hybrid=ControlProfile()
+        hybrid.positions["A"] = .init(x:0.7,y:0.6)
+        hybrid.individualScale["A"]=0.8
+        var hybridInput=hybrid.input
+        var hybridPC=hybridInput.pc;hybridPC.setMode(.hybrid);hybridInput.keyboard=hybridPC
+        hybrid.options=hybridInput
+        require(hybrid.activeLayoutSlots.contains("STICK") && hybrid.activeLayoutSlots.contains("PC_W"),"Hybrid slots")
+        require(hybrid.input.activeHidden.contains("PC_W") && !hybrid.input.activeHidden.contains("PC_SPACE"),"default hybrid controls")
+        hybridInput.setVisible("PC_W",true);hybridInput.setVisible("A",false);hybrid.options=hybridInput
+        require(!hybrid.input.activeHidden.contains("PC_W") && hybrid.input.activeHidden.contains("A"),"individual hybrid visibility")
+        hybrid.setPoint("A",.init(x:0.4,y:0.5));hybrid.setIndividual("A",1.2)
+        require(hybrid.point("A")==ControlPoint(x:0.4,y:0.5) && hybrid.individual("A")==1.2,"hybrid geometry")
+        require(hybrid.input.movement(held:["PC_W"],analog:.init(x:0.0,y:1.0))==ControlPoint(x:0,y:0),"hybrid movement opposition")
+        let both=hybrid.input.movement(held:["PC_W"],analog:.init(x:1,y:0))
+        require(abs(hypot(both.x,both.y)-1)<0.000001,"hybrid combined vector clamp")
+        require(hybrid.input.logicalActions(["A","PC_LMB"])==["A"] && hybrid.input.logicalActions(["PC_LMB"])==["A"],"hybrid duplicate action ownership")
+        var restoredHybrid=try JSONDecoder().decode(ControlProfile.self,from:JSONEncoder().encode(hybrid))
+        require(restoredHybrid.input.pc.mode == .hybrid && restoredHybrid.point("A")==ControlPoint(x:0.4,y:0.5),"hybrid profile persistence")
+        var gpInput=restoredHybrid.input;var gpPC=gpInput.pc;gpPC.setMode(.gamepad);gpInput.keyboard=gpPC;restoredHybrid.options=gpInput
+        require(restoredHybrid.point("A")==ControlPoint(x:0.7,y:0.6) && restoredHybrid.individual("A")==0.8 && !restoredHybrid.input.activeHidden.contains("A"),"gamepad layout retained")
         print("PASS: reusable control profile bounds, per-button position/size, selection, copy/reset, persistence and profile limits")
     }
 }
