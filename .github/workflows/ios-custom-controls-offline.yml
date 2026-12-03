@@ -61,6 +61,13 @@ jobs:
           xcrun --sdk macosx swiftc -swift-version 5 -parse-as-library -O \
             "$kit/OfflineLicense.swift" "$kit/OfflineLicenseTest.swift" -o "$RUNNER_TEMP/offline-license-test"
           "$RUNNER_TEMP/offline-license-test" "$RUNNER_TEMP/receipt.json"
+          data="$PWD/tools/activation/protected-data/ProtectedDataReader.swift"
+          fixture="$PWD/tools/ios-performance-kit/demo/Fixture/data/archive.img.nxdata"
+          xcrun --sdk macosx swiftc -swift-version 5 -parse-as-library -O \
+            "$kit/OfflineLicense.swift" "$kit/OfflineArchiveGate.swift" "$data" \
+            "$PWD/tools/ios-performance-kit/demo/OriginalOfflineArchiveFixture.swift" "$kit/OfflineArchiveGateTest.swift" \
+            -o "$RUNNER_TEMP/offline-archive-test"
+          "$RUNNER_TEMP/offline-archive-test" "$fixture"
           sdk="$(xcrun --sdk iphoneos --show-sdk-path)"
           xcrun --sdk iphoneos swiftc -swift-version 5 -typecheck -target arm64-apple-ios18.0 -sdk "$sdk" "$kit/OfflineLicense.swift" "$kit/OfflineReconnectMonitor.swift"
           echo "PASS: iOS offline receipt verifier, Keychain cache and network policy typecheck"
@@ -72,6 +79,8 @@ jobs:
           app="$RUNNER_TEMP/device/Payload/ControlOfflineDemo.app"
           mkdir -p "$app/Controls" "$app/ControlsBronze" "$app/ControlThemes"
           cp "$kit/demo/Info.plist" "$app/Info.plist"
+          cp -R "$kit/demo/Fixture" "$app/Fixture"
+          printf '%s  %s\n' 'd10a2aca914ec58895696f3fb0e503ea91b3a9980931ea084f9d70be0c26309d' "$app/Fixture/data/archive.img.nxdata" | shasum -a 256 -c -
           cp "$kit/skins/ember-energy/"*.png "$app/Controls/"
           cp "$kit/controls/"*.png "$app/ControlsBronze/"
           for theme in arctic crimson jade amethyst steel sandstone; do
@@ -107,7 +116,8 @@ jobs:
             "$kit/demo/KeyboardLayout.swift" "$kit/demo/PCKeycap.swift" \
             "$kit/demo/ButtonStyles.swift" "$kit/demo/StyledButtonArtwork.swift" \
             "$kit/src/RuntimeControlSkinPicker.swift" \
-            "$PWD/tools/offline-license-kit/OfflineLicense.swift" \
+            "$PWD/tools/offline-license-kit/OfflineLicense.swift" "$PWD/tools/offline-license-kit/OfflineArchiveGate.swift" \
+            "$PWD/tools/activation/protected-data/ProtectedDataReader.swift" "$kit/demo/OriginalOfflineArchiveFixture.swift" \
             -o "$app/ControlOfflineDemo"
           file "$app/ControlOfflineDemo"
           cd "$RUNNER_TEMP/device"
@@ -122,7 +132,7 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/kit/tools/activation/protected-data"
           cp -R tools/ios-performance-kit tools/offline-license-kit "$RUNNER_TEMP/kit/tools/"
-          cp tools/activation/protected-data/worker-protected-data.mjs "$RUNNER_TEMP/kit/tools/activation/protected-data/"
+          cp tools/activation/protected-data/worker-protected-data.mjs tools/activation/protected-data/ProtectedDataReader.swift "$RUNNER_TEMP/kit/tools/activation/protected-data/"
           find "$RUNNER_TEMP/kit" -type d -name __pycache__ -prune -exec rm -rf {} +
       - uses: actions/upload-artifact@v4
         with:

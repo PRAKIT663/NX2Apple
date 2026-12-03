@@ -7,19 +7,43 @@ import GameController
 @MainActor final class DemoAccess: ObservableObject {
     @Published private(set) var enabled = false
     @Published private(set) var message = "Locked · activate the local test fixture first"
+    @Published private(set) var dataMessage = "Data: locked · original public test fixture"
     private var cache: OfflineLicenseCache?
     private var receipt: String?
     private var publicKey: Data?
     private var expiry: Int64?
+    private var archive:OfflineArchiveGate?
     var activeExpiry: Int64? {enabled ? expiry : nil}
     private let appID = "generic-control-demo"
     private let token = String(repeating: "a", count: 64) // public, synthetic fixture only
     private let defaults = UserDefaults.standard
     private let fixturePinKey = "demo-public-pin"
     private let fixtureReceiptKey = "demo-signed-receipt"
+    private func gate()throws->OfflineArchiveGate {
+        if let archive {return archive}
+        let gate=OriginalOfflineArchiveFixture.makeGate(file:try OriginalOfflineArchiveFixture.file(),authorize:{[weak self] in
+            guard let cache=self?.cache else{throw OfflineLicenseError.connectionRequired}
+            return try cache.validateOffline()
+        })
+        archive=gate
+        return gate
+    }
+    private func readData()throws {
+        try OriginalOfflineArchiveFixture.read(gate())
+        if dataMessage != "PASS · Data authenticated" {dataMessage="PASS · Data authenticated"}
+    }
+    private func lockData(){archive?.invalidate();enabled=false;dataMessage="Data: locked"}
     init() {
         guard let pin = defaults.data(forKey: fixturePinKey),
-              let signed = defaults.string(forKey: fixtureReceiptKey) else { return }
+              let signed = defaults.string(forKey: fixtureReceiptKey) else {
+            do {
+                try OriginalOfflineArchiveFixture.read(gate())
+                dataMessage="FAIL · Data accessible without receipt"
+            } catch OfflineLicenseError.connectionRequired {
+                dataMessage="PASS · Data locked before activation"
+            } catch {dataMessage="FAIL · missing or invalid test fixture"}
+            return
+        }
         do {
             let saved = try OfflineLicenseCache(appID: appID, installationToken: token, publicKey: pin)
             let claims = try saved.validateOffline()
@@ -27,15 +51,17 @@ import GameController
             publicKey = pin
             receipt = signed
             expiry = claims.expiresAt
+            try readData()
             enabled = true
             message = "PASS · cached test access restored after relaunch"
-        } catch { message = "LOCKED · activate a fresh test fixture" }
+        } catch {lockData();message = "LOCKED · activate a fresh test fixture"}
     }
     private func b64(_ data: Data) -> String {
         data.base64EncodedString().replacingOccurrences(of: "+", with: "-")
             .replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
     }
     func activate() {
+        lockData()
         do {
             try cache?.invalidate()
             let key = P256.Signing.PrivateKey()
@@ -52,56 +78,66 @@ import GameController
             receipt = signed
             publicKey = pin
             expiry = claims.expiresAt
+            try readData()
             defaults.set(pin, forKey: fixturePinKey)
             defaults.set(signed, forKey: fixtureReceiptKey)
             enabled = true
-            message = "PASS · signed test access cached for 24 h"
+            message = "PASS · signed access + Data unlocked for test"
         } catch {
-            enabled = false
-            message = "FAIL · test activation/cache: \(error)"
+            lockData();message = "FAIL · test activation/Data: \(error)"
         }
     }
     func offline() {
         do {
             guard let cache else { throw OfflineLicenseError.connectionRequired }
             let claims = try cache.validateOffline()
+            try readData()
             enabled = true
             let hours = max(0, Double(claims.expiresAt - Int64(Date().timeIntervalSince1970)) / 3600)
-            message = String(format: "PASS · offline receipt valid · %.1f h remaining", hours)
+            message = String(format: "PASS · offline access + Data · %.1f h", hours)
         } catch {
-            enabled = false
-            message = "LOCKED · no valid offline receipt"
+            lockData();message = "LOCKED · no valid offline receipt or Data grant"
         }
     }
     func expiryTest() {
         guard let receipt, let publicKey, let expiry else { message = "Activate test first"; return }
         do {
-            _ = try OfflineLicenseVerifier.verify(receipt, appID: appID, installationToken: token,
-                                                   publicKey: publicKey, now: expiry)
-            message = "FAIL · expired test receipt accepted"
-            enabled = false
+            // Run an isolated future-expiry test; do not change the real cached clock.
+            let testGate=OriginalOfflineArchiveFixture.makeGate(file:try OriginalOfflineArchiveFixture.file(),authorize:{
+                try OfflineLicenseVerifier.verify(receipt,appID:self.appID,installationToken:self.token,publicKey:publicKey,now:expiry)
+            },clock:{expiry})
+            try OriginalOfflineArchiveFixture.read(testGate)
+            message = "FAIL · expired test receipt accepted";lockData()
         } catch OfflineLicenseError.expired {
-            message = "PASS · expired test receipt denied"
+            message = "PASS · expired test receipt and Data denied"
+            dataMessage = "PASS · simulated expiry denied protected read"
         } catch {
-            message = "FAIL · unexpected expiry result"
-            enabled = false
+            message = "FAIL · unexpected expiry result";lockData()
         }
     }
     func revoke() {
-        enabled = false
+        lockData()
         guard let cache else {message = "LOCKED · no cached receipt"; return}
         do { try cache.invalidate() }
-        catch { message = "FAIL · cache deletion failed"; return }
+        catch {
+            self.cache=nil;receipt=nil;publicKey=nil;expiry=nil
+            defaults.removeObject(forKey:fixturePinKey);defaults.removeObject(forKey:fixtureReceiptKey)
+            message="FAIL · cache deletion failed; session closed"
+            return
+        }
         defaults.removeObject(forKey: fixturePinKey)
         defaults.removeObject(forKey: fixtureReceiptKey)
         do {
-            _ = try cache.validateOffline()
-            message = "FAIL · revoked cache accepted"
+            // Check actual read, not only the UI state.
+            try OriginalOfflineArchiveFixture.read(gate())
+            message = "FAIL · revoked receipt allowed Data"
         } catch OfflineLicenseError.connectionRequired {
             message = "PASS · simulated revocation removed access"
+            dataMessage = "PASS · further protected Data reads denied"
         } catch {
-            message = "FAIL · unexpected cache result"
+            message = "FAIL · unexpected cache/Data result"
         }
+        archive?.invalidate()
         self.cache = nil
         receipt = nil
         publicKey = nil
@@ -109,13 +145,8 @@ import GameController
     }
     func checkWhileActive() {
         guard enabled else {return}
-        do {
-            guard let cache else {throw OfflineLicenseError.connectionRequired}
-            _ = try cache.validateOffline()
-        } catch {
-            enabled = false
-            message = "LOCKED · offline access expired or unavailable"
-        }
+        do {try readData()}
+        catch {lockData();message = "LOCKED · offline access or Data grant expired"}
     }
 }
 
@@ -244,6 +275,9 @@ struct DemoView: View {
             VStack(spacing:5) {
                 Text("EMBER ENERGY · ORIGINAL CONTROL TEST").font(.headline)
                 Text(access.message).font(.footnote).foregroundStyle(access.enabled ? .mint : .orange)
+                    .lineLimit(1).minimumScaleFactor(0.75)
+                Text(access.dataMessage).font(.caption2)
+                    .foregroundStyle(access.dataMessage.hasPrefix("PASS") ? .mint : .orange)
                     .lineLimit(1).minimumScaleFactor(0.75)
                 if editing {
                     HStack(spacing:10) {

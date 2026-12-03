@@ -80,3 +80,11 @@ a built-in system-symbol allowlist, and individual opacity. These choices
 apply to gamepad, PC and Hybrid layouts, and are saved/exported in the
 profile. Imported PNGs retain priority. A visual label or symbol never
 changes the underlying controller slot.
+
+Version 1.8 combines the original public encrypted-archive fixture with
+the existing control editor and signed offline fixture. It reuses the
+previous encrypted fixture unchanged, checks actual authenticated bytes
+before unlocking, and tests denial before activation, after expiry and
+after simulated revocation. A shorter package key grant is never
+automatically extended to 24 hours. No production server, game data,
+or production key is used.
