@@ -156,6 +156,20 @@ class LocalGame(unittest.TestCase):
             ipa.prepare_device_data(self.root / 'invalid', self.root,
                                     dict(manifest, romfs_identity=''), image)
 
+        # NVN libraries are versioned by shader chain, not only backend.
+        nvn = self.root / 'b-test'
+        nvn.mkdir()
+        (nvn / 'fixture_b.metallib').write_bytes(b'synthetic NVN shader')
+        (meta / f'{self.title}.json').write_text(json.dumps(dict(
+            lib_path=str(nvn), gfx_api='nvn', chain='b-test', multi_program=False)))
+        with self.assertRaisesRegex(ValueError, 'shader chain'):
+            ipa.prepare_device_data(self.root / 'wrong-chain', self.root,
+                                    dict(manifest, chain='b-other'), image)
+        self.assertFalse((self.root / 'wrong-chain').exists())
+        target = ipa.prepare_device_data(self.root / 'nvn-output', self.root,
+                                        dict(manifest, chain='b-test'), image)
+        self.assertEqual(romfs_image.inspect_msl(target)['chain'], 'b-test')
+
 
 if __name__ == '__main__':
     unittest.main()

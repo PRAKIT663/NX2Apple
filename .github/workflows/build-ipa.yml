@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       build_profile:
-        description: 'A16: Modern Metal 4 (iOS 26+) | Universal: Legacy Metal (iOS 17+)'
+        description: 'Modern Metal 4 (iOS 26+): Apple A16 tuning or generic ARM64'
         type: choice
         required: true
         default: Universal_ARM64
@@ -60,16 +60,7 @@ jobs:
           fi
           xcrun --sdk iphoneos metal --version
 
-      - name: Checkout pinned legacy Metal renderer
-        if: inputs.build_profile == 'Universal_ARM64'
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: widmonstertony/nxnative
-          ref: 28fd8026ec5e5febaad9528e750fe5971e06c465
-          path: legacy-engine
-          persist-credentials: false
-
-      - name: Install standalone build prerequisites
+      - name: Install game framework build prerequisites
         if: inputs.game_seed_url != ''
         run: |
           brew install zstd spirv-cross glslang
@@ -84,20 +75,34 @@ jobs:
         run: |
           set -euo pipefail
           python3 tools/build_private_ipa.py --profile "$BUILD_PROFILE" \
-            --legacy-engine "$GITHUB_WORKSPACE/legacy-engine" \
             --output "$RUNNER_TEMP/nx2apple-output"
           {
             echo '### IPA'
             echo "Profile: $BUILD_PROFILE"
-            echo 'See the verified IPA filename and deployment target above.'
+            echo 'The IPA is a modern iOS 26 DmShell. Game data, when supplied,'
+            echo 'is uploaded in a separate artifact containing <title ID>/romfs.img.'
             echo 'External signing is required. Build success is not a gameplay test.'
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - uses: actions/upload-artifact@v4
+      - name: Upload unsigned IPA
+        uses: actions/upload-artifact@v4
         with:
-          name: NX2Apple-${{ inputs.build_profile }}-${{ inputs.game_seed_url != '' && 'standalone' || 'shell-only' }}-unsigned
-          path: |
-            ${{ runner.temp }}/nx2apple-output/*.ipa
-            ${{ runner.temp }}/nx2apple-output/Runtime.entitlements
+          name: NX2Apple-${{ inputs.build_profile }}-${{ inputs.game_seed_url != '' && 'game' || 'shell-only' }}-unsigned
+          path: ${{ runner.temp }}/nx2apple-output/ipa/
           if-no-files-found: error
+          compression-level: 0
           retention-days: 7
+
+      - name: Upload separate game data
+        if: inputs.game_seed_url != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: NX2Apple-${{ inputs.build_profile }}-game-data
+          path: ${{ runner.temp }}/nx2apple-output/romfs/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+      - name: Clean temporary packaging outputs
+        if: always()
+        run: rm -rf -- "$RUNNER_TEMP/nx2apple-output"

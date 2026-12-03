@@ -93,7 +93,7 @@ class ArchiveTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'public IP'):
                 ipa.public_address('https://example.com/a.zip')
 
-    def test_empty_input_preserves_modern_shell_and_selects_legacy_library(self):
+    def test_empty_input_uses_modern_shell_for_both_profiles(self):
         scratch_dirs = []
         def modern(profile, root):
             scratch_dirs.append(root.parent)
@@ -101,51 +101,97 @@ class ArchiveTests(unittest.TestCase):
             path = root / 'shell.ipa'
             path.write_bytes(b'synthetic')
             return path
-        def legacy(engine, scratch, output):
-            scratch_dirs.append(scratch)
-            path = output / 'legacy.ipa'
-            path.write_bytes(b'synthetic')
-            return path
         with patch.object(ipa, 'dispatch_url', return_value=''), patch.object(ipa, 'require_tools'), \
-             patch.object(ipa, 'check_core') as modern_check, patch.object(ipa, 'check_legacy') as legacy_check, \
-             patch.object(ipa, 'archive_shell', side_effect=modern) as modern_archive, \
-             patch.object(ipa, 'archive_legacy_shell', side_effect=legacy) as legacy_archive, \
-             patch.object(ipa.os, 'umask'):
-            for profile, filename in (('A16_Optimized', 'shell.ipa'), ('Universal_ARM64', 'legacy.ipa')):
+             patch.object(ipa, 'check_core') as core_check, patch.object(ipa, 'verify_shell_ipa'), \
+             patch.object(ipa, 'archive_shell', side_effect=modern) as modern_archive, patch.object(ipa.os, 'umask'):
+            for profile in ipa.PROFILES:
                 out = self.root / profile
                 with patch.object(sys, 'argv', ['build_private_ipa.py', '--profile', profile,
-                                                '--legacy-engine', str(self.root / 'legacy-engine'),
                                                 '--output', str(out)]):
                     self.assertEqual(ipa.main(), 0)
-                self.assertEqual({f.name for f in out.iterdir()}, {filename, 'Runtime.entitlements'})
-        self.assertEqual(modern_check.call_count, 1)
-        self.assertEqual(legacy_check.call_count, 1)
-        self.assertEqual(modern_archive.call_count, 1)
-        self.assertEqual(legacy_archive.call_count, 1)
+                self.assertEqual({f.name for f in (out / 'ipa').iterdir()}, {'shell.ipa', 'Runtime.entitlements'})
+                self.assertFalse((out / 'romfs').exists())
+        self.assertEqual(core_check.call_count, 2)
+        self.assertEqual(modern_archive.call_count, 2)
         self.assertTrue(all(not path.exists() for path in scratch_dirs))
 
-    def test_ipa_verifies_payload_not_just_requested_target(self):
-        path = self.root / 'app.ipa'
-        def write(minimum, game):
-            with zipfile.ZipFile(path, 'w') as z:
-                z.writestr('Payload/DmIOS.app/Info.plist', plistlib.dumps(
-                    {'MinimumOSVersion': minimum, 'CFBundleExecutable': 'DmIOS'}))
-                z.writestr('Payload/DmIOS.app/DmIOS', b'fixture')
-                if game:
-                    z.writestr('Payload/DmIOS.app/romfs.img', b'data')
-                    z.writestr('Payload/DmIOS.app/Frameworks/DmGame.framework/DmGame', b'framework')
-        write('26.0', True)
-        ipa.verify_ipa(path, '26.0', game=True, framework=True)
-        with self.assertRaisesRegex(ValueError, 'deployment target'):
-            ipa.verify_ipa(path, '17.0', game=True)
-        write('17.0', False)
-        with self.assertRaisesRegex(ValueError, 'bundled game data'):
-            ipa.verify_ipa(path, '17.0', game=True)
+    def write_shell(self, path, minimum='26.0', framework=None, game_data=False):
+        with zipfile.ZipFile(path, 'w') as z:
+            z.writestr('Payload/DmShell.app/Info.plist', plistlib.dumps(
+                {'MinimumOSVersion': minimum, 'CFBundleExecutable': 'DmShell'}))
+            z.writestr('Payload/DmShell.app/DmShell', b'fixture')
+            if framework:
+                root = 'Payload/DmShell.app/Frameworks/' + framework.name
+                z.writestr(root + '/' + framework.stem, b'fixture framework')
+                z.write(framework / 'game.manifest.json', root + '/game.manifest.json')
+            if game_data:
+                z.writestr('Payload/DmShell.app/romfs.img', b'forbidden bundled game data')
 
+    def fixture_framework(self, parent):
+        title = '010015100B514000'
+        framework = parent / f'DmGame{title}.framework'
+        framework.mkdir(parents=True)
+        (framework / framework.stem).write_bytes(b'fixture')
+        manifest = dict(title_id=title, framework=framework.name, loader='FH',
+                        framework_executable=framework.stem, min_os='26.0')
+        (framework / 'Info.plist').write_bytes(plistlib.dumps(
+            {'CFBundleExecutable': framework.stem, 'MinimumOSVersion': '26.0'}))
+        (framework / 'game.manifest.json').write_text(json.dumps(manifest))
+        return framework
+
+    def test_ipa_verifies_framework_and_rejects_bundled_romfs(self):
+        path = self.root / 'app.ipa'
+        framework = self.fixture_framework(self.root)
+        self.write_shell(path, framework=framework)
+        ipa.verify_shell_ipa(path, framework=framework)
+        self.write_shell(path, minimum='17.0', framework=framework)
+        with self.assertRaisesRegex(ValueError, 'deployment target'):
+            ipa.verify_shell_ipa(path, framework=framework)
+        self.write_shell(path, game_data=True)
+        with self.assertRaisesRegex(ValueError, 'published separately'):
+            ipa.verify_shell_ipa(path)
+        self.write_shell(path)
+        with self.assertRaisesRegex(ValueError, 'compiled DmShellGame'):
+            ipa.verify_shell_ipa(path, framework=framework)
+
+    def test_game_build_routes_to_two_separate_outputs(self):
+        scratch = self.root / 'scratch'
+        scratch.mkdir()
+        output = self.root / 'output'
+        (output / 'ipa').mkdir(parents=True)
+        title = '010015100B514000'
+        def game(profile, work, seed, image, **kwargs):
+            self.assertEqual(kwargs['gpu'], 'none')
+            self.assertEqual(kwargs['engine'], scratch / 'game-engine')
+            framework = self.fixture_framework(work / 'frameworks')
+            data = work / 'DeviceData' / 'games' / title / 'romfs.img'
+            data.parent.mkdir(parents=True)
+            data.write_bytes(b'synthetic image with shader trailer')
+            return framework
+        def shell(profile, root, framework, **kwargs):
+            self.assertEqual(kwargs['engine'], scratch / 'game-engine')
+            root.mkdir()
+            path = root / 'app.ipa'
+            self.write_shell(path, framework=framework)
+            return path
+        def commands(*args, **kwargs):
+            if args[0] == 'xcrun':
+                return 'arm64' if args[1] == 'lipo' else '    minos 26.0\n'
+            return ''
+
+        with patch.object(ipa, 'build_game', side_effect=game), patch.object(ipa, 'archive_shell', side_effect=shell), \
+             patch.object(ipa, 'run', side_effect=commands):
+            artifact = ipa.build_split_game('Universal_ARM64', scratch, output, self.root / 'seed',
+                                            self.root / 'romfs.img', {'title_id': title})
+        self.assertEqual(artifact, output / 'ipa/NX2Apple-Universal_ARM64-game-unsigned.ipa')
+        self.assertEqual((output / 'romfs' / title / 'romfs.img').read_bytes(),
+                         b'synthetic image with shader trailer')
+        with zipfile.ZipFile(artifact) as z:
+            self.assertFalse(any('romfs.img' in name for name in z.namelist()))
 
 @unittest.skipUnless((ipa.ENGINE / 'dm/tools/romfs_image.py').is_file(), 'sync engine first')
 class SeedTests(unittest.TestCase):
-    def test_matching_seed_and_legacy_dump_preserve_input_and_strip_modern_trailer(self):
+    def test_matching_seed_validates_romfs_identity_without_modifying_input(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             seed = root / 'seed'
@@ -160,7 +206,6 @@ class SeedTests(unittest.TestCase):
             (src / 'fixture.txt').write_text('Synthetic data, not a game')
             img = root / 'romfs.img'
             romfs.pack(src, img)
-            clean = img.read_bytes()
             identity = romfs.identity(img)
             shader = root / 'shader'
             shader.mkdir()
@@ -172,9 +217,6 @@ class SeedTests(unittest.TestCase):
                         gfx_api='gl', romfs_identity=identity)
             (seed / 'seed.json').write_text(json.dumps(meta))
             self.assertEqual(ipa.inspect_seed(seed, img), meta)
-            dump = ipa.legacy_dump(seed, img, meta, root / 'dump')
-            self.assertEqual((dump / 'base/romfs.img').read_bytes(), clean)
-            self.assertEqual((dump / 'base/exefs/main').read_bytes(), b'synthetic')
             self.assertEqual(img.read_bytes(), original)
             (seed / 'seed.json').write_text(json.dumps(dict(meta, has_aoc=True)))
             with self.assertRaisesRegex(ValueError, 'single-game'):

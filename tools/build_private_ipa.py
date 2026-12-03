@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Private workflow: package a trusted prepared build seed, or build an empty shell.
+"""Private manual workflow for modern iOS 26 shell and separate game data.
 
-The modern route uses the pinned DmIOS single-title launcher with DmGame.framework.
-The iOS 17 route uses the pinned compatibility fork's own launcher and renderer.
-Neither route obtains game files or keys. No raw encrypted packages are accepted.
+Accept only a trusted prepared build seed and matching RomFS image. Compile
+the real DmShellGame framework, embed it in the modern shell, and publish
+the shader-bearing device image separately. The two CPU profiles share one
+pinned Metal 4 engine, frontend and deployment target.
 """
 import argparse
 import ipaddress
@@ -23,12 +24,10 @@ from urllib.parse import urlsplit
 import zipfile
 
 if __package__:
-    from .build_ios_ipa import ENGINE, ROOT, SHELL, PROFILES, archive_shell, check_core, core_flags, load_romfs_image, profile_environment, require_tools, run
+    from .build_ios_ipa import ENGINE, ROOT, SHELL, PROFILES, archive_shell, build_game, check_core, load_romfs_image, manifest_for, require_tools, run
 else:
-    from build_ios_ipa import ENGINE, ROOT, SHELL, PROFILES, archive_shell, check_core, core_flags, load_romfs_image, profile_environment, require_tools, run
+    from build_ios_ipa import ENGINE, ROOT, SHELL, PROFILES, archive_shell, build_game, check_core, load_romfs_image, manifest_for, require_tools, run
 
-LEGACY_REF = '28fd8026ec5e5febaad9528e750fe5971e06c465'
-LEGACY_REPO = 'https://github.com/widmonstertony/nxnative.git'
 MAX_DOWNLOAD = 16 * 2**30
 MAX_EXPANDED = 24 * 2**30
 MAX_ENTRIES = 200_000
@@ -200,7 +199,7 @@ def inspect_seed(seed, image, engine=ENGINE):
         raise ValueError('Invalid seed shader chain')
     if not (engine / 'dm/games' / profile.upper() / 'game.tsv').is_file():
         raise ValueError('Seed profile is not present in the pinned modern engine')
-    if not (seed / 'ExeFS' / 'main').is_file() or not (seed / 'ExeFS' / 'main.npdm').is_file():
+    if not (seed / 'ExeFS' / 'main').is_file():
         raise ValueError('Seed is missing the original prepared ExeFS files')
     inspected = json.loads(run(sys.executable, engine / 'dm/tools/build_seed.py',
                                'inspect', '--json', seed, capture=True))
@@ -213,49 +212,6 @@ def inspect_seed(seed, image, engine=ENGINE):
     return meta
 
 
-def validate_legacy(engine):
-    if run('git', '-C', engine, 'rev-parse', 'HEAD', capture=True).strip() != LEGACY_REF:
-        raise ValueError('The compatibility renderer checkout is not the pinned revision')
-
-
-def legacy_environment():
-    env = dict(os.environ, DM_IOS_RENDERER='legacy', DM_IOS_DEPLOYMENT_TARGET='17.0',
-               DM_LEGACY_TARGET='a10x', DM_COPY_ROMFS='YES', DM_ENTITLEMENTS='')
-    env.pop('XCODE_XCCONFIG_FILE', None)
-    return env
-
-
-def check_legacy(engine, scratch):
-    validate_legacy(engine)
-    env = dict(legacy_environment(), GAME='010015100B514000')
-    run(sys.executable, engine / 'dm/ios/tools/build_smoke.py',
-        '--output', scratch / 'legacy-smoke', env=env)
-
-
-def legacy_dump(seed, image, meta, destination):
-    """Rebuild from the original prepared ExeFS and ROM data, not modern shaders."""
-    package = meta['pkg_ver']
-    version = destination / ('base' if package == 'v0' else f'updates/{int(package[1:])}')
-    version.mkdir(parents=True)
-    shutil.copytree(seed / 'ExeFS', version / 'exefs')
-    for name in ('control.nacp', 'icon.jpg'):
-        if (seed / name).is_file():
-            shutil.copyfile(seed / name, version / name)
-    target = version / 'romfs.img'
-    # A modern shader trailer is not a legacy shader library. Copy only the
-    # base image, not the trailer. Do not mutate the input file.
-    base_size = load_romfs_image().inspect_msl(image)['base_romfs_size']
-    remaining = base_size
-    with image.open('rb') as src, target.open('xb') as dst:
-        while remaining:
-            data = src.read(min(remaining, 1024 * 1024))
-            if not data:
-                raise ValueError('Truncated ROMFS image')
-            dst.write(data)
-            remaining -= len(data)
-    return destination
-
-
 def scrub_build_env(env):
     """The build receives data paths, not the dispatch payload or action tokens."""
     for key in list(env):
@@ -264,96 +220,69 @@ def scrub_build_env(env):
     return env
 
 
-def build_standalone(profile, scratch, output, seed, image, meta, legacy_engine=None):
-    # A separate clone avoids leaving generated game data in the main checkout.
-    source = ENGINE if profile == 'A16_Optimized' else legacy_engine
-    build_engine = scratch / 'game-engine'
-    run('git', 'clone', '--local', '--quiet', '--no-hardlinks', source, build_engine)
-    # The complete game is an unsigned single-title app, not the shared library.
-    artifact = scratch / f'NX2Apple-{profile}-standalone-unsigned.ipa'
-    title = meta['title_id'].upper()
-    if profile == 'A16_Optimized':
-        env = profile_environment(profile, scratch / 'standalone.xcconfig')
-        env.update(DM_FULL_ROMFS='1', DM_COPY_ROMFS='YES', DM_ENTITLEMENTS='')
-        cmd = ['--from-seed', seed, '--romfs-from', image, '--seed-cache-dir', scratch / 'seed-cache', '--framework']
-    else:
-        validate_legacy(build_engine)
-        if not (build_engine / 'dm/games' / title / 'game.tsv').is_file():
-            raise ValueError('Game profile not available in the pinned legacy renderer')
-        env = legacy_environment()
-        dump = legacy_dump(seed, image, meta, scratch / 'dump')
-        cmd = [dump]
-    run(sys.executable, build_engine / 'scripts/build_ipa_from_nsp.py', *cmd,
-        '--platform', 'ios', '--romfs', 'bundle', '--gpu', 'none', '--work-dir', scratch / 'game-work',
-        '--title-id', title, '-o', artifact, env=scrub_build_env(env))
-    if profile == 'A16_Optimized':
-        settings = json.loads(run('xcodebuild', '-project', build_engine / 'dm/ios/DmIOS.xcodeproj',
-                                  '-target', 'DmIOS', '-configuration', 'Release', '-sdk', 'iphoneos',
-                                  '-showBuildSettings', '-json', env=scrub_build_env(env.copy()), capture=True))
-        resolved = next(row['buildSettings'] for row in settings if row['target'] == 'DmIOS')
-        flags = resolved.get('OTHER_CFLAGS', '').split()
-        if not all(flag in flags for flag in core_flags(profile).split()) or '-DDM_FRAMEWORK_BUILD=1' not in flags:
-            raise ValueError('Standalone host did not receive the selected A16 flags')
-        if str(resolved.get('LLVM_LTO')) != 'NO':
-            raise ValueError('Standalone host must not enable LTO')
-    verify_ipa(artifact, '26.0' if profile == 'A16_Optimized' else '17.0', game=True,
-               framework=profile == 'A16_Optimized', scratch=scratch)
-    return Path(shutil.move(artifact, output / artifact.name))
-
-
-def verify_ipa(path, minimum, *, game=False, framework=False, scratch=None):
-    """Read the actual archive metadata and main Mach-O, not a claimed target."""
+def verify_shell_ipa(path, *, framework=None, scratch=None):
+    """Verify the real package, and refuse to ship a game image inside the IPA."""
     with zipfile.ZipFile(path) as z:
         apps = [n for n in z.namelist() if re.fullmatch(r'Payload/[^/]+\.app/Info\.plist', n)]
-        if len(apps) != 1:
-            raise ValueError('Expected exactly one application in the IPA')
-        app = apps[0].rsplit('/', 1)[0]
+        if apps != ['Payload/DmShell.app/Info.plist']:
+            raise ValueError('Expected exactly the modern DmShell application in the IPA')
+        app = 'Payload/DmShell.app'
         info = plistlib.loads(z.read(apps[0]))
-        if info.get('MinimumOSVersion') != minimum:
-            raise ValueError(f'Incorrect IPA deployment target: {info.get("MinimumOSVersion")}')
-        executable = info.get('CFBundleExecutable', '')
-        if not re.fullmatch(r'[A-Za-z0-9_.-]+', executable):
-            raise ValueError('Invalid CFBundleExecutable')
+        if info.get('MinimumOSVersion') != '26.0' or info.get('CFBundleExecutable') != 'DmShell':
+            raise ValueError('Incorrect shell deployment target or executable')
         names = set(z.namelist())
-        if f'{app}/{executable}' not in names:
-            raise ValueError('IPA is missing its executable')
-        if game and (f'{app}/romfs.img' not in names or z.getinfo(f'{app}/romfs.img').file_size <= 0):
-            raise ValueError('Standalone IPA is missing bundled game data')
-        if framework and f'{app}/Frameworks/DmGame.framework/DmGame' not in names:
-            raise ValueError('Standalone IPA is missing the embedded game framework')
-        # Stream verification rather than loading a multi-GB archive into RAM.
+        if f'{app}/DmShell' not in names:
+            raise ValueError('IPA is missing the shell executable')
+        if any(p.casefold() in ('romfs.img', 'romfs') for name in names for p in name.split('/')):
+            raise ValueError('Game data must be published separately, not included in the IPA')
+        binaries = [f'{app}/DmShell']
+        if framework is not None:
+            manifest = manifest_for(framework)
+            fw = f'{app}/Frameworks/{framework.name}'
+            executable = f'{fw}/{manifest["framework_executable"]}'
+            if executable not in names or f'{fw}/game.manifest.json' not in names:
+                raise ValueError('IPA is missing the compiled DmShellGame framework')
+            if json.loads(z.read(f'{fw}/game.manifest.json')) != manifest:
+                raise ValueError('IPA framework manifest does not match the build')
+            binaries.append(executable)
+        elif any(name.startswith(f'{app}/Frameworks/DmGame') for name in names):
+            raise ValueError('Empty-shell IPA unexpectedly contains a game framework')
         if scratch is not None:
-            checked = scratch / 'verify-executable'
-            with z.open(f'{app}/{executable}') as src, checked.open('wb') as dst:
-                shutil.copyfileobj(src, dst)
-            arches = run('xcrun', 'lipo', '-archs', checked, capture=True).split()
-            if arches != ['arm64']:
-                raise ValueError(f'Unexpected IPA architecture: {arches}')
-            build = run('xcrun', 'vtool', '-show-build', checked, capture=True)
-            if not re.search(r'^\s*minos\s+' + re.escape(minimum) + r'(?:\.0)?\s*$', build, re.M):
-                raise ValueError('Mach-O minimum OS does not match the requested target')
-    print(f'Verified IPA: {path.name} (iOS {minimum}, {"bundled game" if game else "shell only"})')
+            for index, name in enumerate(binaries):
+                checked = scratch / f'verify-executable-{index}'
+                with z.open(name) as src, checked.open('xb') as dst:
+                    shutil.copyfileobj(src, dst)
+                if run('xcrun', 'lipo', '-archs', checked, capture=True).split() != ['arm64']:
+                    raise ValueError('IPA executable is not an arm64 device binary')
+                build = run('xcrun', 'vtool', '-show-build', checked, capture=True)
+                if not re.search(r'^\s*minos\s+26\.0(?:\.0)?\s*$', build, re.M):
+                    raise ValueError('Mach-O minimum OS does not match iOS 26.0')
+    print(f'Verified modern shell IPA: {path.name}')
 
 
-def archive_legacy_shell(engine, scratch, output):
-    project = engine / 'dm/ios/LibraryApp'
-    derived = scratch / 'legacy-library-products'
-    run('xcodegen', 'generate', cwd=project)
-    run('xcodebuild', '-project', project / 'NXGameLibrary.xcodeproj', '-target', 'NXGameLibrary',
-        '-configuration', 'Release', '-sdk', 'iphoneos', f'CONFIGURATION_BUILD_DIR={derived}',
-        'IPHONEOS_DEPLOYMENT_TARGET=17.0', 'ARCHS=arm64', 'ONLY_ACTIVE_ARCH=NO',
-        'PRODUCT_BUNDLE_IDENTIFIER=org.nxnative.shell.legacy',
-        'GCC_OPTIMIZATION_LEVEL=3', 'SWIFT_OPTIMIZATION_LEVEL=-O', 'LLVM_LTO=NO',
-        'CODE_SIGNING_ALLOWED=NO', 'CODE_SIGNING_REQUIRED=NO', 'CODE_SIGN_IDENTITY=', 'build')
-    app = derived / 'NXGameLibrary.app'
-    if not app.is_dir():
-        raise ValueError('Legacy library build did not produce NXGameLibrary.app')
-    payload = scratch / 'legacy-package/Payload'
-    payload.mkdir(parents=True)
-    run('ditto', app, payload / app.name)
-    artifact = output / 'NX2Apple-Universal_ARM64-shell-only-unsigned.ipa'
-    run('zip', '-qry', artifact, 'Payload', cwd=payload.parent)
-    verify_ipa(artifact, '17.0', scratch=scratch)
+def build_split_game(profile, scratch, output, seed, image, meta):
+    # Only the scratch engine receives generated game inputs and build outputs.
+    engine = scratch / 'game-engine'
+    run('git', 'clone', '--local', '--quiet', '--no-hardlinks', ENGINE, engine)
+    work = scratch / 'game-build'
+    work.mkdir()
+    framework = build_game(profile, work, seed, image, engine=engine, gpu='none',
+                           base_env=scrub_build_env(os.environ.copy()))
+    manifest = manifest_for(framework)
+    title = manifest['title_id'].upper()
+    if title != meta['title_id'].upper():
+        raise ValueError('Compiled game title does not match the input seed')
+    romfs = work / 'DeviceData' / 'games' / title / 'romfs.img'
+    if not romfs.is_file():
+        raise ValueError('Missing separate device game image')
+    built = archive_shell(profile, scratch / 'shell-build', framework, engine=engine)
+    verify_shell_ipa(built, framework=framework, scratch=scratch)
+    artifact = output / 'ipa' / f'NX2Apple-{profile}-game-unsigned.ipa'
+    data = output / 'romfs' / title / 'romfs.img'
+    data.parent.mkdir(parents=True)
+    shutil.move(built, artifact)
+    shutil.move(romfs, data)
+    print(f'Game data: {title}/romfs.img (place in Documents/games/{title}/)')
     return artifact
 
 
@@ -361,7 +290,6 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--profile', required=True, choices=PROFILES)
     parser.add_argument('--output', type=Path, required=True)
-    parser.add_argument('--legacy-engine', type=Path)
     args = parser.parse_args()
     try:
         url = dispatch_url()
@@ -370,32 +298,23 @@ def main():
         if output.is_relative_to(ROOT):
             raise ValueError('Keep build output outside the repository')
         os.umask(0o077)
-        output.mkdir(parents=True)
+        (output / 'ipa').mkdir(parents=True)
         with tempfile.TemporaryDirectory(prefix='nx2apple-ipa-', dir=output.parent) as temp:
             scratch = Path(temp)
-            if args.profile == 'Universal_ARM64':
-                if args.legacy_engine is None:
-                    raise ValueError('The pinned compatibility renderer checkout is required')
-                legacy_engine = args.legacy_engine.resolve()
-                check_legacy(legacy_engine, scratch)
-            else:
-                legacy_engine = None
-                # Reuse the fixture that verified the A16 core on Xcode 27.2.
-                check_core(args.profile)
+            check_core(args.profile)
             if url:
                 archive = scratch / 'input.zip'
                 download(url, archive)
                 seed, image = unpack_seed(archive, scratch / 'input')
                 archive.unlink()
                 meta = inspect_seed(seed, image)
-                artifact = build_standalone(args.profile, scratch, output, seed, image, meta, legacy_engine)
-            elif legacy_engine is not None:
-                artifact = archive_legacy_shell(legacy_engine, scratch, output)
+                artifact = build_split_game(args.profile, scratch, output, seed, image, meta)
             else:
                 built = archive_shell(args.profile, scratch / 'shell-build')
-                artifact = output / built.name
+                verify_shell_ipa(built, scratch=scratch)
+                artifact = output / 'ipa' / built.name
                 shutil.move(built, artifact)
-            shutil.copyfile(SHELL / 'Runtime.entitlements', output / 'Runtime.entitlements')
+            shutil.copyfile(SHELL / 'Runtime.entitlements', output / 'ipa/Runtime.entitlements')
             print(f'Unsigned artifact: {artifact.name}')
         return 0
     except (OSError, ValueError, TypeError, AttributeError, KeyError, StopIteration, zipfile.BadZipFile, subprocess.CalledProcessError) as exc:

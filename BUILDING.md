@@ -89,26 +89,24 @@ behaviour, only sensible for small games.
 
 The RomFS no longer has to be packed into a shard archive: the build writes the game's data as a single `romfs.img`. Shard archives made earlier (`romfs.idx` with `romfs.00`, `romfs.01`, …) are no longer read; the launcher reports such a folder as having no game data, and the data is sent again once as a `romfs.img`.
 
-## GitHub Actions: unsigned IPA with optional private build seed
+## GitHub Actions: unsigned iOS shell IPA and optional separate game data
 
 Run **Build unsigned iOS shell IPA** from the Actions tab and choose a profile:
 
-| Profile | Renderer and minimum iOS | Blank input | Prepared seed input |
-| --- | --- | --- | --- |
-| A16_Optimized | Current pinned Metal 4 engine, iOS 26 | Modern DmShell library | Single-game DmIOS app, embedded DmGame framework |
-| Universal_ARM64 | Pinned classic Metal compatibility fork, iOS 17 | Compatibility fork's NXGameLibrary UI-only shell | Single-game DmIOS app with classic renderer |
+| Profile | Core device CPU flags | Renderer and minimum iOS |
+| --- | --- | --- |
+| A16_Optimized | `-O3 -mcpu=apple-a16` | Current pinned Metal 4 engine, iOS 26 |
+| Universal_ARM64 | `-O3 -march=armv8.1-a+lse` | Same pinned Metal 4 engine, iOS 26 |
 
-The legacy dependency is [widmonstertony/nxnative at 28fd8026ec5e](https://github.com/widmonstertony/nxnative/tree/28fd8026ec5e5febaad9528e750fe5971e06c465),
-from the compatibility fork’s integrated main, with a conservative older-GPU capability target.
-The historical ios16-ios17-compat tip lacked required host and UI linker symbols. The pinned
-integrated revision contains the legacy audio, loader, rotation and controller implementations. Its own compatible launcher is used rather
-than forcing the modern SwiftUI package to compile against iOS 17. This is a separate
-build-time renderer and UI route, not a runtime Metal 4 fallback or a port of every modern
-ShellUI feature. The blank legacy shell is a UI-only library, not a game importer.
-The current multi-game DmShell and its SwiftUI package are unchanged at iOS 26.
+The generic ARM64 profile does not use an Apple-specific CPU target. The host requires
+LSE atomics, which are available on A15 and newer. Both profiles use the same modern
+DmShell, SwiftUI package and graphics stack. This is not an iOS 17/18 backport.
+Device and game compatibility, including GPUs that lack BC hardware compression, still
+requires on-device testing. A16 tuning does not apply to older CPUs.
 
-Leave `game_seed_url` empty to build a shell-only IPA. For a single-title standalone IPA
-with game data, use a trusted ZIP of your own already prepared data (schema 1):
+Leave `game_seed_url` empty to build the ordinary empty unsigned library shell. A
+private repository can also build one prepared game by providing a trusted direct URL
+to the following ZIP layout (schema 1):
 
 ```text
 input.zip
@@ -126,33 +124,36 @@ RomFS image. Preserve the seed's structure and metadata. A single registered bas
 its matching update is supported. Custom profile scripts, multi-program titles, add-on
 content, JIT inputs and external HTML are not accepted by this hosted packager.
 Raw NSP, XCI, NSZ or NCA packages, keys and signing certificates are not accepted.
-In the device library, Game data chooses a folder containing already built `romfs.img`,
-not a raw NSP or a compiled framework.
+The device Game data picker selects a folder with a built RomFS image, not a raw NSP.
 
-The link must be a public-address HTTPS URL that returns the ZIP directly with HTTP 200
-(no redirects or embedded credentials). Use only your own trusted build archive.
+The URL must use HTTPS, resolve to public IP addresses and return the ZIP directly with HTTP
+200 (no redirects or embedded credentials). Use only your own trusted build archive.
 Workflow inputs can appear in dispatch metadata, so do not put account tokens or passwords
 in the URL. The download is bounded to 16 GiB, the extracted size to 24 GiB, and the
-runner must have sufficient disk space for the build. Archives with invalid paths, links,
-special files, duplicate names, scripts or signing material are rejected before extraction.
-Game-input runs are permitted only in a private repository. Scratch archives, extracted
-inputs and build intermediates are cleaned after the build, including on ordinary failure.
-Only the IPA and requested entitlement plist are uploaded (seven-day retention).
+runner must have sufficient disk space for build intermediates. Archives with invalid paths,
+links, special files, duplicate names, scripts or signing material are rejected.
+Game-input runs are permitted only in a private repository.
 
-With an input, the modern pipeline uses the existing single-game `--framework --romfs bundle`
-route. Legacy packaging converts the prepared ExeFS and exact base RomFS into the compatible
-engine's extracted-folder input, discards the modern shader trailer from a copy, and rebuilds
-the shaders for the legacy chain using its resource audit. The two shader chains are not
-interchangeable. Both outputs are verified against their actual Info.plist and executable
-Mach-O minimum OS, arm64 architecture and bundled RomFS before publishing. The modern
-standalone also verifies the embedded framework and host CPU profile.
-The standalone UI is the engine's per-game launcher, not the modern multi-game library.
+A populated build compiles the game's own `DmShellGame` host and embeds its
+`DmGame<title ID>.framework` in the modern DmShell archive. Offline PSO archives are disabled
+for this hosted path to keep the IPA small. The workflow produces two private artifacts:
 
-Do not assume an archive build establishes gameplay or performance on every iPhone 13 or newer.
-The selected game's profile, GPU capabilities, resources and shader audit must all be
-compatible, and a hosted runner may lack the GPU needed for some build stages.
-Large IPAs may exceed installation or runner limits. No installation or signing is
-performed on a device. The user must sign with a valid profile.
+1. **NX2Apple-<profile>-game-unsigned**: shell and compiled framework, without RomFS.
+2. **NX2Apple-<profile>-game-data**: `<title ID>/romfs.img`, copied from the matched input
+   and updated with the shader trailer required by the freshly built framework.
+
+Extract the second artifact and place the image under Files → On My iPhone → NX2Apple →
+`games/<title ID>/romfs.img`, or select its parent via Settings → Game data.
+The IPA must be signed with an authorized provisioning profile before installation.
+The original image is not modified. The workflow verifies the archive metadata, actual
+arm64 Mach-O minimum iOS 26.0 for the shell and framework, and the absence of RomFS
+inside the IPA. Scratch downloads and build intermediates are cleaned on ordinary
+success or failure. Packaging outputs are removed from the runner after artifact upload
+(seven-day retention). Empty-input builds upload only the shell artifact.
+
+The hosted framework compile/link fixture uses synthetic data, not a game. A real
+game build requires a compatible prepared seed and may need resources unavailable on
+a virtual Mac runner. Successful builds do not establish gameplay or performance.
 
 ## Local IPA with a game framework and runtime host
 
@@ -190,13 +191,11 @@ before enabling it. The engine build is XcodeGen plus the host Makefile, not Mol
 
 ## Current iOS compatibility boundary
 
-The modern DmShell and Metal 4 NVN engine require iOS 26. Lowering their deployment
-target does not port SwiftUI or the GPU renderer. The workflow exposes the pinned
-community classic Metal implementation and its own launcher as the iOS 17 build
-target instead. Its minimum OS does not establish compatibility of every game
-or GPU. It is not a complete backport of DmShell's modern SwiftUI interface,
-nor does it enable Metal 4 on iOS 17–18. On-device graphics and thermal tests
-are still necessary. A16 tuning does not guarantee a performance improvement.
+Both profiles use the modern iOS 26 DmShell and SwiftUI package, and the pinned Metal 4 renderer.
+They do not include a legacy renderer or alter the deployment target to iOS 17–18.
+The generic CPU ISA is compatible with A15 and newer, but OS availability, GPU
+features, memory, signing and individual game compatibility remain separate requirements.
+On-device testing is necessary before claiming support for an iPhone model or game.
 
 An unsigned IPA must be signed using an authorized provisioning profile before device installation.
 The additional entitlement requests are not permissions granted by the OS. Increased memory does
