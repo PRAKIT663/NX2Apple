@@ -128,12 +128,13 @@ struct DemoView: View {
     @AppStorage("original-show-diagnostics") private var showDiagnostics=true
     @State private var held:Set<String>=[]
     @State private var cameraLook=CameraLookState()
+    @State private var walking=CameraWalkPosition()
     @State private var stickValue=ControlPoint(x:0,y:0)
     @State private var controllerAttached=false
     @State private var now=Int64(Date().timeIntervalSince1970)
     private var hideTouch:Bool {controllerAttached && profiles.active.input.hideWithController}
     private var displayedSlots:[String] {
-        ControlProfile.layoutSlots.filter {editing || (!hideTouch && !profiles.active.input.hidden.contains($0))}
+        profiles.active.activeLayoutSlots.filter {editing || (!hideTouch && !profiles.active.input.hidden.contains($0))}
     }
     private func clearTouch(){held=[];stickValue = .init(x:0,y:0)}
     private var performance:PerformanceMode {PerformanceMode(rawValue:performanceMode) ?? .automatic}
@@ -152,13 +153,22 @@ struct DemoView: View {
     @State private var livePositions: [String:ControlPoint] = [:]
     @Environment(\.scenePhase) private var scenePhase
     private let timer = Timer.publish(every: 3, on: .main, in: .common).autoconnect()
+    private let walkTimer=Timer.publish(every:1.0/30,on:.main,in:.common).autoconnect()
 
-    private func art(_ name: String) -> some View {
-        ControlArtwork(name:name,theme:profiles.active.theme,imported:profiles.images[name])
+    @ViewBuilder private func art(_ name: String) -> some View {
+        if PCKeyboardOptions.slots.contains(name) {
+            PCKeycap(label:profiles.active.input.pc.label(name),theme:profiles.active.theme,
+                     movement:PCKeyboardOptions.movement.contains(name))
+        } else {
+            ControlArtwork(name:name,theme:profiles.active.theme,imported:profiles.images[name])
+        }
     }
     private func diameter(_ name: String, width: CGFloat, height: CGFloat) -> CGFloat {
         let base: CGFloat
-        if name=="STICK" {base=min(142,height*0.49,width*0.24)}
+        if PCKeyboardOptions.slots.contains(name) {
+            base=min(64,height*0.225,width*(PCKeyboardOptions.movement.contains(name) ? 0.074:0.105))
+        }
+        else if name=="STICK" {base=min(142,height*0.49,width*0.24)}
         else if ["ZL","L","ZR","R"].contains(name) {base=min(56,height*0.22,width*0.091)}
         else {base=min(75,height*0.24,width*0.12)}
         return min(max(40,base*CGFloat(profiles.active.multiplier(name))),width,height)
@@ -189,13 +199,19 @@ struct DemoView: View {
         let c=center(name,width:width,height:height,size:size)
         if editing {
             art(name).frame(width:size,height:size)
-                .overlay(Circle().strokeBorder(Color.white.opacity(0.55),style:StrokeStyle(lineWidth:1,dash:[3,3])))
-                .contentShape(Circle()).gesture(placement(name,width:width,height:height,size:size))
-                .accessibilityLabel("ย้ายปุ่ม "+name).position(x:CGFloat(c.x),y:CGFloat(c.y))
+                .overlay {
+                    if PCKeyboardOptions.slots.contains(name) {
+                        RoundedRectangle(cornerRadius:8).strokeBorder(Color.white.opacity(0.55),style:StrokeStyle(lineWidth:1,dash:[3,3]))
+                    } else {
+                        Circle().strokeBorder(Color.white.opacity(0.55),style:StrokeStyle(lineWidth:1,dash:[3,3]))
+                    }
+                }
+                .contentShape(Rectangle()).gesture(placement(name,width:width,height:height,size:size))
+                .accessibilityLabel("ย้ายปุ่ม "+profiles.active.layoutLabel(name)).position(x:CGFloat(c.x),y:CGFloat(c.y))
         } else {
             art(name).frame(width:size,height:size)
                 .scaleEffect(held.contains(name) ? 0.90 : 1)
-                .accessibilityLabel(name)
+                .accessibilityLabel(profiles.active.layoutLabel(name))
                 .accessibilityAddTraits(.isButton)
                 .accessibilityAction {if access.enabled {last=name+" pressed"}}
                 .position(x:CGFloat(c.x),y:CGFloat(c.y))
@@ -250,7 +266,7 @@ struct DemoView: View {
                 GeometryReader { geo in
                     let w=geo.size.width,h=geo.size.height
                     ZStack {
-                        CameraPreview(look:cameraLook).allowsHitTesting(false)
+                        CameraPreview(look:cameraLook,walking:walking).allowsHitTesting(false)
                         Color.black.opacity(0.18).allowsHitTesting(false)
                         VStack(spacing:3) {
                             Image(systemName:"plus").font(.system(size:20,weight:.regular))
@@ -268,22 +284,25 @@ struct DemoView: View {
                         }
                         .allowsHitTesting(access.enabled || editing)
                         .opacity(editing ? max(0.55,profiles.active.opacity) : profiles.active.opacity*(access.enabled ? 1 : 0.35))
-                        if access.enabled && !editing && !hideTouch {
+                        if access.enabled && !editing && !hideTouch && !editor {
                             ControlTouchLayer(regions:displayedSlots.map {name in
                                 let size=diameter(name,width:w,height:h)
                                 let c=center(name,width:w,height:h,size:size)
-                                return TouchRegion(name:name,center:CGPoint(x:CGFloat(c.x),y:CGFloat(c.y)),radius:size/2)
+                                return TouchRegion(name:name,center:CGPoint(x:CGFloat(c.x),y:CGFloat(c.y)),radius:size/2,square:PCKeyboardOptions.slots.contains(name))
                             },options:profiles.active.input) {state in
                                 guard access.enabled && !editing else{return}
                                 held=state.held;stickValue=state.stick
                                 if state.cameraDX != 0 || state.cameraDY != 0 {
                                     cameraLook.move(dx:state.cameraDX,dy:state.cameraDY,span:Double(min(w,h)),options:profiles.active.input.look)
                                 }
-                                let buttons=state.held.sorted().joined(separator:" + ")
+                                let buttons=state.held.sorted().map{profiles.active.layoutLabel($0)}.joined(separator:" + ")
                                 let vector=String(format:"%.2f, %.2f",state.stick.x,state.stick.y)
-                                last=state.cameraActive ? (buttons.isEmpty ? "หมุนกล้อง" : buttons+" + กล้อง") :
-                                    (buttons.isEmpty ? "Released" : buttons+" · "+vector)
-                            }.accessibilityHidden(true)
+                                let actions=profiles.active.input.pc.enabled ?
+                                    profiles.active.input.pc.mappedActions(state.held).sorted().joined(separator:" + "):""
+                                let mapping=actions.isEmpty ? "":" → "+actions
+                                last=state.cameraActive ? (buttons.isEmpty ? "หมุนกล้อง" : buttons+" + กล้อง"+mapping) :
+                                    (buttons.isEmpty ? "Released" : buttons+mapping+" · "+vector)
+                            }.id(profiles.active.input.pc.enabled).accessibilityHidden(true)
                         }
                         if hideTouch && !editing {
                             Label("เชื่อมต่อจอยแล้ว · ซ่อนปุ่มสัมผัส",systemImage:"gamecontroller.fill")
@@ -292,9 +311,9 @@ struct DemoView: View {
                     }.coordinateSpace(name:"control-canvas")
                 }
                 HStack(spacing:8) {
-                    Text(profiles.active.name+" · "+profiles.active.theme.title).font(.caption).lineLimit(1)
+                    Text(profiles.active.name+" · "+(profiles.active.input.pc.enabled ? "PC":"จอย")+" · "+profiles.active.theme.title).font(.caption).lineLimit(1)
                     if !editing {
-                        Button {cameraLook=CameraLookState()} label:{Label("คืนมุมกล้อง",systemImage:"arrow.counterclockwise")}
+                        Button {cameraLook=CameraLookState();walking=CameraWalkPosition()} label:{Label("คืนมุมกล้อง",systemImage:"arrow.counterclockwise")}
                             .font(.caption2).buttonStyle(.bordered).disabled(!access.enabled)
                     }
                     Spacer()
@@ -320,6 +339,12 @@ struct DemoView: View {
         }
         .onAppear {diagnostics.startLink();controllerAttached = !GCController.controllers().isEmpty}
         .onDisappear {diagnostics.stopLink();clearTouch()}
+        .onReceive(walkTimer) { _ in
+            if access.enabled && !editor && !editing && !hideTouch && scenePhase == .active &&
+                (stickValue.x != 0 || stickValue.y != 0) {
+                walking.step(stickValue,yaw:cameraLook.yaw,seconds:1.0/30)
+            }
+        }
         .onReceive(timer) { _ in now=Int64(Date().timeIntervalSince1970);access.checkWhileActive() }
         .onReceive(NotificationCenter.default.publisher(for:.GCControllerDidConnect)) { _ in
             controllerAttached = !GCController.controllers().isEmpty;clearTouch()
@@ -336,6 +361,8 @@ struct DemoView: View {
         }
         .onChange(of: access.enabled) { _, enabled in if !enabled {clearTouch()} }
         .onChange(of: editor) { _, showing in if showing {clearTouch()} }
+        .onChange(of: profiles.active.id) {_,_ in clearTouch()}
+        .onChange(of: profiles.active.input.pc.enabled) {_,_ in clearTouch()}
     }
 }
 

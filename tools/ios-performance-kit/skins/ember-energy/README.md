@@ -45,3 +45,14 @@ alter physical controllers, Tap mode, left-stick or face-button ownership.
 An app must support right-stick camera control. No existing game has been
 rebuilt or modified by this kit. The full demo editor is still a separate
 test application, not a production game integration.
+
+Version 1.4 has two editable touch layouts: the previous virtual gamepad
+and a keyboard-shaped PC-style preset. WASD maps to a normalized virtual
+left-stick vector (opposites cancel, diagonals are normalized). Eight
+action keycaps can be relabeled and assigned to known controller slots.
+Each layout has separate stored positions and per-key sizes, and the
+layout choice, bindings, artwork, camera settings and profiles travel
+with the saved profile package. The original 3D preview now also walks
+relative to its viewing direction. These are app-owned virtual controller
+events, not native Windows keyboard/mouse execution or a title-specific
+key mapping.

@@ -48,3 +48,16 @@ struct CameraLookState:Codable,Equatable {
         pitch=ControlProfile.limit(pitch+y,-75,75,fallback:0)
     }
 }
+
+struct CameraWalkPosition:Equatable {
+    var x:Double=0
+    var z:Double=0
+    mutating func step(_ vector:ControlPoint,yaw:Double,seconds:Double) {
+        guard vector.x.isFinite,vector.y.isFinite,yaw.isFinite,seconds.isFinite,seconds>0 else{return}
+        let dt=min(seconds,0.10),speed=3.0
+        let angle=yaw*Double.pi/180
+        let mag=max(1,hypot(vector.x,vector.y)),right=vector.x/mag,forward = -vector.y/mag
+        x=ControlProfile.limit(x+(right*cos(angle)+forward*sin(angle))*speed*dt,-7.5,7.5,fallback:0)
+        z=ControlProfile.limit(z+(right*sin(angle)-forward*cos(angle))*speed*dt,-7.5,7.5,fallback:0)
+    }
+}

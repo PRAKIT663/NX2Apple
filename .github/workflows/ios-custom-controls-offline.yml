@@ -86,7 +86,7 @@ jobs:
           print("PASS: 20 separate original RGBA assets")
           PY
           xcrun --sdk macosx swiftc -swift-version 5 -parse-as-library -O \
-            "$kit/demo/ControlProfiles.swift" "$kit/demo/PerformanceProfiles.swift" "$kit/demo/CameraLook.swift" "$kit/demo/ControlProfilesTest.swift" -o "$RUNNER_TEMP/control-profiles-test"
+            "$kit/demo/ControlProfiles.swift" "$kit/demo/PerformanceProfiles.swift" "$kit/demo/CameraLook.swift" "$kit/demo/KeyboardLayout.swift" "$kit/demo/ControlProfilesTest.swift" -o "$RUNNER_TEMP/control-profiles-test"
           "$RUNNER_TEMP/control-profiles-test"
           plutil -lint "$app/Info.plist"
           xcrun --sdk iphoneos swiftc -swift-version 5 -parse-as-library -O \
@@ -96,6 +96,7 @@ jobs:
             "$kit/demo/ControlThemeEditor.swift" "$kit/demo/PerformanceProfiles.swift" \
             "$kit/demo/ProfileTransfer.swift" "$kit/demo/ControlTouchLayer.swift" "$kit/demo/RuntimeDiagnostics.swift" \
             "$kit/demo/CameraLook.swift" "$kit/demo/CameraPreview.swift" \
+            "$kit/demo/KeyboardLayout.swift" "$kit/demo/PCKeycap.swift" \
             "$kit/src/RuntimeControlSkinPicker.swift" \
             "$PWD/tools/offline-license-kit/OfflineLicense.swift" \
             -o "$app/ControlOfflineDemo"

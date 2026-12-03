@@ -72,6 +72,25 @@ import Foundation
         let before=look
         look.move(dx:200,dy:200,span:200,options:camera)
         require(look==before,"disabled camera")
+        var pc=PCKeyboardOptions()
+        pc.enabled=true
+        pc.targets=["PC_SPACE":"R","PC_W":"A","PC_LMB":"invalid"]
+        require(pc.sanitized().targets==["PC_SPACE":"R"],"PC mapping allowlist")
+        require(pc.sanitized().mappedActions(["PC_SPACE","PC_LMB","PC_W"])==["R","A"],"PC mapped actions and defaults")
+        require(pc.movementVector(["PC_W","PC_S"])==ControlPoint(x:0,y:0),"opposite PC keys cancel")
+        let diagonal=pc.movementVector(["PC_W","PC_D"])
+        require(abs(hypot(diagonal.x,diagonal.y)-1)<0.000001 && diagonal.x>0 && diagonal.y<0,"PC diagonal normalized")
+        var pcProfile=ControlProfile()
+        var pcInput=pcProfile.input;pcInput.keyboard=pc;pcProfile.options=pcInput
+        require(pcProfile.activeLayoutSlots==PCKeyboardOptions.slots && !pcProfile.activeLayoutSlots.contains("STICK"),"PC layout")
+        let pcRoundtrip=try JSONDecoder().decode(ControlProfile.self,from:JSONEncoder().encode(pcProfile))
+        require(pcRoundtrip.input.pc.enabled && pcRoundtrip.input.pc.target("PC_SPACE")=="R","PC profile persistence")
+        var walk=CameraWalkPosition()
+        walk.step(pc.movementVector(["PC_W"]),yaw:0,seconds:0.1)
+        require(walk.z<0 && abs(walk.x)<0.000001,"PC movement in original scene")
+        walk=CameraWalkPosition()
+        walk.step(pc.movementVector(["PC_W"]),yaw:90,seconds:0.1)
+        require(walk.x>0 && abs(walk.z)<0.000001,"movement camera relative")
         print("PASS: reusable control profile bounds, per-button position/size, selection, copy/reset, persistence and profile limits")
     }
 }

@@ -39,6 +39,8 @@ struct ControlInputOptions: Codable, Equatable {
     var hideWithController: Bool = true
     var hidden: Set<String> = []
     var camera: CameraLookOptions? // v1.2 migration
+    var keyboard: PCKeyboardOptions? // v1.3 migration
+    var pc:PCKeyboardOptions {(keyboard ?? PCKeyboardOptions()).sanitized()}
     var look:CameraLookOptions {(camera ?? CameraLookOptions()).sanitized()}
     func sanitized() -> Self {
         var p=self
@@ -46,6 +48,7 @@ struct ControlInputOptions: Codable, Equatable {
         p.deadZone=ControlProfile.limit(deadZone,0,0.35,fallback:0.12)
         p.hidden=hidden.intersection(ControlProfile.layoutSlots)
         p.camera=camera?.sanitized()
+        p.keyboard=keyboard?.sanitized()
         return p
     }
     func joystick(x: Double,y: Double) -> ControlPoint {
@@ -60,7 +63,8 @@ struct ControlInputOptions: Codable, Equatable {
 struct ControlProfile: Codable, Identifiable, Equatable {
     static let imageSlots = ["A","B","X","Y","L","R","ZL","ZR","LS","RS",
                              "DLEFT","DUP","DRIGHT","DDOWN","PAUSE","MINUS","PLUS","GEAR","STICK_RING","STICK_KNOB"]
-    static let layoutSlots = ["ZL","L","ZR","R","Y","X","A","B","STICK"]
+    static let gamepadSlots = ["ZL","L","ZR","R","Y","X","A","B","STICK"]
+    static let layoutSlots = gamepadSlots+PCKeyboardOptions.slots
     static let maxProfiles = 8
     static let defaultPositions: [String:ControlPoint] = [
         "ZL": .init(x:0.10,y:0.14), "L": .init(x:0.10,y:0.38),
@@ -78,6 +82,8 @@ struct ControlProfile: Codable, Identifiable, Equatable {
     var individualScale: [String:Double] = [:]
     var options: ControlInputOptions? // optional for v1.1 profile migration
     var input: ControlInputOptions { (options ?? ControlInputOptions()).sanitized() }
+    var activeLayoutSlots:[String] {input.pc.enabled ? PCKeyboardOptions.slots : Self.gamepadSlots}
+    func layoutLabel(_ slot:String)->String {PCKeyboardOptions.slots.contains(slot) ? input.pc.label(slot) : slot}
     static func limit(_ value: Double, _ lo: Double, _ hi: Double, fallback: Double) -> Double {
         guard value.isFinite else { return fallback }
         return min(hi,max(lo,value))
@@ -98,7 +104,7 @@ struct ControlProfile: Codable, Identifiable, Equatable {
         return p
     }
     func point(_ name: String) -> ControlPoint {
-        (positions[name] ?? Self.defaultPositions[name] ?? .init(x:0.5,y:0.5)).sanitized()
+        (positions[name] ?? Self.defaultPositions[name] ?? PCKeyboardOptions.defaultPositions[name] ?? .init(x:0.5,y:0.5)).sanitized()
     }
     func multiplier(_ name: String) -> Double {
         Self.limit(scale,0.65,1.30,fallback:1) * Self.limit(individualScale[name] ?? 1,0.75,1.25,fallback:1)

@@ -5,6 +5,7 @@ import SceneKit
 /// Original neutral 3D orientation test, not any existing game or game asset.
 struct CameraPreview:UIViewRepresentable {
     let look:CameraLookState
+    let walking:CameraWalkPosition
     func makeCoordinator()->Coordinator {Coordinator()}
     func makeUIView(context:Context)->SCNView {
         let v=SCNView()
@@ -18,6 +19,7 @@ struct CameraPreview:UIViewRepresentable {
         return v
     }
     func updateUIView(_ v:SCNView,context:Context) {
+        context.coordinator.camera.position=SCNVector3(Float(walking.x),2.3,Float(walking.z))
         context.coordinator.camera.eulerAngles=SCNVector3(Float(look.pitch*Double.pi/180),Float(-look.yaw*Double.pi/180),0)
         v.setNeedsDisplay()
     }

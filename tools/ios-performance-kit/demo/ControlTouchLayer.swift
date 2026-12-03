@@ -5,7 +5,11 @@ struct TouchRegion {
     let name:String
     let center:CGPoint
     let radius:CGFloat
-    func contains(_ p:CGPoint)->Bool {hypot(p.x-center.x,p.y-center.y)<=radius}
+    var square=false
+    func contains(_ p:CGPoint)->Bool {
+        square ? (abs(p.x-center.x)<=radius && abs(p.y-center.y)<=radius) :
+            hypot(p.x-center.x,p.y-center.y)<=radius
+    }
 }
 struct TouchState {
     var held:Set<String>=[]
@@ -30,6 +34,7 @@ struct ControlTouchLayer:UIViewRepresentable {
         var changed:((TouchState)->Void)?
         private var touches:[ObjectIdentifier:String]=[:]
         private var stickTouch:ObjectIdentifier?
+        private var movementTouches:Set<ObjectIdentifier>=[]
         private var cameraTouch:ObjectIdentifier?
         private var cameraLast=CGPoint.zero
         private var lookDX:Double=0,lookDY:Double=0
@@ -42,7 +47,9 @@ struct ControlTouchLayer:UIViewRepresentable {
         }
         override func point(inside point:CGPoint,with event:UIEvent?)->Bool {region(point) != nil || cameraAt(point)}
         private func emit(){
-            changed?(.init(held:Set(touches.values),stick:stick,cameraDX:lookDX,cameraDY:lookDY,cameraActive:cameraTouch != nil))
+            let held=Set(touches.values)
+            let vector=options.pc.enabled ? options.pc.movementVector(held):stick
+            changed?(.init(held:held,stick:vector,cameraDX:lookDX,cameraDY:lookDY,cameraActive:cameraTouch != nil))
             lookDX=0;lookDY=0
         }
         private func moveStick(_ touch:UITouch) {
@@ -63,6 +70,7 @@ struct ControlTouchLayer:UIViewRepresentable {
                     stickTouch=id;moveStick(t)
                 }
                 touches[id]=r.name
+                if PCKeyboardOptions.movement.contains(r.name) {movementTouches.insert(id)}
                 if options.vibration {feedback.impactOccurred()}
             }
             emit()
@@ -70,7 +78,11 @@ struct ControlTouchLayer:UIViewRepresentable {
         override func touchesMoved(_ set:Set<UITouch>,with event:UIEvent?) {
             for t in set {
                 let id=ObjectIdentifier(t)
-                if id==stickTouch {moveStick(t)}
+                if movementTouches.contains(id) {
+                    if let r=region(t.location(in:self)),PCKeyboardOptions.movement.contains(r.name) {touches[id]=r.name}
+                    else {touches.removeValue(forKey:id)}
+                }
+                else if id==stickTouch {moveStick(t)}
                 else if id==cameraTouch {
                     let p=t.location(in:self)
                     lookDX+=Double(p.x-cameraLast.x);lookDY+=Double(p.y-cameraLast.y);cameraLast=p
@@ -80,7 +92,7 @@ struct ControlTouchLayer:UIViewRepresentable {
         }
         private func finish(_ set:Set<UITouch>) {
             for t in set {
-                let id=ObjectIdentifier(t);touches.removeValue(forKey:id)
+                let id=ObjectIdentifier(t);touches.removeValue(forKey:id);movementTouches.remove(id)
                 if stickTouch==id {stickTouch=nil;stick = .init(x:0,y:0)}
                 if cameraTouch==id {cameraTouch=nil}
             }

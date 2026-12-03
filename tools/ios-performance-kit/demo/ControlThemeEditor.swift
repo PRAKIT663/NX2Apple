@@ -201,6 +201,7 @@ struct ControlThemeEditor: View {
     @State private var exportDocument=ProfileDocument(data:Data())
     @State private var exportName="Control-Profile"
     @State private var hiddenChoice="A"
+    @State private var pcAction="PC_LMB"
     @AppStorage("original-performance-mode") private var performanceMode=PerformanceMode.automatic.rawValue
     @AppStorage("original-show-diagnostics") private var showDiagnostics=true
     @State private var pendingProfile: UUID?
@@ -216,6 +217,35 @@ struct ControlThemeEditor: View {
         Binding(get:{store.active.input[keyPath:path]},set:{value in
             store.update{p in var input=p.input;input[keyPath:path]=value;p.options=input}
         })
+    }
+    private func pcBinding<T>(_ path:WritableKeyPath<PCKeyboardOptions,T>)->Binding<T> {
+        Binding(get:{store.active.input.pc[keyPath:path]},set:{value in
+            store.update{p in
+                var input=p.input;var pc=input.pc
+                pc[keyPath:path]=value;input.keyboard=pc;p.options=input
+            }
+        })
+    }
+    private var pcLabel:Binding<String> {
+        Binding(get:{store.active.input.pc.label(pcAction)},set:{value in
+            store.update{p in
+                var input=p.input;var pc=input.pc
+                pc.labels[pcAction]=value;input.keyboard=pc;p.options=input
+            }
+        })
+    }
+    private var pcTarget:Binding<String> {
+        Binding(get:{store.active.input.pc.target(pcAction) ?? "A"},set:{value in
+            store.update{p in
+                var input=p.input;var pc=input.pc
+                pc.targets[pcAction]=value;input.keyboard=pc;p.options=input
+            }
+        })
+    }
+    private func ensureActiveSelection() {
+        let slots=store.active.activeLayoutSlots
+        if !slots.contains(chosenLayout){chosenLayout=slots.first ?? "A"}
+        if !slots.contains(hiddenChoice){hiddenChoice=slots.first ?? "A"}
     }
     private func cameraBinding<T>(_ path:WritableKeyPath<CameraLookOptions,T>)->Binding<T> {
         Binding(get:{store.active.input.look[keyPath:path]},set:{value in
@@ -262,14 +292,40 @@ struct ControlThemeEditor: View {
                         Button("ลบโปรไฟล์นี้",role:.destructive){confirmDelete=true}
                     }
                 }
+                Section("รูปแบบการควบคุม") {
+                    Picker("โหมด",selection:pcBinding(\.enabled)) {
+                        Text("จอยปกติ").tag(false)
+                        Text("PC · WASD").tag(true)
+                    }
+                    if store.active.input.pc.enabled {
+                        Text("WASD เดิน · ปัดจอหมุนกล้อง · ปุ่มอื่นส่งคำสั่งจอยที่เลือกไว้").font(.footnote).foregroundStyle(.secondary)
+                        Picker("เลือกปุ่ม PC",selection:$pcAction) {
+                            ForEach(PCKeyboardOptions.actions,id:\.self){slot in
+                                Text(PCKeyboardOptions.defaultLabels[slot] ?? slot).tag(slot)
+                            }
+                        }
+                        TextField("ชื่อบนปุ่ม",text:pcLabel).textInputAutocapitalization(.characters)
+                        Picker("ส่งคำสั่งจอย",selection:pcTarget) {
+                            ForEach(PCKeyboardOptions.controllerTargets,id:\.self){Text($0).tag($0)}
+                        }
+                        Text("เปลี่ยนป้ายและคำสั่งได้ตามเกมที่รองรับ ไม่ใช่การส่งคีย์ Windows โดยตรง").font(.footnote).foregroundStyle(.secondary)
+                    }
+                }
                 Section("ธีมปุ่ม") {
                     Picker("เลือกธีม",selection:theme) {
                         ForEach(ControlTheme.allCases) {t in Text(t.title).tag(t)}
                     }
                     HStack(spacing:12) {
-                        ForEach(["A","B","X","Y"],id:\.self) {slot in
-                            ControlArtwork(name:slot,theme:store.active.theme,imported:store.images[slot])
-                                .frame(width:52,height:52).opacity(store.active.opacity)
+                        if store.active.input.pc.enabled {
+                            ForEach(["PC_W","PC_A","PC_S","PC_D"],id:\.self) {slot in
+                                PCKeycap(label:store.active.layoutLabel(slot),theme:store.active.theme,movement:true)
+                                    .frame(width:52,height:52).opacity(store.active.opacity)
+                            }
+                        } else {
+                            ForEach(["A","B","X","Y"],id:\.self) {slot in
+                                ControlArtwork(name:slot,theme:store.active.theme,imported:store.images[slot])
+                                    .frame(width:52,height:52).opacity(store.active.opacity)
+                            }
                         }
                     }.accessibilityLabel("ตัวอย่างปุ่ม")
                 }
@@ -283,10 +339,10 @@ struct ControlThemeEditor: View {
                         Slider(value:alpha,in:0.25...1,step:0.05)
                     }
                     Picker("ปรับเฉพาะปุ่ม",selection:$chosenLayout) {
-                        ForEach(ControlProfile.layoutSlots,id:\.self){Text($0).tag($0)}
+                        ForEach(store.active.activeLayoutSlots,id:\.self){Text(store.active.layoutLabel($0)).tag($0)}
                     }
                     VStack(alignment:.leading) {
-                        Text("ขนาด \(chosenLayout) · \(Int((store.active.individualScale[chosenLayout] ?? 1)*100))%")
+                        Text("ขนาด \(store.active.layoutLabel(chosenLayout)) · \(Int((store.active.individualScale[chosenLayout] ?? 1)*100))%")
                         Slider(value:individual,in:0.75...1.25,step:0.05)
                     }
                     Button("ลากย้ายตำแหน่งปุ่ม") {dismiss();beginPlacement()}
@@ -303,9 +359,9 @@ struct ControlThemeEditor: View {
                     Toggle("สั่นเมื่อแตะปุ่ม",isOn:inputBinding(\.vibration))
                     Toggle("ซ่อนปุ่มเมื่อเชื่อมต่อจอย",isOn:inputBinding(\.hideWithController))
                     Picker("เลือกปุ่ม",selection:$hiddenChoice) {
-                        ForEach(ControlProfile.layoutSlots,id:\.self){Text($0).tag($0)}
+                        ForEach(store.active.activeLayoutSlots,id:\.self){Text(store.active.layoutLabel($0)).tag($0)}
                     }
-                    Toggle("แสดงปุ่ม "+hiddenChoice,isOn:visibleButton)
+                    Toggle("แสดงปุ่ม "+store.active.layoutLabel(hiddenChoice),isOn:visibleButton)
                 }
                 Section("ปัดจอควบคุมกล้อง") {
                     Picker("พื้นที่ปัดจอ",selection:cameraBinding(\.area)) {
@@ -326,7 +382,7 @@ struct ControlThemeEditor: View {
                     Toggle("แสดง FPS จอ · RAM · อุณหภูมิ",isOn:$showDiagnostics)
                     Text("ค่าความละเอียดและ FPS เป็นเป้าหมายแนะนำ ไม่ได้เปลี่ยน renderer ของเกม").font(.footnote).foregroundStyle(.secondary)
                 }
-                Section("รูป PNG ของคุณ") {
+                Section("รูป PNG ของคุณ · โหมดจอย") {
                     Picker("ปุ่มที่ต้องการเปลี่ยน",selection:$chosenSlot) {
                         ForEach(visibleArt,id:\.self){Text($0).tag($0)}
                     }
@@ -345,6 +401,9 @@ struct ControlThemeEditor: View {
                 }
                 if let notice=store.notice {Section{Text(notice).foregroundStyle(.secondary)}}
             }
+            .onAppear {ensureActiveSelection()}
+            .onChange(of:store.active.id){_,_ in ensureActiveSelection()}
+            .onChange(of:store.active.input.pc.enabled){_,_ in ensureActiveSelection()}
             .navigationTitle("ปรับแต่งคอนโทรล")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {ToolbarItem(placement:.confirmationAction){Button("เสร็จสิ้น"){dismiss()}}}
