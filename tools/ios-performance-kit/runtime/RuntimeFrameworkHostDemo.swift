@@ -8,6 +8,11 @@ import EmberRuntimeControls
 @MainActor final class RuntimeHostStatus:ObservableObject {
     @Published private(set) var frameLabel="Framework ready · controls locked"
     @Published private(set) var frames=0
+    @Published private(set) var viewport="—"
+    func viewportChanged(_ size:CGSize) {
+        let label="\(Int(size.width.rounded())) × \(Int(size.height.rounded())) pt"
+        if viewport != label {viewport=label}
+    }
     func receive(_ frame:RuntimeControlFrame) {
         frames += 1
         let buttons=frame.pressed.isEmpty ? "—":frame.pressed.joined(separator:" + ")
@@ -68,6 +73,11 @@ import EmberRuntimeControls
         host.mount(in:self,container:view)
         host.setAuthorized(false)
         host.setSuspended(true)
+    }
+    override func viewDidLayoutSubviews(){
+        super.viewDidLayoutSubviews()
+        let size=sceneView.bounds.size
+        DispatchQueue.main.async {[weak status = self.status] in status?.viewportChanged(size)}
     }
     override func viewDidAppear(_ animated:Bool){
         super.viewDidAppear(animated)
@@ -149,36 +159,63 @@ struct RuntimeFrameworkTestView:View {
         (PerformanceMode(rawValue:mode) ?? .automatic).targets(ramGiB:diagnostics.ramGiB,
             thermal:diagnostics.thermal,lowPower:diagnostics.lowPower)
     }
-    var body:some View {
-        VStack(spacing:5) {
-            Text("EMBER · FRAMEWORK HOST TEST").font(.headline)
-            Text(auth.message).font(.caption).foregroundStyle(auth.enabled ? .mint:.orange)
-            HStack(spacing:6) {
+    private var testToolbar:some View {
+        HStack(spacing:7) {
+            if !auth.enabled {
+                Button {auth.activate()} label:{Label("เปิดใช้ทดสอบ",systemImage:"lock.open.fill")}
+                    .buttonStyle(.borderedProminent).tint(.blue)
+            }
+            Menu {
                 Button("Activate fixture"){auth.activate()}
                 Button("Check offline"){auth.offline()}
                 Button("Test expiry"){auth.expiryTest()}
-                Button("Revoke test"){auth.revoke()}
-                Button{request &+= 1}label:{Label("ปรับปุ่ม",systemImage:"slider.horizontal.3")}
-            }.font(.caption).buttonStyle(.bordered).lineLimit(1).minimumScaleFactor(0.7)
+                Button("Revoke test",role:.destructive){auth.revoke()}
+            } label: {
+                Label("ทดสอบ",systemImage:"checklist")
+                    .padding(.horizontal,12).padding(.vertical,8)
+                    .background(.black.opacity(0.60),in:Capsule())
+            }
+            Button {request &+= 1} label: {
+                Label("ปรับปุ่ม",systemImage:"slider.horizontal.3")
+                    .padding(.horizontal,12).padding(.vertical,8)
+                    .background(.black.opacity(0.60),in:Capsule())
+            }.buttonStyle(.plain)
+        }.font(.caption.weight(.semibold)).foregroundStyle(.white)
+    }
+    var body:some View {
+        ZStack {
+            // The render surface fills the device. Toolbars and status are
+            // overlays, so their height never shrinks the 3D viewport.
             RuntimeFrameworkCanvas(status:status,authorized:auth.enabled,foreground:verifiedForeground,
                                   settingsRequest:request)
+                .ignoresSafeArea(.container,edges:.all)
                 .overlay(alignment:.center) {
                     Image(systemName:"plus").font(.title3).foregroundStyle(.white.opacity(0.8)).allowsHitTesting(false)
                 }
-            HStack {
-                Text(auth.enabled ? status.frameLabel:"Controls locked").font(.caption).lineLimit(1)
-                Spacer()
-                Text("Frames \(status.frames)").font(.caption2)
-            }.padding(.horizontal,8)
-            if showDiagnostics {
-                Text(String(format:"จอ %.0f FPS · %.1f ms · RAM แอป %.0f MB · ร้อน %d/3 · แนะนำ %dp / %d fps",
-                    diagnostics.screenFPS,diagnostics.interval,diagnostics.appMiB,diagnostics.thermal,target.height,target.fps))
-                    .font(.caption2).lineLimit(1).minimumScaleFactor(0.65)
-            }
-            Text("Original test scene · embedded Framework · no game Data")
-                .font(.caption2).foregroundStyle(.secondary)
+            VStack(spacing:3) {
+                testToolbar
+                Text(auth.message)
+                    .font(.caption2).foregroundStyle(auth.enabled ? .mint:.orange)
+                    .lineLimit(1).minimumScaleFactor(0.65)
+                    .padding(.horizontal,8).padding(.vertical,3)
+                    .background(.black.opacity(0.42),in:Capsule()).allowsHitTesting(false)
+                Spacer(minLength:0)
+                VStack(spacing:3) {
+                    Text((auth.enabled ? status.frameLabel:"Controls locked")+" · Frames "+String(status.frames))
+                        .font(.caption2).lineLimit(1)
+                    if showDiagnostics {
+                        Text(String(format:"จอ %.0f FPS · %.1f ms · RAM %.0f MB · ร้อน %d/3 · แนะนำ %dp / %d fps",
+                            diagnostics.screenFPS,diagnostics.interval,diagnostics.appMiB,diagnostics.thermal,target.height,target.fps))
+                            .font(.caption2).lineLimit(1).minimumScaleFactor(0.65)
+                        Text("พื้นที่ฉาก "+status.viewport+" · Framework test").font(.caption2)
+                    }
+                }.foregroundStyle(.white).padding(.horizontal,10).padding(.vertical,5)
+                    .background(.black.opacity(0.44),in:RoundedRectangle(cornerRadius:8))
+                    .allowsHitTesting(false)
+            }.padding(.vertical,3).padding(.horizontal,8)
         }
-        .padding(.vertical,6).foregroundStyle(.white).background(.black)
+        .frame(maxWidth:.infinity,maxHeight:.infinity)
+        .foregroundStyle(.white).background(.black)
         .preferredColorScheme(.dark)
         .onAppear {
             auth.checkWhileActive();verifiedForeground=phase == .active;diagnostics.startLink()
