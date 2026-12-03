@@ -81,10 +81,7 @@ apply to gamepad, PC and Hybrid layouts, and are saved/exported in the
 profile. Imported PNGs retain priority. A visual label or symbol never
 changes the underlying controller slot.
 
-Version 1.8 combines the original public encrypted-archive fixture with
-the existing control editor and signed offline fixture. It reuses the
-previous encrypted fixture unchanged, checks actual authenticated bytes
-before unlocking, and tests denial before activation, after expiry and
-after simulated revocation. A shorter package key grant is never
-automatically extended to 24 hours. No production server, game data,
-or production key is used.
+Version 1.9 keeps all controller customization and the existing signed
+24-hour app-authorization test from 1.7. It does not include the optional
+encrypted archive / Data authorization fixture or gate introduced in
+1.8. No production data, server, or game artifact is changed.
