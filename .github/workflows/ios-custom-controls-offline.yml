@@ -46,6 +46,7 @@ jobs:
           cc -std=c11 -Wall -Wextra -Werror -I"$kit/runtime" -I"$PWD/generic-source/dm/host" \
             "$RUNNER_TEMP/native-publisher.c" -pthread -lm -o "$RUNNER_TEMP/native-publisher-test"
           "$RUNNER_TEMP/native-publisher-test"
+          python3 "$kit/tests/test_standalone_shell.py"
           python3 "$kit/encode_controls.py" "$RUNNER_TEMP/OriginalTouchSkin.h"
           cmp "$RUNNER_TEMP/OriginalTouchSkin.h" "$kit/src/OriginalTouchSkin.h"
           python3 "$kit/tests/check_runtime_adapter.py" "$PWD/generic-source" "$RUNNER_TEMP/ios-compile-check.m"
@@ -236,3 +237,62 @@ jobs:
           name: Generic-iOS-Custom-Controls-Offline-License-Kit
           path: ${{ runner.temp }}/kit
           if-no-files-found: error
+
+  standalone-shell:
+    name: Build original NX2Apple standalone iOS app
+    needs: validate
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: Ember-Runtime-Controls-iOS-Framework
+          path: ${{ runner.temp }}/controls
+      - name: Prepare the original shell app with its new controls and offline verifier
+        env:
+          NX_SHELL_OFFLINE_ENDPOINT: ${{ vars.NX_SHELL_OFFLINE_ENDPOINT }}
+          NX_SHELL_OFFLINE_PUBLIC_KEY: ${{ vars.NX_SHELL_OFFLINE_PUBLIC_KEY }}
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          swift --version
+          command -v xcodegen || brew install xcodegen
+          sdk_major=$(xcrun --sdk iphoneos --show-sdk-version | cut -d. -f1)
+          test "$sdk_major" -ge 26
+          shell="$RUNNER_TEMP/nx-shell"
+          fw="$RUNNER_TEMP/controls/EmberRuntimeControls.framework"
+          test -f "$fw/EmberRuntimeControls"
+          python3 tools/ios-performance-kit/shell/prepare_shell.py "$shell" "$fw" --sdk "$sdk_major"
+          export DM_SHELL_PACKAGE="$shell/Package"
+          python3 frontend-ios/Shell/prepare_icons.py "$shell/project.yml" "$DM_SHELL_PACKAGE"
+          (cd "$shell" && xcodegen generate -q)
+          xcodebuild -project "$shell/DmShell.xcodeproj" -scheme DmShell -configuration Release \
+            -destination 'generic/platform=iOS' -derivedDataPath "$shell/dd" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY= \
+            build > "$RUNNER_TEMP/nx-shell-build.log" 2>&1 || { grep -E 'error:|BUILD FAILED' "$RUNNER_TEMP/nx-shell-build.log" | head -80; exit 1; }
+          app="$shell/dd/Build/Products/Release-iphoneos/DmShell.app"
+          test -x "$app/DmShell"
+          test -f "$app/Frameworks/EmberRuntimeControls.framework/EmberRuntimeControls"
+          test -z "$(find "$app" -name 'DmGame*.framework' -o -name 'romfs.img' -o -name 'game.manifest.json')"
+          file "$app/DmShell"
+          plutil -lint "$app/Info.plist"
+          otool -L "$app/DmShell" | grep '@rpath/EmberRuntimeControls.framework/EmberRuntimeControls'
+          mkdir -p "$RUNNER_TEMP/shell-ipa/Payload"
+          cp -R "$app" "$RUNNER_TEMP/shell-ipa/Payload/"
+          (cd "$RUNNER_TEMP/shell-ipa" && zip -X -q -r "$RUNNER_TEMP/NX2Apple-Standalone.ipa" Payload)
+          unzip -tq "$RUNNER_TEMP/NX2Apple-Standalone.ipa"
+          echo "PASS: original NX2Apple library and integrated generic controls, no game content"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NX2Apple-Standalone-Unsigned-IPA
+          path: ${{ runner.temp }}/NX2Apple-Standalone.ipa
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: NX2Apple-Standalone-Build-Logs
+          path: ${{ runner.temp }}/nx-shell-build.log
+          if-no-files-found: ignore
