@@ -88,3 +88,78 @@ GAME=<title id> W=<work dir> PATCHED=<patched dir> \
 behaviour, only sensible for small games.
 
 The RomFS no longer has to be packed into a shard archive: the build writes the game's data as a single `romfs.img`. Shard archives made earlier (`romfs.idx` with `romfs.00`, `romfs.01`, …) are no longer read; the launcher reports such a folder as having no game data, and the data is sent again once as a `romfs.img`.
+
+## GitHub Actions: unsigned iOS library shell
+
+Run **Build unsigned iOS shell IPA** in the Actions tab and select a Release CPU profile:
+
+- `A16_Optimized`: Clang targets Apple A16 explicitly.
+- `Universal_ARM64`: Clang uses its generic arm64 device target without the shell's default A18 CPU override.
+
+Both produce an unsigned `DmShell.app` in a `Payload/` IPA, with the requested signing entitlements
+as a separate plist. Before archiving, the workflow also compiles and links the real `DmShellGame`
+host target with synthetic modules, verifying the selected profile's resolved flags and exported
+glue. It does not package the fixture or any user game. The hosted artifact is explicitly shell-only.
+
+The game's own rewritten modules, profile, and runtime host are compiled together into its
+`DmGame<title ID>.framework`. There is no game-independent drop-in core binary in this architecture.
+For device packaging with real game frameworks, use the local path below.
+
+## Local IPA with a game framework and runtime host
+
+On an Apple silicon Mac with the Xcode 27.2 toolchain and the dependencies above, sync the engine,
+activate the Python environment, and use a build seed already made by NX2Apple for a game you own.
+Pass its matching local RomFS image. The helper runs the existing seed refresh and framework
+pipeline, then embeds the resulting framework into a Release archive of the shell:
+
+```bash
+python3 tools/build_ios_ipa.py local-game --profile A16_Optimized \
+  --seed /path/to/local/build-seed \
+  --romfs-image /path/to/local/romfs.img \
+  --output /path/to/new/local/output
+```
+
+The output directory must not exist yet and must be outside the repository. The IPA and requested
+entitlements are in `artifacts/`. The matching copy of the game image, with the new shader trailer,
+is under `DeviceData/games/<title ID>/romfs.img`; copy it to the same path under the installed shell's
+Documents directory. The original image is not modified. This helper handles one game framework
+and one RomFS image; use the launcher for multi-program games and add-on content. The helper will
+not run in GitHub Actions with real game inputs. Do not upload your build seeds, keys, game code,
+or game images to public CI artifacts or commit them.
+
+For the core, A16 uses `-mcpu=apple-a16 -O3 -DNDEBUG`. The generic profile uses
+`-march=armv8.1-a+lse -O3 -DNDEBUG` because the host's assembly needs LSE atomics. Neither profile
+drops the generated defines or Objective-C namespace header. `GCC_OPTIMIZATION_LEVEL=3`,
+`SWIFT_OPTIMIZATION_LEVEL=-O` and `LLVM_LTO=YES` apply to the framework build too.
+Fast math remains a shell-only setting: the engine needs separate numeric correctness tests
+before enabling it. The engine build is XcodeGen plus the host Makefile, not MoltenVK/CMake.
+
+## Current iOS compatibility boundary
+
+Both profiles still require iOS 26 or later. The original iPhone 15 shipped with iOS 17, so iOS 15
+and 16 are not device deployment options for that model. Lowering the deployment target will not
+make the current engine work on iOS 17 or 18:
+
+| Component | Current requirement | What a legacy port requires |
+| --- | --- | --- |
+| Shell and Swift package | iOS 26, with newer SwiftUI features including Liquid Glass and availability-gated iOS 27 layout APIs | Backport observation, navigation, scroll positioning, sheets and UIKit appearance APIs, then test actual older devices |
+| Core framework and shaders | iOS 26 in `dm/ios/project-framework.yml` and `MSL_MIN_iphoneos` in `dm/host/Makefile` | An older Metal shader target and a real legacy render path |
+| NVN rendering | Metal 4 command queues, argument tables, residency sets and command allocators | Classic Metal rendering that implements the same commands and synchronization, not a disabled Metal 4 guard |
+
+The engine explicitly refuses NVN rendering without Metal 4. Its classic GL/Vulkan path does not
+implement a drop-in NVN fallback. Changing the OS version or CPU flags cannot change these facts.
+A separate, tested renderer and frontend port is needed; this workflow does not label unsupported
+binaries as iOS 15–18 compatible. A16 tuning does not guarantee a performance improvement.
+
+There is a separate community compatibility engine
+([widmonstertony/nxnative, ios16-ios17-compat](https://github.com/widmonstertony/nxnative/tree/117bfe2bc5e858e1d6d9f899b84b7600577c565d))
+whose stated minimum is iOS 16.1, with a classic Metal renderer and its own TonTon Gamebox shell.
+It is not the pinned engine or the DmShell frontend in this checkout. Integrating a compatible
+renderer and backporting DmShell would require a separate compatibility port and validation
+on iOS 17 and 18 hardware. The community branch does not establish iOS 15 or universal game support.
+
+An unsigned IPA must be signed using an authorized provisioning profile before device installation.
+The additional entitlement requests are not permissions granted by the OS. Increased memory does
+not reserve all device RAM, extended addressing is device/OS dependent, and dynamic-codesigning
+is restricted and may not be available to your signing team. Do not include unsupported entitlements
+in the final signature.

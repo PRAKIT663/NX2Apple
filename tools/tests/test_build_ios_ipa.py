@@ -1,0 +1,154 @@
+"""Checks for the IPA packager, using no keys, game code or Apple tools."""
+import json
+import os
+from pathlib import Path
+import plistlib
+import shutil
+import sys
+import tempfile
+import unittest
+import zipfile
+from unittest.mock import patch
+
+from tools import build_ios_ipa as ipa
+
+
+class Profiles(unittest.TestCase):
+    def test_profile_config_preserves_target_flags(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            config = Path(tmp) / 'core.xcconfig'
+            for profile in ipa.PROFILES:
+                with self.subTest(profile=profile):
+                    env = ipa.profile_environment(profile, config)
+                    self.assertEqual(env['XCODE_XCCONFIG_FILE'], str(config))
+                    self.assertEqual(env['NX2APPLE_EXPECT_CORE_FLAGS'], ipa.core_flags(profile))
+                    text = config.read_text()
+                    self.assertIn(f'DM_IOS_CORE_FLAGS[sdk=iphoneos*] = {ipa.core_flags(profile)}', text)
+                    self.assertNotIn('OTHER_CFLAGS', text)
+                    self.assertNotIn('OTHER_CPLUSPLUSFLAGS', text)
+            self.assertIn('-mcpu=apple-a16', ipa.core_flags('A16_Optimized'))
+            self.assertIn('-mcpu=apple-a16', ipa.shell_flags('A16_Optimized'))
+            self.assertNotIn('-mcpu=', ipa.core_flags('Universal_ARM64'))
+            self.assertNotIn('-mcpu=', ipa.shell_flags('Universal_ARM64'))
+            self.assertIn('+lse', ipa.core_flags('Universal_ARM64'))
+
+    def test_resolved_core_profile_is_checked(self):
+        for profile in ipa.PROFILES:
+            with self.subTest(profile=profile):
+                flags = f'-DFIXTURE=1 {ipa.core_flags(profile)} -include Gen/framework/objc_namespace.h'
+                settings = dict(OTHER_CFLAGS=flags, OTHER_CPLUSPLUSFLAGS=flags,
+                                GCC_OPTIMIZATION_LEVEL='3', SWIFT_OPTIMIZATION_LEVEL='-O', LLVM_LTO='YES')
+                ipa.validate_resolved_flags(settings, profile)
+                with self.assertRaisesRegex(ValueError, 'wrong CPU'):
+                    ipa.validate_resolved_flags(dict(settings, OTHER_CFLAGS=flags + ' -mcpu=apple-a18'), profile)
+                with self.assertRaisesRegex(ValueError, 'namespace'):
+                    ipa.validate_resolved_flags(dict(settings, OTHER_CFLAGS=ipa.core_flags(profile)), profile)
+                with self.assertRaisesRegex(ValueError, 'LLVM_LTO'):
+                    ipa.validate_resolved_flags(dict(settings, LLVM_LTO='NO'), profile)
+
+
+class LocalGame(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.title = '0100000000000000'
+        self.framework = self.root / f'DmGame{self.title}.framework'
+        self.framework.mkdir()
+        self.manifest = dict(title_id=self.title, framework=self.framework.name, loader='FH',
+                             framework_executable=self.framework.stem, min_os='26.0')
+        (self.framework / self.framework.stem).write_bytes(b'synthetic fixture')
+        (self.framework / 'Info.plist').write_bytes(plistlib.dumps({'CFBundleExecutable': self.framework.stem, 'MinimumOSVersion': '26.0'}))
+        (self.framework / 'game.manifest.json').write_text(json.dumps(self.manifest))
+
+    def test_requires_framework_with_its_own_host(self):
+        self.assertEqual(ipa.manifest_for(self.framework), self.manifest)
+        (self.framework / 'game.manifest.json').write_text(json.dumps(dict(self.manifest, loader='FR')))
+        with self.assertRaisesRegex(ValueError, 'own host'):
+            ipa.manifest_for(self.framework)
+
+    def test_archive_contains_only_the_requested_framework(self):
+        real_run = ipa.run
+
+        def commands(*args, env=None, cwd=None, capture=False):
+            name = args[0]
+            if name == 'bash':
+                gen = Path(env['SHELL_DIR']) / 'Gen'
+                gen.mkdir(parents=True)
+                (gen / 'DmShell.entitlements').touch()
+            elif name == 'xcodebuild':
+                archive = Path(args[args.index('-archivePath') + 1])
+                app = archive / 'Products/Applications/DmShell.app'
+                app.mkdir(parents=True)
+                (app / 'DmShell').write_bytes(b'synthetic shell')
+                (app / 'Info.plist').write_bytes(plistlib.dumps({'MinimumOSVersion': '26.0'}))
+                if env['DM_SHELL_FRAMEWORKS']:
+                    shutil.copytree(self.framework, app / 'Frameworks' / self.framework.name)
+            elif name == 'ditto':
+                shutil.copytree(args[1], args[2])
+            elif name != 'plutil':
+                return real_run(*args, env=env, cwd=cwd, capture=capture)
+            return None
+
+        if not shutil.which('zip') or not shutil.which('unzip'):
+            self.skipTest('zip and unzip required')
+        with patch.object(ipa, 'run', side_effect=commands):
+            for framework, kind in ((None, 'shell-only'), (self.framework, 'local-game')):
+                with self.subTest(kind=kind):
+                    out = ipa.archive_shell('A16_Optimized', self.root / kind, framework)
+                    self.assertIn(kind, out.name)
+                    with zipfile.ZipFile(out) as archive:
+                        names = archive.namelist()
+                        self.assertIn('Payload/DmShell.app/DmShell', names)
+                        self.assertEqual(any(n.startswith('Payload/DmShell.app/Frameworks/') for n in names),
+                                         framework is not None)
+                    self.assertTrue((out.parent / 'Runtime.entitlements').is_file())
+
+    def test_real_game_inputs_refused_in_actions(self):
+        seed = self.root / 'seed'
+        seed.mkdir()
+        image = self.root / 'romfs.img'
+        image.touch()
+        with patch.dict(os.environ, GITHUB_ACTIONS='true'), patch.object(sys, 'argv', [
+                'build_ios_ipa.py', 'local-game', '--profile', 'A16_Optimized', '--seed', str(seed),
+                '--romfs-image', str(image), '--output', str(self.root / 'new')]), patch.object(ipa, 'require_tools') as tools:
+            self.assertEqual(ipa.main(), 1)
+            tools.assert_not_called()
+            self.assertFalse((self.root / 'new').exists())
+
+    @unittest.skipUnless((ipa.ENGINE / 'dm/tools/romfs_image.py').is_file(), 'sync engine first')
+    def test_shader_trailer_is_added_to_an_independent_copy(self):
+        romfs_image = ipa.load_romfs_image()
+
+        source = self.root / 'data'
+        source.mkdir()
+        (source / 'fixture.txt').write_text('Synthetic data')
+        image = self.root / 'romfs.img'
+        romfs_image.pack(source, image)
+        identity = romfs_image.identity(image)
+        shader = self.root / 'shaders'
+        shader.mkdir()
+        (shader / 'gl_shaders.metallib').write_bytes(b'synthetic shader')
+        meta = self.root / '.msl-cache'
+        meta.mkdir()
+        (meta / f'{self.title}.json').write_text(json.dumps(dict(
+            lib_path=str(shader), gfx_api='gl', chain='', multi_program=False)))
+        manifest = dict(self.manifest, romfs_identity=identity)
+        for had_trailer in (False, True):
+            with self.subTest(had_trailer=had_trailer):
+                if had_trailer:
+                    romfs_image.append_msl(image, shader, gfx_api='gl')
+                original = image.read_bytes()
+                output = self.root / str(had_trailer)
+                target = ipa.prepare_device_data(output, self.root, manifest, image)
+                self.assertTrue(romfs_image.inspect_msl(target)['has_trailer'])
+                self.assertEqual(romfs_image.inspect_msl(target)['gfx_api'], 'gl')
+                self.assertTrue(romfs_image.same_identity(romfs_image.identity(target), identity))
+                self.assertEqual(image.read_bytes(), original)
+        with self.assertRaisesRegex(ValueError, 'does not match'):
+            ipa.prepare_device_data(self.root / 'invalid', self.root,
+                                    dict(manifest, romfs_identity=''), image)
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -1,0 +1,32 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?=E0=B8=9B=E0=B8=A3=E0=B8=B0=E0=B8=81=E0=B8=A4=E0=B8=A9?=
+ =?UTF-8?q?=E0=B8=8F=E0=B8=B4=E0=B9=8C=20=E0=B8=AA=E0=B8=B8=E0=B8=94?=
+ =?UTF-8?q?=E0=B9=82=E0=B8=97=E0=B8=A7=E0=B8=B2?= <fcprakit02443@gmail.com>
+Date: Thu, 3 Dec 2026 17:15:22 +0000
+Subject: [PATCH] ios/framework: allow explicit core CPU flags without losing
+ host defines
+
+Upstream-Status: fork-only
+Reason: Expose the per-game framework CPU build setting for fork IPA build profiles
+Issue: PRAKIT663/NX2Apple#2
+
+---
+ dm/ios/project-framework.yml | 5 ++++-
+ 1 file changed, 4 insertions(+), 1 deletion(-)
+
+diff --git a/dm/ios/project-framework.yml b/dm/ios/project-framework.yml
+index 89208d2..272ae6c 100644
+--- a/dm/ios/project-framework.yml
++++ b/dm/ios/project-framework.yml
+@@ -190,7 +190,10 @@ targets:
+       GCC_C_LANGUAGE_STANDARD: gnu11
+       SWIFT_VERSION: "5.0"
+       OTHER_SWIFT_FLAGS: $(inherited) -Xcc -include -Xcc "$(SRCROOT)/Gen/framework/objc_namespace.h" -import-objc-header "$(SRCROOT)/Sources/DmGameMenu.h"
+-      OTHER_CFLAGS: $(inherited) -mcpu=apple-a18 -include "$(SRCROOT)/Gen/framework/objc_namespace.h"
++      # Allow an explicit device profile without replacing gen_build.py's defines or the namespace include.
++      DM_IOS_CORE_FLAGS: -mcpu=apple-a18
++      OTHER_CFLAGS: $(inherited) $(DM_IOS_CORE_FLAGS) -include "$(SRCROOT)/Gen/framework/objc_namespace.h"
++      OTHER_CPLUSPLUSFLAGS: $(OTHER_CFLAGS)
+       OTHER_LDFLAGS: $(inherited) -framework UIKit -framework UserNotifications -Wl,-exported_symbols_list,"$(SRCROOT)/Gen/framework/exported_symbols.txt"
+       CLANG_ENABLE_OBJC_ARC: YES
+       DEBUG_INFORMATION_FORMAT: dwarf
