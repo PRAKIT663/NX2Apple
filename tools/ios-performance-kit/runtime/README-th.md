@@ -1,4 +1,4 @@
-# Ember Runtime Controls 1.9
+# Ember Runtime Controls 1.9.3
 
 โมดูลคอนโทรลสำหรับแอป iOS ของผู้พัฒนาที่มีสิทธิ์ใช้งานซอร์สและทรัพยากรของแอป
 ใช้เมนูไทย รูปปุ่มต้นฉบับ ธีม โปรไฟล์ การนำเข้า/ส่งออก และ Gamepad/PC/Hybrid
@@ -17,7 +17,8 @@
 - ไม่มีการขอหรือเก็บ key ของ Data ไม่มีการเปลี่ยนแปลงระบบ DRM หรือระบบเกม
 
 Framework นี้ตรวจการคอมไพล์ iOS ARM64 และ consumer API จากโมดูลภายนอก
-แต่ยังไม่ผ่านการทดสอบฝังในแอปจริงบน iPhone. ตัวแอปต้องฝังและเซ็น Framework
+ตัว host ต้นฉบับ 1.9.2 ที่ฝัง Framework ผ่านการทดสอบบน iPhone แล้ว
+แต่ยังไม่ผ่านการทดสอบในแอปปลายทางอื่น. ตัวแอปต้องฝังและเซ็น Framework
 โดยใช้ provisioning ของตนเอง และเชื่อม callback กับ renderer ที่ได้รับอนุญาต
 ก่อนทดสอบจริง. ไม่รวมไฟล์เกมหรือข้อมูลเกมใด ๆ.
 
@@ -28,3 +29,24 @@ EmberRuntimeControls จาก Framework จริง (ไม่ได้ compil
 ผู้ทดสอบสามารถตรวจการเดิน/หมุนกล้องในฉากทรงเรขาคณิตต้นฉบับ พร้อมดูคำสั่งที่
 Framework ส่งกลับ host. ระบบสิทธิ์ยังเป็น signed local fixture สำหรับการทดสอบ
 เท่านั้น ไม่ใช้ server จริง ไม่รวม Data เกม และไม่ล็อก Data.
+
+## ตัวเชื่อม Objective-C สำหรับ UIKit host ที่มี renderer ของตนเอง
+
+Framework 1.9.3 เพิ่ม header `EmberRuntimeControls-Swift.h` ใน Headers
+และคลาส `EmberRuntimeControlBridge` สำหรับซอร์ส Objective-C เดิม
+โดยคง Swift API และการตั้งค่าคอนโทรลเดิมไว้ ตัวอย่าง consumer ที่คอมไพล์และลิงก์
+กับ binary จริงอยู่ใน `RuntimeHostConsumerCheck.m`.
+
+- สร้าง bridge ด้วย `initWithInputHandler:` และเก็บไว้เป็น strong property
+  callback ส่ง `EmberRuntimeInputFrame` (ชุดคำสั่งที่ค้างอยู่ทั้งหมด, movement X/Y, camera delta X/Y และสถานะ camera)
+- เรียก `mountInViewController:container:` บน main thread หลัง host มี render view แล้ว
+  การ mount/remount เริ่มในสถานะล็อกและพักเสมอ
+- host ตรวจสิทธิ์ของตนเองก่อนส่งสถานะให้ `setAuthorized:` และ resume ด้วย `setSuspended:`
+  ห้ามใช้ผล callback เป็นหลักฐานสิทธิ์ การพัก/ถอนสิทธิ์ส่ง neutral frame
+- `openSettings` เปิดหน้าปรับคอนโทรลภาษาไทย และ `unmount` ล้างอินพุตเมื่อออกจากฉาก
+- callback ต้องเชื่อมเข้ากับ action mapping ของ host เอง ใช้ชุดคำสั่งเป็น snapshot เพื่อไม่ให้ปุ่มค้าง
+  ไม่ส่งเป็นการกดซ้ำทุกครั้งที่ frame เปลี่ยน และใช้ camera delta เพียงครั้งเดียวต่อ callback
+
+ฝังและเซ็น Framework ในโปรเจกต์ที่ได้รับอนุญาต ไม่ต้องเปลี่ยนรูปแบบ Data
+หรือเพิ่มระบบล็อก Data. ตัว bridge ไม่ได้เปิดไฟล์เกม ไม่เปลี่ยนระบบสิทธิ์ของแอป
+และยังไม่ได้เชื่อมกับ renderer ของเกมใดเป็นการเฉพาะ.

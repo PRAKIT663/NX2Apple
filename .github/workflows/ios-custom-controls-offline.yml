@@ -125,7 +125,7 @@ jobs:
           kit="$PWD/tools/ios-performance-kit"
           sdk="$(xcrun --sdk iphoneos --show-sdk-path)"
           fw="$RUNNER_TEMP/Frameworks/EmberRuntimeControls.framework"
-          mkdir -p "$fw/Modules/EmberRuntimeControls.swiftmodule"
+          mkdir -p "$fw/Modules/EmberRuntimeControls.swiftmodule" "$fw/Headers"
           cp "$kit/runtime/FrameworkInfo.plist" "$fw/Info.plist"
           # Resources live in the framework bundle, not the game's data.
           cp -R "$RUNNER_TEMP/device/Payload/ControlOfflineDemo.app/Controls" "$fw/"
@@ -134,6 +134,7 @@ jobs:
           xcrun --sdk iphoneos swiftc -swift-version 5 -parse-as-library -O \
             -target arm64-apple-ios18.0 -sdk "$sdk" -emit-library -emit-module \
             -module-name EmberRuntimeControls -enable-library-evolution \
+            -emit-objc-header -emit-objc-header-path "$fw/Headers/EmberRuntimeControls-Swift.h" \
             -emit-module-path "$fw/Modules/EmberRuntimeControls.swiftmodule/arm64-apple-ios.swiftmodule" \
             -emit-module-interface-path "$fw/Modules/EmberRuntimeControls.swiftmodule/arm64-apple-ios.swiftinterface" \
             -Xlinker -install_name -Xlinker @rpath/EmberRuntimeControls.framework/EmberRuntimeControls \
@@ -143,12 +144,19 @@ jobs:
             "$kit/demo/CameraLook.swift" "$kit/demo/KeyboardLayout.swift" "$kit/demo/PCKeycap.swift" \
             "$kit/demo/ButtonStyles.swift" "$kit/demo/StyledButtonArtwork.swift" "$kit/src/RuntimeControlSkinPicker.swift" \
             "$kit/runtime/RuntimeControlFrame.swift" "$kit/runtime/RuntimeControlHost.swift" "$kit/runtime/RuntimeControlCanvas.swift" \
-            -o "$fw/EmberRuntimeControls"
+            "$kit/runtime/RuntimeObjCBridge.swift" -o "$fw/EmberRuntimeControls"
           file "$fw/EmberRuntimeControls"
           otool -D "$fw/EmberRuntimeControls"
           xcrun --sdk iphoneos swiftc -swift-version 5 -typecheck -target arm64-apple-ios18.0 -sdk "$sdk" \
             -F "$RUNNER_TEMP/Frameworks" "$kit/runtime/RuntimeHostConsumerCheck.swift"
           echo "PASS: external UIKit consumer imports and mounts the actual control framework"
+          xcrun --sdk iphoneos clang -target arm64-apple-ios18.0 -isysroot "$sdk" \
+            -fobjc-arc -fmodules -Werror -F "$RUNNER_TEMP/Frameworks" \
+            -framework EmberRuntimeControls -framework UIKit -framework Foundation \
+            -Wl,-rpath,@executable_path/Frameworks \
+            "$kit/runtime/RuntimeHostConsumerCheck.m" -o "$RUNNER_TEMP/objc-consumer"
+          otool -L "$RUNNER_TEMP/objc-consumer" | grep '@rpath/EmberRuntimeControls.framework/EmberRuntimeControls'
+          echo "PASS: external Objective-C UIKit consumer builds and links the same controller framework"
       - uses: actions/upload-artifact@v4
         with:
           name: Ember-Runtime-Controls-iOS-Framework
