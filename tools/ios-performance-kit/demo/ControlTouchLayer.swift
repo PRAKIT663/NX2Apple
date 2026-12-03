@@ -10,6 +10,9 @@ struct TouchRegion {
 struct TouchState {
     var held:Set<String>=[]
     var stick=ControlPoint(x:0,y:0)
+    var cameraDX:Double=0
+    var cameraDY:Double=0
+    var cameraActive=false
 }
 struct ControlTouchLayer:UIViewRepresentable {
     let regions:[TouchRegion]
@@ -27,11 +30,21 @@ struct ControlTouchLayer:UIViewRepresentable {
         var changed:((TouchState)->Void)?
         private var touches:[ObjectIdentifier:String]=[:]
         private var stickTouch:ObjectIdentifier?
+        private var cameraTouch:ObjectIdentifier?
+        private var cameraLast=CGPoint.zero
+        private var lookDX:Double=0,lookDY:Double=0
         private var stick=ControlPoint(x:0,y:0)
         private let feedback=UIImpactFeedbackGenerator(style:.light)
         private func region(_ p:CGPoint)->TouchRegion? {regions.reversed().first(where:{$0.contains(p)})}
-        override func point(inside point:CGPoint,with event:UIEvent?)->Bool {region(point) != nil}
-        private func emit(){changed?(.init(held:Set(touches.values),stick:stick))}
+        private func cameraAt(_ p:CGPoint)->Bool {
+            guard bounds.width>0,bounds.height>0 else{return false}
+            return options.look.area.accepts(x:Double(p.x/bounds.width),y:Double(p.y/bounds.height))
+        }
+        override func point(inside point:CGPoint,with event:UIEvent?)->Bool {region(point) != nil || cameraAt(point)}
+        private func emit(){
+            changed?(.init(held:Set(touches.values),stick:stick,cameraDX:lookDX,cameraDY:lookDY,cameraActive:cameraTouch != nil))
+            lookDX=0;lookDY=0
+        }
         private func moveStick(_ touch:UITouch) {
             guard let r=regions.first(where:{$0.name=="STICK"}),r.radius>0 else{return}
             let p=touch.location(in:self),range=max(1,r.radius*0.60)
@@ -40,7 +53,11 @@ struct ControlTouchLayer:UIViewRepresentable {
         override func touchesBegan(_ set:Set<UITouch>,with event:UIEvent?) {
             for t in set {
                 let id=ObjectIdentifier(t)
-                guard let r=region(t.location(in:self)) else{continue}
+                let p=t.location(in:self)
+                guard let r=region(p) else {
+                    if cameraTouch==nil && cameraAt(p) {cameraTouch=id;cameraLast=p}
+                    continue
+                }
                 if r.name=="STICK" {
                     guard stickTouch==nil else{continue}
                     stickTouch=id;moveStick(t)
@@ -51,13 +68,21 @@ struct ControlTouchLayer:UIViewRepresentable {
             emit()
         }
         override func touchesMoved(_ set:Set<UITouch>,with event:UIEvent?) {
-            for t in set where ObjectIdentifier(t)==stickTouch {moveStick(t)}
+            for t in set {
+                let id=ObjectIdentifier(t)
+                if id==stickTouch {moveStick(t)}
+                else if id==cameraTouch {
+                    let p=t.location(in:self)
+                    lookDX+=Double(p.x-cameraLast.x);lookDY+=Double(p.y-cameraLast.y);cameraLast=p
+                }
+            }
             emit()
         }
         private func finish(_ set:Set<UITouch>) {
             for t in set {
                 let id=ObjectIdentifier(t);touches.removeValue(forKey:id)
                 if stickTouch==id {stickTouch=nil;stick = .init(x:0,y:0)}
+                if cameraTouch==id {cameraTouch=nil}
             }
             emit()
         }

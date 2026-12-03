@@ -4,7 +4,7 @@ import argparse,sys,shutil,tempfile
 from pathlib import Path
 KIT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(KIT))
-import apply_runtime_display, apply_runtime_controls, apply_runtime_skin_import
+import apply_runtime_display, apply_runtime_controls, apply_runtime_skin_import, apply_runtime_camera
 
 def check(source, output):
     with tempfile.TemporaryDirectory() as tmp:
@@ -33,6 +33,24 @@ def check(source, output):
             try: adapter.apply(dest)
             except ValueError: pass
             else: raise AssertionError('duplicate adapter application must fail')
+        apply_runtime_camera.apply(dest)
+        camera_pad=(dest/'dm/ios/Sources/DmGamepad.m').read_text()
+        camera_menu=(dest/'dm/ios/Sources/GameMenu.swift').read_text()
+        assert camera_pad.count('dm_runtime_camera_apply(&ax[2],&ax[3])')==1
+        assert camera_pad.count('return dm_runtime_camera_hit(_layout.controls,p)')==1
+        assert camera_menu.count('items.append(runtimeCameraMenu())')==1
+        assert 'g_touch_lx = ax[0]; g_touch_ly = ax[1]' in camera_pad
+        assert input_section(camera_pad).replace(
+            '    dm_runtime_camera_apply(&ax[2],&ax[3]); // never modify the left stick or physical controllers\n','') == input_section(pad)
+        try: apply_runtime_camera.apply(dest)
+        except ValueError: pass
+        else: raise AssertionError('duplicate camera application must fail')
+        # Check camera menu and helper extracted from the actual installed source.
+        swift_start=camera_menu.index('private func runtimeCameraMenu()')
+        output.with_suffix('.swift').write_text('import UIKit\n'+camera_menu[swift_start:])
+        camera_start=camera_pad.index('static int dm_runtime_camera_area(void)')
+        camera_end=camera_pad.index('static BOOL fullOnly(int b)',camera_start)
+        camera_helper=camera_pad[camera_start:camera_end]
         # Compile the exact installed method and visual helper against Apple headers,
         # not the entire host or any third-party app/game.
         start=front.index('- (void)layoutSubviews {   // cap the real Metal presentation')
@@ -58,8 +76,12 @@ void original_controls_smoke(CAShapeLayer *parent) {
     CALayer *art=dm_ember_layer(parent,@"A");
     if (art && parent.path) art.frame=CGPathGetBoundingBox(parent.path);
 }
+'''+ '\n#include "camera_policy.h"\n'+camera_helper+'''
+void camera_smoke(CGRect bounds, CGPoint p, int32_t *x, int32_t *y) {
+    if (dm_runtime_camera_hit(bounds,p)) dm_runtime_camera_apply(x,y);
+}
 ''')
-    print('PASS: generic display, touch-art and user-skin import adapters; original input/ownership unchanged, duplicate application rejected')
+    print('PASS: generic display, touch-art, skin import and camera preferences; only virtual right-stick camera output modified, original button ownership unchanged')
 if __name__=='__main__':
     p=argparse.ArgumentParser();p.add_argument('source',type=Path);p.add_argument('output',type=Path)
     a=p.parse_args();check(a.source,a.output)

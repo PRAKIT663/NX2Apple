@@ -127,6 +127,7 @@ struct DemoView: View {
     @AppStorage("original-performance-mode") private var performanceMode=PerformanceMode.automatic.rawValue
     @AppStorage("original-show-diagnostics") private var showDiagnostics=true
     @State private var held:Set<String>=[]
+    @State private var cameraLook=CameraLookState()
     @State private var stickValue=ControlPoint(x:0,y:0)
     @State private var controllerAttached=false
     @State private var now=Int64(Date().timeIntervalSince1970)
@@ -249,8 +250,16 @@ struct DemoView: View {
                 GeometryReader { geo in
                     let w=geo.size.width,h=geo.size.height
                     ZStack {
-                        Circle().strokeBorder(.white.opacity(0.08),lineWidth:2)
-                            .frame(width:min(h*0.90,w*0.60)).position(x:w*0.5,y:h*0.5)
+                        CameraPreview(look:cameraLook).allowsHitTesting(false)
+                        Color.black.opacity(0.18).allowsHitTesting(false)
+                        VStack(spacing:3) {
+                            Image(systemName:"plus").font(.system(size:20,weight:.regular))
+                            Text(String(format:"กล้อง %.0f° / %.0f°",cameraLook.yaw,cameraLook.pitch)).font(.caption2)
+                            if access.enabled && !editing && profiles.active.input.look.area != .off {
+                                Text("ปัดพื้นที่ว่างเพื่อหันกล้อง").font(.caption2)
+                            }
+                        }.padding(5).background(.black.opacity(0.25),in:RoundedRectangle(cornerRadius:6))
+                            .position(x:w*0.5,y:h*0.52).allowsHitTesting(false)
                         Group {
                             ForEach(displayedSlots.filter{$0 != "STICK"},id:\.self) {name in
                                 button(name,width:w,height:h)
@@ -267,9 +276,13 @@ struct DemoView: View {
                             },options:profiles.active.input) {state in
                                 guard access.enabled && !editing else{return}
                                 held=state.held;stickValue=state.stick
+                                if state.cameraDX != 0 || state.cameraDY != 0 {
+                                    cameraLook.move(dx:state.cameraDX,dy:state.cameraDY,span:Double(min(w,h)),options:profiles.active.input.look)
+                                }
                                 let buttons=state.held.sorted().joined(separator:" + ")
                                 let vector=String(format:"%.2f, %.2f",state.stick.x,state.stick.y)
-                                last=buttons.isEmpty ? "Released" : buttons+" · "+vector
+                                last=state.cameraActive ? (buttons.isEmpty ? "หมุนกล้อง" : buttons+" + กล้อง") :
+                                    (buttons.isEmpty ? "Released" : buttons+" · "+vector)
                             }.accessibilityHidden(true)
                         }
                         if hideTouch && !editing {
@@ -280,6 +293,10 @@ struct DemoView: View {
                 }
                 HStack(spacing:8) {
                     Text(profiles.active.name+" · "+profiles.active.theme.title).font(.caption).lineLimit(1)
+                    if !editing {
+                        Button {cameraLook=CameraLookState()} label:{Label("คืนมุมกล้อง",systemImage:"arrow.counterclockwise")}
+                            .font(.caption2).buttonStyle(.bordered).disabled(!access.enabled)
+                    }
                     Spacer()
                     Text(editing ? "บันทึกตำแหน่งอัตโนมัติ" : (access.enabled ? last : "Controls locked"))
                         .font(.callout.weight(.semibold)).lineLimit(1)

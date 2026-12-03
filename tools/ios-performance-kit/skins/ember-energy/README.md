@@ -31,3 +31,17 @@ offline-session time. The displayed targets do not control a real game
 renderer. The reconnect event rechecks the local fixture only. An optional
 source-only OfflineReconnectMonitor adapter is available for apps with an
 authorized existing network client.
+
+Version 1.3 adds an original geometric SceneKit orientation test. Swipe
+unused space to rotate the camera relative to finger movement, concurrently
+with other touch controls. Choose the swipe zone, sensitivity and axis
+inversion in Thai, and reset the viewing direction at any time.
+
+The optional apply_runtime_camera.py adapter adds camera preferences to a
+recognized generic iOS host after apply_runtime_display.py,
+apply_runtime_controls.py and apply_runtime_skin_import.py. It uses the
+existing virtual right-stick mapping, not raw mouse input, and does not
+alter physical controllers, Tap mode, left-stick or face-button ownership.
+An app must support right-stick camera control. No existing game has been
+rebuilt or modified by this kit. The full demo editor is still a separate
+test application, not a production game integration.

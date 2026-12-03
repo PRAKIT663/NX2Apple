@@ -217,6 +217,14 @@ struct ControlThemeEditor: View {
             store.update{p in var input=p.input;input[keyPath:path]=value;p.options=input}
         })
     }
+    private func cameraBinding<T>(_ path:WritableKeyPath<CameraLookOptions,T>)->Binding<T> {
+        Binding(get:{store.active.input.look[keyPath:path]},set:{value in
+            store.update{p in
+                var input=p.input;var camera=input.look
+                camera[keyPath:path]=value;input.camera=camera;p.options=input
+            }
+        })
+    }
     private var visibleButton:Binding<Bool> {
         Binding(get:{!store.active.input.hidden.contains(hiddenChoice)},set:{visible in
             store.update{p in
@@ -298,6 +306,18 @@ struct ControlThemeEditor: View {
                         ForEach(ControlProfile.layoutSlots,id:\.self){Text($0).tag($0)}
                     }
                     Toggle("แสดงปุ่ม "+hiddenChoice,isOn:visibleButton)
+                }
+                Section("ปัดจอควบคุมกล้อง") {
+                    Picker("พื้นที่ปัดจอ",selection:cameraBinding(\.area)) {
+                        ForEach(CameraSwipeArea.allCases){area in Text(area.title).tag(area)}
+                    }
+                    VStack(alignment:.leading) {
+                        Text("ความไวกล้อง \(Int(store.active.input.look.sensitivity*100))%")
+                        Slider(value:cameraBinding(\.sensitivity),in:0.5...2,step:0.05)
+                    }
+                    Toggle("กลับแกนซ้าย–ขวา",isOn:cameraBinding(\.invertX))
+                    Toggle("กลับแกนขึ้น–ลง",isOn:cameraBinding(\.invertY))
+                    Text("ลากในพื้นที่ว่างเพื่อหมุนกล้อง ไม่แย่งการกดปุ่มหรือจอยซ้าย").font(.footnote).foregroundStyle(.secondary)
                 }
                 Section("ประสิทธิภาพ · ค่าที่แนะนำ") {
                     Picker("โหมดประสิทธิภาพ",selection:$performanceMode) {

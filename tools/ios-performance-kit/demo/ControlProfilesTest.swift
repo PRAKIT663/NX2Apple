@@ -58,6 +58,20 @@ import Foundation
         require((try? ProfilePackage.decode(bad.encoded()))==nil,"reject unknown/path slot")
         var unsupported=package;unsupported.version=2
         require((try? ProfilePackage.decode(unsupported.encoded()))==nil,"wrong package version")
+        var look=CameraLookState()
+        var camera=CameraLookOptions()
+        require(camera.area.accepts(x:0.8,y:0.5) && !camera.area.accepts(x:0.2,y:0.5),"camera gesture zone")
+        look.move(dx:100,dy:-50,span:200,options:camera)
+        require(look.yaw==60 && look.pitch==25,"relative camera movement")
+        camera.invertX=true;camera.invertY=true
+        look.move(dx:100,dy:-50,span:200,options:camera)
+        require(look==CameraLookState(),"inverse axes and no jump")
+        look.move(dx:0,dy:1000,span:200,options:camera)
+        require(look.pitch==75,"pitch clamp")
+        camera.area = .off
+        let before=look
+        look.move(dx:200,dy:200,span:200,options:camera)
+        require(look==before,"disabled camera")
         print("PASS: reusable control profile bounds, per-button position/size, selection, copy/reset, persistence and profile limits")
     }
 }

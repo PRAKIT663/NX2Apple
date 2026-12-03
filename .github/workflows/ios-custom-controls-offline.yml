@@ -36,6 +36,8 @@ jobs:
           "$RUNNER_TEMP/display-test"
           cc -std=c11 -Wall -Wextra -Werror -I"$kit/src" "$kit/tests/test_texture_policy.c" -lm -o "$RUNNER_TEMP/texture-test"
           "$RUNNER_TEMP/texture-test"
+          cc -std=c11 -Wall -Wextra -Werror -I"$kit/src" "$kit/tests/test_camera_policy.c" -lm -o "$RUNNER_TEMP/camera-test"
+          "$RUNNER_TEMP/camera-test"
           python3 "$kit/encode_controls.py" "$RUNNER_TEMP/OriginalTouchSkin.h"
           cmp "$RUNNER_TEMP/OriginalTouchSkin.h" "$kit/src/OriginalTouchSkin.h"
           python3 "$kit/tests/check_runtime_adapter.py" "$PWD/generic-source" "$RUNNER_TEMP/ios-compile-check.m"
@@ -49,7 +51,7 @@ jobs:
             -fobjc-arc -fblocks -Werror -I"$kit/src" \
             -c "$RUNNER_TEMP/ios-compile-check.m" -o "$RUNNER_TEMP/RuntimePerformanceCheck.o"
           xcrun --sdk iphoneos swiftc -swift-version 5 -typecheck -target arm64-apple-ios18.0 -sdk "$sdk" \
-            "$kit/src/RuntimeControlSkinPicker.swift"
+            "$kit/src/RuntimeControlSkinPicker.swift" "$RUNNER_TEMP/ios-compile-check.swift"
           echo "PASS: custom image importer, actual visual helper, UIKit display policy compile for iOS ARM64"
       - name: Verify signed 24-hour offline authorization using original fixtures
         run: |
@@ -84,15 +86,16 @@ jobs:
           print("PASS: 20 separate original RGBA assets")
           PY
           xcrun --sdk macosx swiftc -swift-version 5 -parse-as-library -O \
-            "$kit/demo/ControlProfiles.swift" "$kit/demo/PerformanceProfiles.swift" "$kit/demo/ControlProfilesTest.swift" -o "$RUNNER_TEMP/control-profiles-test"
+            "$kit/demo/ControlProfiles.swift" "$kit/demo/PerformanceProfiles.swift" "$kit/demo/CameraLook.swift" "$kit/demo/ControlProfilesTest.swift" -o "$RUNNER_TEMP/control-profiles-test"
           "$RUNNER_TEMP/control-profiles-test"
           plutil -lint "$app/Info.plist"
           xcrun --sdk iphoneos swiftc -swift-version 5 -parse-as-library -O \
             -target arm64-apple-ios18.0 -sdk "$sdk" \
-            -framework SwiftUI -framework UIKit -framework Foundation -framework CryptoKit -framework Security -framework GameController -framework Network \
+            -framework SwiftUI -framework UIKit -framework Foundation -framework CryptoKit -framework Security -framework GameController -framework Network -framework SceneKit \
             "$kit/demo/ControlOfflineDemo.swift" "$kit/demo/ControlProfiles.swift" \
             "$kit/demo/ControlThemeEditor.swift" "$kit/demo/PerformanceProfiles.swift" \
             "$kit/demo/ProfileTransfer.swift" "$kit/demo/ControlTouchLayer.swift" "$kit/demo/RuntimeDiagnostics.swift" \
+            "$kit/demo/CameraLook.swift" "$kit/demo/CameraPreview.swift" \
             "$kit/src/RuntimeControlSkinPicker.swift" \
             "$PWD/tools/offline-license-kit/OfflineLicense.swift" \
             -o "$app/ControlOfflineDemo"

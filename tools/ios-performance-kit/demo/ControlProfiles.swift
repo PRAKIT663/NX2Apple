@@ -38,11 +38,14 @@ struct ControlInputOptions: Codable, Equatable {
     var vibration: Bool = false
     var hideWithController: Bool = true
     var hidden: Set<String> = []
+    var camera: CameraLookOptions? // v1.2 migration
+    var look:CameraLookOptions {(camera ?? CameraLookOptions()).sanitized()}
     func sanitized() -> Self {
         var p=self
         p.sensitivity=ControlProfile.limit(sensitivity,0.5,2,fallback:1)
         p.deadZone=ControlProfile.limit(deadZone,0,0.35,fallback:0.12)
         p.hidden=hidden.intersection(ControlProfile.layoutSlots)
+        p.camera=camera?.sanitized()
         return p
     }
     func joystick(x: Double,y: Double) -> ControlPoint {
