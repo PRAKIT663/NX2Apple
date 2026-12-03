@@ -39,6 +39,25 @@ import Foundation
         require(lib.remove(copy.id) && !lib.remove(original),"keep at least one profile")
         for n in 1..<ControlProfile.maxProfiles { require(lib.add(lib.active.copy(named:"P\(n)")),"add profile") }
         require(!lib.add(lib.active.copy(named:"overflow")),"profile limit")
+        let oldProfile=ControlProfileLibrary.decode(try JSONEncoder().encode(ControlProfileLibrary.initial()))
+        require(oldProfile.active.input.sensitivity==1 && oldProfile.active.input.deadZone==0.12,"default controls")
+        var input=ControlInputOptions()
+        input.sensitivity=9;input.deadZone=9;input.hidden=["A","invalid"]
+        require(input.sanitized().sensitivity==2 && input.sanitized().deadZone==0.35 && input.sanitized().hidden==["A"],"input bounds")
+        require(input.joystick(x:0.1,y:0)==ControlPoint(x:0,y:0),"dead zone")
+        require(input.joystick(x:1,y:0)==ControlPoint(x:1,y:0),"full stick")
+        let t=PerformanceMode.automatic
+        require(t.targets(ramGiB:4,thermal:0,lowPower:false) == .init(height:540,fps:30),"automatic small memory")
+        require(t.targets(ramGiB:8,thermal:0,lowPower:false) == .init(height:720,fps:60),"automatic larger memory")
+        require(PerformanceMode.quality.targets(ramGiB:8,thermal:3,lowPower:false) == .init(height:480,fps:30),"thermal safety")
+        require(PerformanceMode.performance.targets(ramGiB:8,thermal:0,lowPower:true) == .init(height:540,fps:30),"low power")
+        let package=ProfilePackage(profile:lib.active,pngs:["A":Data([1,2,3])])
+        let decoded=try ProfilePackage.decode(package.encoded())
+        require(decoded.profile==package.profile && decoded.pngs==package.pngs,"profile package round trip")
+        let bad=ProfilePackage(profile:lib.active,pngs:["../outside":Data([1])])
+        require((try? ProfilePackage.decode(bad.encoded()))==nil,"reject unknown/path slot")
+        var unsupported=package;unsupported.version=2
+        require((try? ProfilePackage.decode(unsupported.encoded()))==nil,"wrong package version")
         print("PASS: reusable control profile bounds, per-button position/size, selection, copy/reset, persistence and profile limits")
     }
 }

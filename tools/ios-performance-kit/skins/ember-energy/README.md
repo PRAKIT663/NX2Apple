@@ -20,3 +20,14 @@ including their own normalized PNG overrides. Selecting or resetting a
 profile never modifies the offline authorization cache. Layout editing is
 visual only while locked. The original 24-hour synthetic fixture tests
 remain available unchanged.
+
+Version 1.2 adds a validated JSON profile export/import format including
+normalized PNG overrides, optional hidden buttons and controller-aware
+visibility, touch tracking for simultaneous independent fingers, joystick
+sensitivity/dead zone, and optional light haptic feedback. The demo shows
+display-link callback FPS, average callback interval, app resident memory,
+thermal state, recommended performance targets, and remaining synthetic
+offline-session time. The displayed targets do not control a real game
+renderer. The reconnect event rechecks the local fixture only. An optional
+source-only OfflineReconnectMonitor adapter is available for apps with an
+authorized existing network client.

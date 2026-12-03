@@ -75,6 +75,43 @@ import UniformTypeIdentifiers
             notice="นำเข้ารูป \(slot) สำเร็จ"
         } catch {notice="นำเข้าไม่สำเร็จ · PNG ไม่เกิน 4 MB และ 4096×4096"}
     }
+    func exportProfile() throws -> ProfileDocument {
+        let dir=try folder(active.id)
+        var pngs:[String:Data]=[:]
+        for slot in ControlProfile.imageSlots {
+            let path=dir.appendingPathComponent(slot+".png")
+            if files.fileExists(atPath:path.path) {
+                let bytes=try Data(contentsOf:path)
+                pngs[slot]=try ProfilePackage.validatedPNG(bytes)
+            }
+        }
+        return ProfileDocument(data:try ProfilePackage(profile:active,pngs:pngs).encoded())
+    }
+    func importProfile(_ url:URL) {
+        guard library.profiles.count<ControlProfile.maxProfiles else{notice="บันทึกได้สูงสุด 8 โปรไฟล์";return}
+        let access=url.startAccessingSecurityScopedResource()
+        defer {if access {url.stopAccessingSecurityScopedResource()}}
+        do {
+            let info=try url.resourceValues(forKeys:[.isRegularFileKey,.isSymbolicLinkKey,.fileSizeKey])
+            guard info.isRegularFile==true,info.isSymbolicLink != true,
+                  let size=info.fileSize,size>0,size<=ProfilePackage.maxBytes else{throw ProfilePackage.Failure.invalid}
+            let package=try ProfilePackage.decode(Data(contentsOf:url))
+            var safe:[String:Data]=[:]
+            for (slot,bytes) in package.pngs {safe[slot]=try ProfilePackage.validatedPNG(bytes)}
+            let original=ControlProfile.safeName(package.profile.name)
+            var name=original,n=2
+            while library.profiles.contains(where:{$0.name.caseInsensitiveCompare(name) == .orderedSame}) {
+                name=String(original.prefix(25))+" "+String(n);n+=1
+            }
+            let profile=package.profile.copy(named:name)
+            let target=try folder(profile.id,create:true)
+            do {
+                for (slot,bytes) in safe {try bytes.write(to:target.appendingPathComponent(slot+".png"),options:.atomic)}
+                guard library.add(profile) else {throw ProfilePackage.Failure.invalid}
+                persist();reloadImages();notice="นำเข้าโปรไฟล์พร้อมรูปปุ่มสำเร็จ"
+            } catch {try? files.removeItem(at:target);throw error}
+        } catch {notice="นำเข้าโปรไฟล์ไม่สำเร็จ · ไฟล์ JSON ไม่ถูกต้องหรือใหญ่เกิน 4 MB"}
+    }
     func clearImage(_ slot: String) {
         guard ControlProfile.imageSlots.contains(slot) else {return}
         do {
@@ -159,6 +196,13 @@ struct ControlThemeEditor: View {
     @State private var chosenSlot="A"
     @State private var chosenLayout="A"
     @State private var importer=false
+    @State private var importingProfile=false
+    @State private var exporting=false
+    @State private var exportDocument=ProfileDocument(data:Data())
+    @State private var exportName="Control-Profile"
+    @State private var hiddenChoice="A"
+    @AppStorage("original-performance-mode") private var performanceMode=PerformanceMode.automatic.rawValue
+    @AppStorage("original-show-diagnostics") private var showDiagnostics=true
     @State private var pendingProfile: UUID?
     @State private var pendingSlot: String?
     @State private var confirmReset=false
@@ -168,6 +212,20 @@ struct ControlThemeEditor: View {
     private var theme: Binding<ControlTheme> {Binding(get:{store.active.theme},set:{v in store.update{$0.theme=v}})}
     private var size: Binding<Double> {Binding(get:{store.active.scale},set:{v in store.update{$0.scale=v}})}
     private var alpha: Binding<Double> {Binding(get:{store.active.opacity},set:{v in store.update{$0.opacity=v}})}
+    private func inputBinding<T>(_ path:WritableKeyPath<ControlInputOptions,T>)->Binding<T> {
+        Binding(get:{store.active.input[keyPath:path]},set:{value in
+            store.update{p in var input=p.input;input[keyPath:path]=value;p.options=input}
+        })
+    }
+    private var visibleButton:Binding<Bool> {
+        Binding(get:{!store.active.input.hidden.contains(hiddenChoice)},set:{visible in
+            store.update{p in
+                var input=p.input
+                if visible {input.hidden.remove(hiddenChoice)} else {input.hidden.insert(hiddenChoice)}
+                p.options=input
+            }
+        })
+    }
     private var individual: Binding<Double> {
         Binding(get:{store.active.individualScale[chosenLayout] ?? 1},set:{v in store.update{$0.individualScale[chosenLayout]=v}})
     }
@@ -183,6 +241,15 @@ struct ControlThemeEditor: View {
                         Button("บันทึกสำเนา") {store.duplicate(named:profileName);profileName=""}
                             .disabled(store.library.profiles.count>=ControlProfile.maxProfiles)
                     }
+                    HStack {
+                        Button("ส่งออกโปรไฟล์") {
+                            do {exportDocument=try store.exportProfile();exportName=store.active.name;exporting=true}
+                            catch {store.notice="ส่งออกไม่สำเร็จ · ไฟล์โปรไฟล์ใหญ่เกิน 4 MB"}
+                        }
+                        Spacer()
+                        Button("นำเข้าโปรไฟล์") {importingProfile=true;importer=true}
+                            .disabled(store.library.profiles.count>=ControlProfile.maxProfiles)
+                    }.buttonStyle(.borderless)
                     if store.library.profiles.count>1 {
                         Button("ลบโปรไฟล์นี้",role:.destructive){confirmDelete=true}
                     }
@@ -216,6 +283,29 @@ struct ControlThemeEditor: View {
                     }
                     Button("ลากย้ายตำแหน่งปุ่ม") {dismiss();beginPlacement()}
                 }
+                Section("การตอบสนองและปุ่มที่แสดง") {
+                    VStack(alignment:.leading) {
+                        Text("ความไวของจอย \(Int(store.active.input.sensitivity*100))%")
+                        Slider(value:inputBinding(\.sensitivity),in:0.5...2,step:0.05)
+                    }
+                    VStack(alignment:.leading) {
+                        Text("Dead Zone · \(Int(store.active.input.deadZone*100))%")
+                        Slider(value:inputBinding(\.deadZone),in:0...0.35,step:0.01)
+                    }
+                    Toggle("สั่นเมื่อแตะปุ่ม",isOn:inputBinding(\.vibration))
+                    Toggle("ซ่อนปุ่มเมื่อเชื่อมต่อจอย",isOn:inputBinding(\.hideWithController))
+                    Picker("เลือกปุ่ม",selection:$hiddenChoice) {
+                        ForEach(ControlProfile.layoutSlots,id:\.self){Text($0).tag($0)}
+                    }
+                    Toggle("แสดงปุ่ม "+hiddenChoice,isOn:visibleButton)
+                }
+                Section("ประสิทธิภาพ · ค่าที่แนะนำ") {
+                    Picker("โหมดประสิทธิภาพ",selection:$performanceMode) {
+                        ForEach(PerformanceMode.allCases){mode in Text(mode.title).tag(mode.rawValue)}
+                    }
+                    Toggle("แสดง FPS จอ · RAM · อุณหภูมิ",isOn:$showDiagnostics)
+                    Text("ค่าความละเอียดและ FPS เป็นเป้าหมายแนะนำ ไม่ได้เปลี่ยน renderer ของเกม").font(.footnote).foregroundStyle(.secondary)
+                }
                 Section("รูป PNG ของคุณ") {
                     Picker("ปุ่มที่ต้องการเปลี่ยน",selection:$chosenSlot) {
                         ForEach(visibleArt,id:\.self){Text($0).tag($0)}
@@ -223,7 +313,7 @@ struct ControlThemeEditor: View {
                     HStack {
                         ControlArtwork(name:chosenSlot,theme:store.active.theme,imported:store.images[chosenSlot])
                             .frame(width:48,height:48)
-                        Button("เลือกรูปจาก Files") {pendingProfile=store.active.id;pendingSlot=chosenSlot;importer=true}
+                        Button("เลือกรูปจาก Files") {importingProfile=false;pendingProfile=store.active.id;pendingSlot=chosenSlot;importer=true}
                         Spacer()
                         Button("คืนรูปเดิม"){store.clearImage(chosenSlot)}
                             .disabled(store.images[chosenSlot]==nil)
@@ -238,10 +328,14 @@ struct ControlThemeEditor: View {
             .navigationTitle("ปรับแต่งคอนโทรล")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {ToolbarItem(placement:.confirmationAction){Button("เสร็จสิ้น"){dismiss()}}}
-            .fileImporter(isPresented:$importer,allowedContentTypes:[.png],allowsMultipleSelection:false) {result in
-                defer {pendingProfile=nil;pendingSlot=nil}
-                guard let id=pendingProfile,let slot=pendingSlot else {return}
-                if case let .success(urls)=result,let url=urls.first {store.importImage(url,slot:slot,profile:id)}
+            .fileImporter(isPresented:$importer,allowedContentTypes:importingProfile ? [.json] : [.png],allowsMultipleSelection:false) {result in
+                defer {pendingProfile=nil;pendingSlot=nil;importingProfile=false}
+                guard case let .success(urls)=result,let url=urls.first else{return}
+                if importingProfile {store.importProfile(url)}
+                else if let id=pendingProfile,let slot=pendingSlot {store.importImage(url,slot:slot,profile:id)}
+            }
+            .fileExporter(isPresented:$exporting,document:exportDocument,contentType:.json,defaultFilename:exportName) {result in
+                if case .success=result {store.notice="ส่งออกโปรไฟล์สำเร็จ"}
             }
             .confirmationDialog("คืนค่าเริ่มต้นเฉพาะโปรไฟล์นี้?",isPresented:$confirmReset,titleVisibility:.visible) {
                 Button("คืนค่า",role:.destructive){store.resetSelected()}

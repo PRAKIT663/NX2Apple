@@ -1,6 +1,7 @@
 import SwiftUI
 import UIKit
 import CryptoKit
+import GameController
 
 // Original test fixture. No production endpoint, key, game executable or data.
 @MainActor final class DemoAccess: ObservableObject {
@@ -10,6 +11,7 @@ import CryptoKit
     private var receipt: String?
     private var publicKey: Data?
     private var expiry: Int64?
+    var activeExpiry: Int64? {enabled ? expiry : nil}
     private let appID = "generic-control-demo"
     private let token = String(repeating: "a", count: 64) // public, synthetic fixture only
     private let defaults = UserDefaults.standard
@@ -121,7 +123,29 @@ struct DemoView: View {
     @StateObject private var access = DemoAccess()
     @StateObject private var profiles = ControlProfileStore()
     @State private var last = "Ready"
-    @State private var knob = CGSize.zero
+    @StateObject private var diagnostics=RuntimeDiagnostics()
+    @AppStorage("original-performance-mode") private var performanceMode=PerformanceMode.automatic.rawValue
+    @AppStorage("original-show-diagnostics") private var showDiagnostics=true
+    @State private var held:Set<String>=[]
+    @State private var stickValue=ControlPoint(x:0,y:0)
+    @State private var controllerAttached=false
+    @State private var now=Int64(Date().timeIntervalSince1970)
+    private var hideTouch:Bool {controllerAttached && profiles.active.input.hideWithController}
+    private var displayedSlots:[String] {
+        ControlProfile.layoutSlots.filter {editing || (!hideTouch && !profiles.active.input.hidden.contains($0))}
+    }
+    private func clearTouch(){held=[];stickValue = .init(x:0,y:0)}
+    private var performance:PerformanceMode {PerformanceMode(rawValue:performanceMode) ?? .automatic}
+    private var target:PerformanceMode.Targets {
+        performance.targets(ramGiB:diagnostics.ramGiB,thermal:diagnostics.thermal,lowPower:diagnostics.lowPower)
+    }
+    private var timeLeft:String {
+        guard let exp=access.activeExpiry else{return "สิทธิ์ทดสอบ: ล็อก"}
+        let seconds=max(0,exp-now)
+        let text=String(format:"%02d ชม. %02d นาที",Int(seconds/3600),Int(seconds%3600/60))
+        return (seconds<=3600 ? "ใกล้หมดอายุ · " : "ออฟไลน์เหลือ ")+text
+    }
+    private var expirySoon:Bool {access.activeExpiry.map{$0-now<=3600} ?? false}
     @State private var editor = false
     @State private var editing = false
     @State private var livePositions: [String:ControlPoint] = [:]
@@ -168,16 +192,20 @@ struct DemoView: View {
                 .contentShape(Circle()).gesture(placement(name,width:width,height:height,size:size))
                 .accessibilityLabel("ย้ายปุ่ม "+name).position(x:CGFloat(c.x),y:CGFloat(c.y))
         } else {
-            Button {if access.enabled {last=name+" pressed"}} label: {
-                art(name).frame(width:size,height:size).contentShape(Circle())
-            }
-            .buttonStyle(.plain).accessibilityLabel(name).position(x:CGFloat(c.x),y:CGFloat(c.y))
+            art(name).frame(width:size,height:size)
+                .scaleEffect(held.contains(name) ? 0.90 : 1)
+                .accessibilityLabel(name)
+                .accessibilityAddTraits(.isButton)
+                .accessibilityAction {if access.enabled {last=name+" pressed"}}
+                .position(x:CGFloat(c.x),y:CGFloat(c.y))
         }
     }
     private func stickArtwork(size: CGFloat) -> some View {
         ZStack {
             art("STICK_RING").frame(width:size,height:size)
-            art("STICK_KNOB").frame(width:size*0.58,height:size*0.58).offset(editing ? .zero : knob)
+            art("STICK_KNOB").frame(width:size*0.58,height:size*0.58)
+                .offset(x:editing ? 0:CGFloat(stickValue.x)*size*0.30,
+                        y:editing ? 0:CGFloat(stickValue.y)*size*0.30)
         }.frame(width:size,height:size).contentShape(Circle())
     }
     @ViewBuilder private func joystick(width: CGFloat, height: CGFloat) -> some View {
@@ -190,14 +218,6 @@ struct DemoView: View {
                 .accessibilityLabel("ย้ายจอย").position(x:CGFloat(c.x),y:CGFloat(c.y))
         } else {
             stickArtwork(size:size)
-                .gesture(DragGesture(minimumDistance:0).onChanged { value in
-                    guard access.enabled else {return}
-                    let dx=value.location.x-size/2,dy=value.location.y-size/2
-                    let length=max(1,sqrt(dx*dx+dy*dy)),limit=size*0.30
-                    let factor=min(1,limit/length)
-                    knob=CGSize(width:dx*factor,height:dy*factor)
-                    last="Joystick \(Int(knob.width)), \(Int(knob.height))"
-                }.onEnded { _ in knob = .zero; if access.enabled {last="Joystick released"} })
                 .accessibilityLabel("Joystick").position(x:CGFloat(c.x),y:CGFloat(c.y))
         }
     }
@@ -232,13 +252,30 @@ struct DemoView: View {
                         Circle().strokeBorder(.white.opacity(0.08),lineWidth:2)
                             .frame(width:min(h*0.90,w*0.60)).position(x:w*0.5,y:h*0.5)
                         Group {
-                            ForEach(ControlProfile.layoutSlots.filter{$0 != "STICK"},id:\.self) {name in
+                            ForEach(displayedSlots.filter{$0 != "STICK"},id:\.self) {name in
                                 button(name,width:w,height:h)
                             }
-                            joystick(width:w,height:h)
+                            if displayedSlots.contains("STICK") {joystick(width:w,height:h)}
                         }
                         .allowsHitTesting(access.enabled || editing)
                         .opacity(editing ? max(0.55,profiles.active.opacity) : profiles.active.opacity*(access.enabled ? 1 : 0.35))
+                        if access.enabled && !editing && !hideTouch {
+                            ControlTouchLayer(regions:displayedSlots.map {name in
+                                let size=diameter(name,width:w,height:h)
+                                let c=center(name,width:w,height:h,size:size)
+                                return TouchRegion(name:name,center:CGPoint(x:CGFloat(c.x),y:CGFloat(c.y)),radius:size/2)
+                            },options:profiles.active.input) {state in
+                                guard access.enabled && !editing else{return}
+                                held=state.held;stickValue=state.stick
+                                let buttons=state.held.sorted().joined(separator:" + ")
+                                let vector=String(format:"%.2f, %.2f",state.stick.x,state.stick.y)
+                                last=buttons.isEmpty ? "Released" : buttons+" · "+vector
+                            }.accessibilityHidden(true)
+                        }
+                        if hideTouch && !editing {
+                            Label("เชื่อมต่อจอยแล้ว · ซ่อนปุ่มสัมผัส",systemImage:"gamecontroller.fill")
+                                .font(.headline).allowsHitTesting(false)
+                        }
                     }.coordinateSpace(name:"control-canvas")
                 }
                 HStack(spacing:8) {
@@ -247,17 +284,41 @@ struct DemoView: View {
                     Text(editing ? "บันทึกตำแหน่งอัตโนมัติ" : (access.enabled ? last : "Controls locked"))
                         .font(.callout.weight(.semibold)).lineLimit(1)
                 }.padding(.horizontal,12)
+                HStack(spacing:10) {
+                    Text(timeLeft).foregroundStyle(expirySoon ? .orange : .mint)
+                    if showDiagnostics {
+                        Spacer(minLength:5)
+                        Text(String(format:"จอ %.0f FPS · %.1f ms · RAM แอป %.0f MB · ร้อน %d/3",
+                                    diagnostics.screenFPS,diagnostics.interval,diagnostics.appMiB,diagnostics.thermal))
+                        Text("แนะนำ "+String(target.height)+"p / "+String(target.fps)+" fps")
+                    }
+                }.font(.caption2).lineLimit(1).minimumScaleFactor(0.65).padding(.horizontal,12)
             }.padding(.vertical,8)
         }
         .foregroundStyle(.white)
         .preferredColorScheme(.dark)
         .sheet(isPresented:$editor) {
-            ControlThemeEditor(store:profiles,beginPlacement:{knob = .zero;livePositions.removeAll();editing=true})
+            ControlThemeEditor(store:profiles,beginPlacement:{clearTouch();livePositions.removeAll();editing=true})
                 .preferredColorScheme(.dark)
         }
-        .onReceive(timer) { _ in access.checkWhileActive() }
-        .onChange(of: scenePhase) { _, phase in if phase == .active { access.checkWhileActive() } }
-        .onChange(of: access.enabled) { _, enabled in if !enabled {knob = .zero} }
+        .onAppear {diagnostics.startLink();controllerAttached = !GCController.controllers().isEmpty}
+        .onDisappear {diagnostics.stopLink();clearTouch()}
+        .onReceive(timer) { _ in now=Int64(Date().timeIntervalSince1970);access.checkWhileActive() }
+        .onReceive(NotificationCenter.default.publisher(for:.GCControllerDidConnect)) { _ in
+            controllerAttached = !GCController.controllers().isEmpty;clearTouch()
+        }
+        .onReceive(NotificationCenter.default.publisher(for:.GCControllerDidDisconnect)) { _ in
+            controllerAttached = !GCController.controllers().isEmpty;clearTouch()
+        }
+        .onChange(of:diagnostics.connected) {old,new in
+            if old==false && new==true {access.checkWhileActive()} // Local demo fixture only
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active {access.checkWhileActive();diagnostics.startLink()}
+            else {diagnostics.stopLink();clearTouch()}
+        }
+        .onChange(of: access.enabled) { _, enabled in if !enabled {clearTouch()} }
+        .onChange(of: editor) { _, showing in if showing {clearTouch()} }
     }
 }
 

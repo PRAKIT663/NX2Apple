@@ -32,6 +32,28 @@ struct ControlPoint: Codable, Equatable {
     }
 }
 
+struct ControlInputOptions: Codable, Equatable {
+    var sensitivity: Double = 1
+    var deadZone: Double = 0.12
+    var vibration: Bool = false
+    var hideWithController: Bool = true
+    var hidden: Set<String> = []
+    func sanitized() -> Self {
+        var p=self
+        p.sensitivity=ControlProfile.limit(sensitivity,0.5,2,fallback:1)
+        p.deadZone=ControlProfile.limit(deadZone,0,0.35,fallback:0.12)
+        p.hidden=hidden.intersection(ControlProfile.layoutSlots)
+        return p
+    }
+    func joystick(x: Double,y: Double) -> ControlPoint {
+        guard x.isFinite,y.isFinite else{return .init(x:0,y:0)}
+        let config=sanitized(), radius=hypot(x,y)
+        guard radius>config.deadZone else{return .init(x:0,y:0)}
+        let magnitude=min(1,(radius-config.deadZone)/(1-config.deadZone)*config.sensitivity)
+        return .init(x:x/radius*magnitude,y:y/radius*magnitude)
+    }
+}
+
 struct ControlProfile: Codable, Identifiable, Equatable {
     static let imageSlots = ["A","B","X","Y","L","R","ZL","ZR","LS","RS",
                              "DLEFT","DUP","DRIGHT","DDOWN","PAUSE","MINUS","PLUS","GEAR","STICK_RING","STICK_KNOB"]
@@ -51,6 +73,8 @@ struct ControlProfile: Codable, Identifiable, Equatable {
     var opacity: Double = 1
     var positions: [String:ControlPoint] = [:]
     var individualScale: [String:Double] = [:]
+    var options: ControlInputOptions? // optional for v1.1 profile migration
+    var input: ControlInputOptions { (options ?? ControlInputOptions()).sanitized() }
     static func limit(_ value: Double, _ lo: Double, _ hi: Double, fallback: Double) -> Double {
         guard value.isFinite else { return fallback }
         return min(hi,max(lo,value))
@@ -67,6 +91,7 @@ struct ControlProfile: Codable, Identifiable, Equatable {
         p.positions=positions.filter { Self.layoutSlots.contains($0.key) }.mapValues { $0.sanitized() }
         p.individualScale=individualScale.filter { Self.layoutSlots.contains($0.key) }
             .mapValues { Self.limit($0,0.75,1.25,fallback:1) }
+        p.options=options?.sanitized()
         return p
     }
     func point(_ name: String) -> ControlPoint {
@@ -117,5 +142,25 @@ struct ControlProfileLibrary: Codable, Equatable {
         profiles.remove(at:i)
         if selected==id {selected=profiles[0].id}
         return true
+    }
+}
+
+struct ProfilePackage: Codable {
+    static let maxBytes=4*1024*1024
+    var version=1
+    var profile:ControlProfile
+    var pngs:[String:Data]
+    enum Failure: Error {case invalid}
+    func encoded() throws -> Data {
+        let d=try JSONEncoder().encode(self)
+        guard d.count<=Self.maxBytes else{throw Failure.invalid}
+        return d
+    }
+    static func decode(_ data:Data) throws -> Self {
+        guard data.count<=maxBytes else{throw Failure.invalid}
+        let p=try JSONDecoder().decode(Self.self,from:data)
+        guard p.version==1,p.pngs.count<=ControlProfile.imageSlots.count,
+              p.pngs.keys.allSatisfy({ControlProfile.imageSlots.contains($0)}) else{throw Failure.invalid}
+        return p
     }
 }

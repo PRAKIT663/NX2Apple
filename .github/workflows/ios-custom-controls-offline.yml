@@ -60,7 +60,7 @@ jobs:
             "$kit/OfflineLicense.swift" "$kit/OfflineLicenseTest.swift" -o "$RUNNER_TEMP/offline-license-test"
           "$RUNNER_TEMP/offline-license-test" "$RUNNER_TEMP/receipt.json"
           sdk="$(xcrun --sdk iphoneos --show-sdk-path)"
-          xcrun --sdk iphoneos swiftc -swift-version 5 -typecheck -target arm64-apple-ios18.0 -sdk "$sdk" "$kit/OfflineLicense.swift"
+          xcrun --sdk iphoneos swiftc -swift-version 5 -typecheck -target arm64-apple-ios18.0 -sdk "$sdk" "$kit/OfflineLicense.swift" "$kit/OfflineReconnectMonitor.swift"
           echo "PASS: iOS offline receipt verifier, Keychain cache and network policy typecheck"
       - name: Build original touch skin and offline authorization test IPA
         run: |
@@ -84,14 +84,16 @@ jobs:
           print("PASS: 20 separate original RGBA assets")
           PY
           xcrun --sdk macosx swiftc -swift-version 5 -parse-as-library -O \
-            "$kit/demo/ControlProfiles.swift" "$kit/demo/ControlProfilesTest.swift" -o "$RUNNER_TEMP/control-profiles-test"
+            "$kit/demo/ControlProfiles.swift" "$kit/demo/PerformanceProfiles.swift" "$kit/demo/ControlProfilesTest.swift" -o "$RUNNER_TEMP/control-profiles-test"
           "$RUNNER_TEMP/control-profiles-test"
           plutil -lint "$app/Info.plist"
           xcrun --sdk iphoneos swiftc -swift-version 5 -parse-as-library -O \
             -target arm64-apple-ios18.0 -sdk "$sdk" \
-            -framework SwiftUI -framework UIKit -framework Foundation -framework CryptoKit -framework Security \
+            -framework SwiftUI -framework UIKit -framework Foundation -framework CryptoKit -framework Security -framework GameController -framework Network \
             "$kit/demo/ControlOfflineDemo.swift" "$kit/demo/ControlProfiles.swift" \
-            "$kit/demo/ControlThemeEditor.swift" "$kit/src/RuntimeControlSkinPicker.swift" \
+            "$kit/demo/ControlThemeEditor.swift" "$kit/demo/PerformanceProfiles.swift" \
+            "$kit/demo/ProfileTransfer.swift" "$kit/demo/ControlTouchLayer.swift" "$kit/demo/RuntimeDiagnostics.swift" \
+            "$kit/src/RuntimeControlSkinPicker.swift" \
             "$PWD/tools/offline-license-kit/OfflineLicense.swift" \
             -o "$app/ControlOfflineDemo"
           file "$app/ControlOfflineDemo"
