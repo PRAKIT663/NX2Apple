@@ -151,83 +151,103 @@ struct RuntimeFrameworkTestView:View {
     @StateObject private var diagnostics=RuntimeDiagnostics()
     @State private var request=0
     @State private var verifiedForeground=false
+    @State private var showTestResult=false
     @Environment(\.scenePhase) private var phase
     @AppStorage("original-performance-mode") private var mode=PerformanceMode.automatic.rawValue
-    @AppStorage("original-show-diagnostics") private var showDiagnostics=true
+    @AppStorage("original-show-diagnostics") private var showDiagnostics=false
     private let timer=Timer.publish(every:3,on:.main,in:.common).autoconnect()
     private var target:PerformanceMode.Targets {
         (PerformanceMode(rawValue:mode) ?? .automatic).targets(ramGiB:diagnostics.ramGiB,
             thermal:diagnostics.thermal,lowPower:diagnostics.lowPower)
     }
+    private func runTest(_ action:()->Void) {
+        action()
+        showTestResult=true
+    }
+    private func toolbarIcon(_ symbol:String)->some View {
+        Image(systemName:symbol)
+            .font(.system(size:16,weight:.semibold))
+            .frame(width:32,height:32)
+            .background(.black.opacity(0.52),in:Circle())
+            .frame(width:44,height:44).contentShape(Rectangle())
+    }
     private var testToolbar:some View {
-        HStack(spacing:7) {
+        HStack(spacing:2) {
             if !auth.enabled {
-                Button {auth.activate()} label:{Label("เปิดใช้ทดสอบ",systemImage:"lock.open.fill")}
+                Button {runTest{auth.activate()}} label:{Label("เปิดใช้ทดสอบ",systemImage:"lock.open.fill")}
                     .buttonStyle(.borderedProminent).tint(.blue)
             }
             Menu {
-                Button("Activate fixture"){auth.activate()}
-                Button("Check offline"){auth.offline()}
-                Button("Test expiry"){auth.expiryTest()}
-                Button("Revoke test",role:.destructive){auth.revoke()}
+                Button("สถานะสิทธิ์"){showTestResult=true}
+                Toggle("แสดง FPS จอ · RAM · อุณหภูมิ",isOn:$showDiagnostics)
+                Divider()
+                Button("Activate fixture"){runTest{auth.activate()}}
+                Button("Check offline"){runTest{auth.offline()}}
+                Button("Test expiry"){runTest{auth.expiryTest()}}
+                Button("Revoke test",role:.destructive){runTest{auth.revoke()}}
             } label: {
-                Label("ทดสอบ",systemImage:"checklist")
-                    .padding(.horizontal,12).padding(.vertical,8)
-                    .background(.black.opacity(0.60),in:Capsule())
-            }
+                toolbarIcon("checklist")
+            }.accessibilityLabel("เมนูทดสอบและข้อมูลประสิทธิภาพ")
             Button {request &+= 1} label: {
-                Label("ปรับปุ่ม",systemImage:"slider.horizontal.3")
-                    .padding(.horizontal,12).padding(.vertical,8)
-                    .background(.black.opacity(0.60),in:Capsule())
-            }.buttonStyle(.plain)
+                toolbarIcon("gearshape")
+            }.buttonStyle(.plain).accessibilityLabel("ปรับปุ่ม")
         }.font(.caption.weight(.semibold)).foregroundStyle(.white)
+    }
+    private var diagnosticsOverlay:some View {
+        VStack(spacing:3) {
+            Text((auth.enabled ? status.frameLabel:"Controls locked")+" · Frames "+String(status.frames))
+                .font(.caption2).lineLimit(1)
+            Text(String(format:"จอ %.0f FPS · %.1f ms · RAM %.0f MB · ร้อน %d/3 · แนะนำ %dp / %d fps",
+                diagnostics.screenFPS,diagnostics.interval,diagnostics.appMiB,diagnostics.thermal,target.height,target.fps))
+                .font(.caption2).lineLimit(1).minimumScaleFactor(0.65)
+            Text("พื้นที่ฉาก "+status.viewport+" · Framework test").font(.caption2)
+        }.foregroundStyle(.white).padding(.horizontal,10).padding(.vertical,5)
+            .background(.black.opacity(0.44),in:RoundedRectangle(cornerRadius:8))
+            .allowsHitTesting(false)
+    }
+    private func refreshDiagnostics() {
+        if verifiedForeground && showDiagnostics {diagnostics.startLink()}
+        else {diagnostics.stopLink()}
     }
     var body:some View {
         ZStack {
-            // The render surface fills the device. Toolbars and status are
-            // overlays, so their height never shrinks the 3D viewport.
+            // The render surface fills the device. The two small icons never
+            // consume layout space. Test results are available on demand.
             RuntimeFrameworkCanvas(status:status,authorized:auth.enabled,foreground:verifiedForeground,
                                   settingsRequest:request)
                 .ignoresSafeArea(.container,edges:.all)
                 .overlay(alignment:.center) {
                     Image(systemName:"plus").font(.title3).foregroundStyle(.white.opacity(0.8)).allowsHitTesting(false)
                 }
-            VStack(spacing:3) {
-                testToolbar
-                Text(auth.message)
-                    .font(.caption2).foregroundStyle(auth.enabled ? .mint:.orange)
-                    .lineLimit(1).minimumScaleFactor(0.65)
-                    .padding(.horizontal,8).padding(.vertical,3)
-                    .background(.black.opacity(0.42),in:Capsule()).allowsHitTesting(false)
-                Spacer(minLength:0)
-                VStack(spacing:3) {
-                    Text((auth.enabled ? status.frameLabel:"Controls locked")+" · Frames "+String(status.frames))
-                        .font(.caption2).lineLimit(1)
-                    if showDiagnostics {
-                        Text(String(format:"จอ %.0f FPS · %.1f ms · RAM %.0f MB · ร้อน %d/3 · แนะนำ %dp / %d fps",
-                            diagnostics.screenFPS,diagnostics.interval,diagnostics.appMiB,diagnostics.thermal,target.height,target.fps))
-                            .font(.caption2).lineLimit(1).minimumScaleFactor(0.65)
-                        Text("พื้นที่ฉาก "+status.viewport+" · Framework test").font(.caption2)
-                    }
-                }.foregroundStyle(.white).padding(.horizontal,10).padding(.vertical,5)
-                    .background(.black.opacity(0.44),in:RoundedRectangle(cornerRadius:8))
-                    .allowsHitTesting(false)
-            }.padding(.vertical,3).padding(.horizontal,8)
+        }
+        .overlay(alignment:.top) {testToolbar.padding(.top,2)}
+        .overlay(alignment:.bottom) {
+            if showDiagnostics {diagnosticsOverlay.padding(.bottom,3)}
         }
         .frame(maxWidth:.infinity,maxHeight:.infinity)
         .foregroundStyle(.white).background(.black)
         .preferredColorScheme(.dark)
         .onAppear {
-            auth.checkWhileActive();verifiedForeground=phase == .active;diagnostics.startLink()
+            auth.checkWhileActive();verifiedForeground=phase == .active;refreshDiagnostics()
         }
         .onDisappear {verifiedForeground=false;diagnostics.stopLink()}
         .onChange(of:phase){_,value in
-            if value == .active {auth.checkWhileActive();verifiedForeground=true;diagnostics.startLink()}
-            else {verifiedForeground=false;diagnostics.stopLink()}
+            if value == .active {auth.checkWhileActive();verifiedForeground=true}
+            else {verifiedForeground=false}
+            refreshDiagnostics()
         }
+        .onChange(of:showDiagnostics){_,_ in refreshDiagnostics()}
+        .alert("ผลการทดสอบ",isPresented:$showTestResult) {
+            Button("ตกลง",role:.cancel){}
+        } message:{Text(auth.message)}
         .onReceive(timer){_ in auth.checkWhileActive()}
     }
 }
 @main struct RuntimeFrameworkHostDemo:App {
+    init() {
+        // The editor shares this preference. Register the clean host default
+        // without overwriting a player's explicit saved choice.
+        UserDefaults.standard.register(defaults:["original-show-diagnostics":false])
+    }
     var body:some Scene {WindowGroup {RuntimeFrameworkTestView()}}
 }
