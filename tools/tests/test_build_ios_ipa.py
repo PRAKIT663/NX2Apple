@@ -61,7 +61,9 @@ class LocalGame(unittest.TestCase):
         self.framework = self.root / f'DmGame{self.title}.framework'
         self.framework.mkdir()
         self.manifest = dict(title_id=self.title, framework=self.framework.name, loader='FH',
-                             framework_executable=self.framework.stem, min_os='26.0')
+                             framework_executable=self.framework.stem, min_os='26.0',
+                             name='Example: "Game" & เกม', display_version='2.3.4')
+        (self.framework / 'icon.png').write_bytes(b'synthetic icon')
         (self.framework / self.framework.stem).write_bytes(b'synthetic fixture')
         (self.framework / 'Info.plist').write_bytes(plistlib.dumps({'CFBundleExecutable': self.framework.stem, 'MinimumOSVersion': '26.0'}))
         (self.framework / 'game.manifest.json').write_text(json.dumps(self.manifest))
@@ -81,6 +83,10 @@ class LocalGame(unittest.TestCase):
                 gen = Path(env['SHELL_DIR']) / 'Gen'
                 gen.mkdir(parents=True)
                 (gen / 'DmShell.entitlements').touch()
+                info = {'MinimumOSVersion': '26.0'}
+                for key in ('CFBundleIcons', 'CFBundleIcons~ipad'):
+                    info[key] = {'CFBundlePrimaryIcon': {'CFBundleIconFiles': ['AppIcon60x60']}}
+                (gen / 'Info.plist').write_bytes(plistlib.dumps(info))
             elif name == 'xcodebuild':
                 # The shell does not contain the problematic HLE assembly.
                 self.assertIn('LLVM_LTO=YES', args)
@@ -88,7 +94,14 @@ class LocalGame(unittest.TestCase):
                 app = archive / 'Products/Applications/DmShell.app'
                 app.mkdir(parents=True)
                 (app / 'DmShell').write_bytes(b'synthetic shell')
-                (app / 'Info.plist').write_bytes(plistlib.dumps({'MinimumOSVersion': '26.0'}))
+                info = plistlib.loads((Path(env['SHELL_DIR']) / 'Gen/Info.plist').read_bytes())
+                (app / 'Info.plist').write_bytes(plistlib.dumps(info))
+                if env.get('DM_SHELL_ICON'):
+                    self.assertEqual(env['DM_SHELL_ICON'], str(self.framework / 'icon.png'))
+                    self.assertEqual(env['DM_BUNDLE_ID'], 'org.nxnative.game.0100000000000000')
+                    self.assertEqual(env['DM_APP_VERSION'], '2.3.4')
+                    for icon in ('AppIcon60x60@2x.png', 'AppIcon60x60@3x.png', 'AppIcon76x76@2x.png', 'AppIcon83.5x83.5@2x.png'):
+                        (app / icon).write_bytes(b'synthetic icon')
                 if env['DM_SHELL_FRAMEWORKS']:
                     shutil.copytree(self.framework, app / 'Frameworks' / self.framework.name)
             elif name == 'ditto':
@@ -100,16 +113,38 @@ class LocalGame(unittest.TestCase):
         if not shutil.which('zip') or not shutil.which('unzip'):
             self.skipTest('zip and unzip required')
         with patch.object(ipa, 'run', side_effect=commands):
-            for framework, kind in ((None, 'shell-only'), (self.framework, 'local-game')):
+            for framework, kind in ((None, 'shell-only'), (self.framework, 'local-game'), (self.framework, 'standalone-slim')):
                 with self.subTest(kind=kind):
-                    out = ipa.archive_shell('A16_Optimized', self.root / kind, framework)
+                    out = ipa.archive_shell('A16_Optimized', self.root / kind, framework, standalone=kind == 'standalone-slim')
                     self.assertIn(kind, out.name)
                     with zipfile.ZipFile(out) as archive:
                         names = archive.namelist()
                         self.assertIn('Payload/DmShell.app/DmShell', names)
+                        info = plistlib.loads(archive.read('Payload/DmShell.app/Info.plist'))
+                        if kind == 'standalone-slim':
+                            self.assertEqual(info['CFBundleDisplayName'], self.manifest['name'])
+                            self.assertEqual(info['CFBundleShortVersionString'], '2.3.4')
+                            self.assertEqual(info['DMStandaloneTitleID'], self.title)
+                            self.assertIn('Payload/DmShell.app/AppIcon60x60@3x.png', names)
+                        else:
+                            self.assertNotIn('DMStandaloneTitleID', info)
                         self.assertEqual(any(n.startswith('Payload/DmShell.app/Frameworks/') for n in names),
                                          framework is not None)
                     self.assertTrue((out.parent / 'Runtime.entitlements').is_file())
+
+    def test_standalone_requires_a_game_icon_and_preserves_display_version(self):
+        (self.framework / 'game.manifest.json').write_text(json.dumps(dict(self.manifest, display_version='2.0 Beta')))
+        metadata, icon = ipa.standalone_metadata(self.framework)
+        self.assertEqual(metadata['CFBundleShortVersionString'], '1.0.0')
+        self.assertEqual(metadata['DMGameDisplayVersion'], '2.0 Beta')
+        icon.unlink()
+        with self.assertRaisesRegex(ValueError, 'icon'):
+            ipa.standalone_metadata(self.framework)
+
+    def test_metadata_rejects_build_setting_expansion(self):
+        (self.framework / 'game.manifest.json').write_text(json.dumps(dict(self.manifest, name='$(PRODUCT_NAME)')))
+        with self.assertRaisesRegex(ValueError, 'Invalid game name'):
+            ipa.standalone_metadata(self.framework)
 
     def test_real_game_inputs_refused_in_actions(self):
         seed = self.root / 'seed'

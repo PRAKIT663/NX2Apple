@@ -20,6 +20,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 ENGINE = ROOT / 'engine'
 SHELL = ROOT / 'frontend-ios/Shell'
+DEVICE_ICON_FILES = ('AppIcon60x60@2x.png', 'AppIcon60x60@3x.png', 'AppIcon76x76@2x.png', 'AppIcon83.5x83.5@2x.png')
 PROFILES = {
     'A16_Optimized': '-mcpu=apple-a16',
     # DmShellGame contains assembly using LSE atomics. Keep this ISA requirement
@@ -92,6 +93,47 @@ def manifest_for(framework):
     if manifest.get('min_os') != '26.0' or info.get('MinimumOSVersion') != '26.0':
         raise ValueError('Framework deployment target differs from the current iOS 26 shell')
     return manifest
+
+
+def standalone_metadata(framework):
+    """Derive app identity only from the validated, already compiled game."""
+    manifest = manifest_for(framework)
+    title = manifest['title_id'].upper()
+    name = manifest.get('name')
+    version = manifest.get('display_version')
+    for key, value in (('name', name), ('display version', version)):
+        if (not isinstance(value, str) or not value.strip() or len(value) > 256
+                or any(ord(c) < 32 for c in value) or '$(' in value or '${' in value):
+            raise ValueError(f'Invalid game {key} in the compiled framework')
+    # Apple's version fields require decimal components. Keep the original
+    # game version too, so non-numeric labels are never silently lost.
+    marketing = '1.0.0'
+    if re.fullmatch(r'[0-9]{1,4}(?:\.[0-9]{1,4}){0,2}', version):
+        parts = [str(int(part)) for part in version.split('.')]
+        marketing = '.'.join(parts + ['0'] * (3 - len(parts)))
+    # The same title can be rebuilt with either CPU profile without changing
+    # its identity. Different titles never replace each other or the library.
+    icon = framework / 'icon.png'
+    if not icon.is_file():
+        raise ValueError('Standalone game needs an icon: include the original icon.jpg in the prepared seed')
+    return {
+        'CFBundleDisplayName': name,
+        'CFBundleName': name,
+        'CFBundleIdentifier': f'org.nxnative.game.{title.lower()}',
+        'CFBundleShortVersionString': marketing,
+        'CFBundleVersion': marketing,
+        'DMStandaloneTitleID': title,
+        'DMGameDisplayVersion': version,
+    }, icon
+
+
+def validate_standalone_info(info, expected):
+    for key, value in expected.items():
+        if info.get(key) != value:
+            raise ValueError(f'Standalone IPA metadata does not match the game: {key}')
+    for key in ('CFBundleIcons', 'CFBundleIcons~ipad'):
+        if 'AppIcon60x60' not in info.get(key, {}).get('CFBundlePrimaryIcon', {}).get('CFBundleIconFiles', []):
+            raise ValueError(f'Standalone IPA is missing its game icon declaration: {key}')
 
 
 def validate_resolved_flags(settings, profile):
@@ -174,13 +216,30 @@ def prepare_device_data(root, framework_dir, manifest, image):
     return target
 
 
-def archive_shell(profile, root, framework=None, *, engine=ENGINE):
+def archive_shell(profile, root, framework=None, *, engine=ENGINE, standalone=False):
     project = root / 'shell'
     env = dict(os.environ, SHELL_DIR=str(project), DM_SHELL_ALLOW_EMPTY='0' if framework else '1',
                DM_SHELL_FRAMEWORKS=str(framework) if framework else '', FONT_PY=sys.executable, DM_ENGINE_DIR=str(engine))
     # The core override applies only to the framework subprocess, not the shell.
     env.pop('XCODE_XCCONFIG_FILE', None)
+    env.pop('DM_SHELL_ICON', None)
+    metadata = None
+    if standalone:
+        if framework is None:
+            raise ValueError('Standalone packaging requires exactly one game framework')
+        metadata, icon = standalone_metadata(framework)
+        env.update(DM_BUNDLE_ID=metadata['CFBundleIdentifier'],
+                   DM_APP_VERSION=metadata['CFBundleShortVersionString'],
+                   DM_SHELL_ICON=str(icon), DM_SHELL_NAME='NX2Apple')
     run('bash', SHELL / 'build_shell.sh', '--prepare-xcode', env=env)
+    if metadata:
+        # Never interpolate an untrusted title into the XcodeGen YAML. Update
+        # the generated plist as structured data, before compilation.
+        plist = project / 'Gen/Info.plist'
+        info = plistlib.loads(plist.read_bytes())
+        info.update(metadata)
+        plist.write_bytes(plistlib.dumps(info))
+        validate_standalone_info(info, metadata)
     entitlements = project / 'Gen/DmShell.entitlements'
     shutil.copyfile(SHELL / 'Runtime.entitlements', entitlements)
     run('plutil', '-lint', entitlements)
@@ -198,7 +257,13 @@ def archive_shell(profile, root, framework=None, *, engine=ENGINE):
     if framework:
         manifest_for(app / 'Frameworks' / framework.name)
     with (app / 'Info.plist').open('rb') as fp:
-        minimum = plistlib.load(fp)['MinimumOSVersion']
+        info = plistlib.load(fp)
+    minimum = info['MinimumOSVersion']
+    if metadata:
+        validate_standalone_info(info, metadata)
+        for name in DEVICE_ICON_FILES:
+            if not (app / name).is_file():
+                raise ValueError(f'Standalone IPA is missing its game icon resource: {name}')
     print(f'Actual shell minimum iOS: {minimum}')
     # Do not claim that the generated binary supports old OSes.
     if minimum != '26.0':
@@ -208,7 +273,7 @@ def archive_shell(profile, root, framework=None, *, engine=ENGINE):
     run('ditto', app, payload / 'DmShell.app')
     artifacts = root / 'artifacts'
     artifacts.mkdir()
-    kind = 'local-game' if framework else 'shell-only'
+    kind = 'standalone-slim' if standalone else ('local-game' if framework else 'shell-only')
     ipa = artifacts / f'NX2Apple-{profile}-{kind}-unsigned.ipa'
     run('zip', '-qry', ipa, 'Payload', cwd=payload.parent)
     run('unzip', '-tq', ipa)

@@ -112,6 +112,7 @@ to the following ZIP layout (schema 1):
 input.zip
 ├── seed/
 │   ├── seed.json
+│   ├── icon.jpg
 │   ├── ExeFS/
 │   └── shader/
 │       ├── pkg/
@@ -121,7 +122,7 @@ input.zip
 
 Include the full registered build seed from the existing local launcher and its exact matching
 RomFS image. Preserve the seed's structure and metadata. A single registered base title with
-its matching update is supported. Custom profile scripts, multi-program titles, add-on
+its matching update is supported. Include the game's original icon as `seed/icon.jpg`. Custom profile scripts, multi-program titles, add-on
 content, JIT inputs and external HTML are not accepted by this hosted packager.
 Raw NSP, XCI, NSZ or NCA packages, keys and signing certificates are not accepted.
 The device Game data picker selects a folder with a built RomFS image, not a raw NSP.
@@ -134,16 +135,22 @@ runner must have sufficient disk space for build intermediates. Archives with in
 links, special files, duplicate names, scripts or signing material are rejected.
 Game-input runs are permitted only in a private repository.
 
-A populated build compiles the game's own `DmShellGame` host and embeds its
-`DmGame<title ID>.framework` in the modern DmShell archive. Offline PSO archives are disabled
+A populated build compiles the game's own `DmShellGame` host and embeds its single
+`DmGame<title ID>.framework` in a standalone app. Its Home Screen name, version and
+AppIcon come from the compiled game manifest and icon; its bundle ID is
+`org.nxnative.game.<lowercase title ID>` independently of CPU profile. It starts with
+that game's cover and settings; Play becomes available when the matching game data
+is present. Non-numeric version labels are retained in `DMGameDisplayVersion`, with
+a valid numeric iOS version as fallback. Offline PSO archives are disabled
 for this hosted path to keep the IPA small. The workflow produces two private artifacts:
 
-1. **NX2Apple-<profile>-game-unsigned**: shell and compiled framework, without RomFS.
+1. **NX2Apple-<profile>-standalone-slim-unsigned**: standalone Slim IPA and entitlements,
+   containing the shell and single compiled framework, without RomFS.
 2. **NX2Apple-<profile>-game-data**: `<title ID>/romfs.img`, copied from the matched input
    and updated with the shader trailer required by the freshly built framework.
 
-Extract the second artifact and place the image under Files → On My iPhone → NX2Apple →
-`games/<title ID>/romfs.img`, or select its parent via Settings → Game data.
+Extract the second artifact and place the image under Files → On My iPhone → <game name> →
+`games/<title ID>/romfs.img`, or select its folder using the Game data picker in the game settings.
 The IPA must be signed with an authorized provisioning profile before installation.
 The original image is not modified. The workflow verifies the archive metadata, actual
 arm64 Mach-O minimum iOS 26.0 for the shell and framework, and the absence of RomFS

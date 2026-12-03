@@ -117,8 +117,14 @@ class ArchiveTests(unittest.TestCase):
 
     def write_shell(self, path, minimum='26.0', framework=None, game_data=False):
         with zipfile.ZipFile(path, 'w') as z:
-            z.writestr('Payload/DmShell.app/Info.plist', plistlib.dumps(
-                {'MinimumOSVersion': minimum, 'CFBundleExecutable': 'DmShell'}))
+            info = {'MinimumOSVersion': minimum, 'CFBundleExecutable': 'DmShell'}
+            if framework:
+                info.update(ipa.standalone_metadata(framework)[0])
+                for key in ('CFBundleIcons', 'CFBundleIcons~ipad'):
+                    info[key] = {'CFBundlePrimaryIcon': {'CFBundleIconFiles': ['AppIcon60x60']}}
+                for name in ('AppIcon60x60@2x.png', 'AppIcon60x60@3x.png', 'AppIcon76x76@2x.png', 'AppIcon83.5x83.5@2x.png'):
+                    z.writestr('Payload/DmShell.app/' + name, b'icon fixture')
+            z.writestr('Payload/DmShell.app/Info.plist', plistlib.dumps(info))
             z.writestr('Payload/DmShell.app/DmShell', b'fixture')
             if framework:
                 root = 'Payload/DmShell.app/Frameworks/' + framework.name
@@ -133,7 +139,8 @@ class ArchiveTests(unittest.TestCase):
         framework.mkdir(parents=True)
         (framework / framework.stem).write_bytes(b'fixture')
         manifest = dict(title_id=title, framework=framework.name, loader='FH',
-                        framework_executable=framework.stem, min_os='26.0')
+                        framework_executable=framework.stem, min_os='26.0', name='Example Game', display_version='2.3.4')
+        (framework / 'icon.png').write_bytes(b'icon fixture')
         (framework / 'Info.plist').write_bytes(plistlib.dumps(
             {'CFBundleExecutable': framework.stem, 'MinimumOSVersion': '26.0'}))
         (framework / 'game.manifest.json').write_text(json.dumps(manifest))
@@ -144,6 +151,10 @@ class ArchiveTests(unittest.TestCase):
         framework = self.fixture_framework(self.root)
         self.write_shell(path, framework=framework)
         ipa.verify_shell_ipa(path, framework=framework)
+        with zipfile.ZipFile(path, 'a') as z:
+            z.writestr('Payload/DmShell.app/Frameworks/DmGame0100000000000000.framework/other', b'fixture')
+        with self.assertRaisesRegex(ValueError, 'exactly one game framework'):
+            ipa.verify_shell_ipa(path, framework=framework)
         self.write_shell(path, minimum='17.0', framework=framework)
         with self.assertRaisesRegex(ValueError, 'deployment target'):
             ipa.verify_shell_ipa(path, framework=framework)
@@ -151,7 +162,7 @@ class ArchiveTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'published separately'):
             ipa.verify_shell_ipa(path)
         self.write_shell(path)
-        with self.assertRaisesRegex(ValueError, 'compiled DmShellGame'):
+        with self.assertRaisesRegex(ValueError, 'metadata does not match'):
             ipa.verify_shell_ipa(path, framework=framework)
 
     def test_game_build_routes_to_two_separate_outputs(self):
@@ -170,6 +181,7 @@ class ArchiveTests(unittest.TestCase):
             return framework
         def shell(profile, root, framework, **kwargs):
             self.assertEqual(kwargs['engine'], scratch / 'game-engine')
+            self.assertTrue(kwargs['standalone'])
             root.mkdir()
             path = root / 'app.ipa'
             self.write_shell(path, framework=framework)
@@ -183,7 +195,7 @@ class ArchiveTests(unittest.TestCase):
              patch.object(ipa, 'run', side_effect=commands):
             artifact = ipa.build_split_game('Universal_ARM64', scratch, output, self.root / 'seed',
                                             self.root / 'romfs.img', {'title_id': title})
-        self.assertEqual(artifact, output / 'ipa/NX2Apple-Universal_ARM64-game-unsigned.ipa')
+        self.assertEqual(artifact, output / 'ipa/NX2Apple-010015100B514000-Universal_ARM64-slim-unsigned.ipa')
         self.assertEqual((output / 'romfs' / title / 'romfs.img').read_bytes(),
                          b'synthetic image with shader trailer')
         with zipfile.ZipFile(artifact) as z:

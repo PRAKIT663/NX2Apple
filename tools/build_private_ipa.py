@@ -24,9 +24,9 @@ from urllib.parse import urlsplit
 import zipfile
 
 if __package__:
-    from .build_ios_ipa import ENGINE, ROOT, SHELL, PROFILES, archive_shell, build_game, check_core, load_romfs_image, manifest_for, require_tools, run
+    from .build_ios_ipa import DEVICE_ICON_FILES, ENGINE, ROOT, SHELL, PROFILES, archive_shell, build_game, check_core, load_romfs_image, manifest_for, require_tools, run, standalone_metadata, validate_standalone_info
 else:
-    from build_ios_ipa import ENGINE, ROOT, SHELL, PROFILES, archive_shell, build_game, check_core, load_romfs_image, manifest_for, require_tools, run
+    from build_ios_ipa import DEVICE_ICON_FILES, ENGINE, ROOT, SHELL, PROFILES, archive_shell, build_game, check_core, load_romfs_image, manifest_for, require_tools, run, standalone_metadata, validate_standalone_info
 
 MAX_DOWNLOAD = 16 * 2**30
 MAX_EXPANDED = 24 * 2**30
@@ -238,6 +238,15 @@ def verify_shell_ipa(path, *, framework=None, scratch=None):
         binaries = [f'{app}/DmShell']
         if framework is not None:
             manifest = manifest_for(framework)
+            expected, _ = standalone_metadata(framework)
+            validate_standalone_info(info, expected)
+            game_frameworks = {name.split('/')[3] for name in names
+                               if name.startswith(f'{app}/Frameworks/DmGame') and len(name.split('/')) > 3}
+            if game_frameworks != {framework.name}:
+                raise ValueError('Standalone IPA must contain exactly one game framework')
+            for icon in DEVICE_ICON_FILES:
+                if f'{app}/{icon}' not in names:
+                    raise ValueError(f'Standalone IPA is missing game icon resource: {icon}')
             fw = f'{app}/Frameworks/{framework.name}'
             executable = f'{fw}/{manifest["framework_executable"]}'
             if executable not in names or f'{fw}/game.manifest.json' not in names:
@@ -245,7 +254,7 @@ def verify_shell_ipa(path, *, framework=None, scratch=None):
             if json.loads(z.read(f'{fw}/game.manifest.json')) != manifest:
                 raise ValueError('IPA framework manifest does not match the build')
             binaries.append(executable)
-        elif any(name.startswith(f'{app}/Frameworks/DmGame') for name in names):
+        elif 'DMStandaloneTitleID' in info or any(name.startswith(f'{app}/Frameworks/DmGame') for name in names):
             raise ValueError('Empty-shell IPA unexpectedly contains a game framework')
         if scratch is not None:
             for index, name in enumerate(binaries):
@@ -275,9 +284,9 @@ def build_split_game(profile, scratch, output, seed, image, meta):
     romfs = work / 'DeviceData' / 'games' / title / 'romfs.img'
     if not romfs.is_file():
         raise ValueError('Missing separate device game image')
-    built = archive_shell(profile, scratch / 'shell-build', framework, engine=engine)
+    built = archive_shell(profile, scratch / 'shell-build', framework, engine=engine, standalone=True)
     verify_shell_ipa(built, framework=framework, scratch=scratch)
-    artifact = output / 'ipa' / f'NX2Apple-{profile}-game-unsigned.ipa'
+    artifact = output / 'ipa' / f'NX2Apple-{title}-{profile}-slim-unsigned.ipa'
     data = output / 'romfs' / title / 'romfs.img'
     data.parent.mkdir(parents=True)
     shutil.move(built, artifact)

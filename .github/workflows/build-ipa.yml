@@ -1,4 +1,4 @@
-name: Build unsigned iOS shell IPA
+name: Build unsigned iOS shell or standalone game IPA
 
 on:
   workflow_dispatch:
@@ -12,7 +12,7 @@ on:
           - A16_Optimized
           - Universal_ARM64
       game_seed_url:
-        description: 'Optional direct HTTPS URL returning a trusted ZIP of your prepared seed/ and romfs.img'
+        description: 'Optional direct HTTPS URL returning a trusted ZIP of your prepared seed/ (including icon.jpg) and romfs.img; one game app'
         type: string
         required: false
         default: ''
@@ -79,15 +79,15 @@ jobs:
           {
             echo '### IPA'
             echo "Profile: $BUILD_PROFILE"
-            echo 'The IPA is a modern iOS 26 DmShell. Game data, when supplied,'
-            echo 'is uploaded in a separate artifact containing <title ID>/romfs.img.'
+            echo 'iOS 26 / Metal 4. Seed builds produce a single-game Slim IPA with game name, icon and settings at startup.'
+            echo 'Game data is uploaded separately as <title ID>/romfs.img. Place it in the installed game app’s Documents/games folder.'
             echo 'External signing is required. Build success is not a gameplay test.'
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload unsigned IPA
         uses: actions/upload-artifact@v4
         with:
-          name: NX2Apple-${{ inputs.build_profile }}-${{ inputs.game_seed_url != '' && 'game' || 'shell-only' }}-unsigned
+          name: NX2Apple-${{ inputs.build_profile }}-${{ inputs.game_seed_url != '' && 'standalone-slim' || 'shell-only' }}-unsigned
           path: ${{ runner.temp }}/nx2apple-output/ipa/
           if-no-files-found: error
           compression-level: 0
