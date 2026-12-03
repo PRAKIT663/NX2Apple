@@ -154,6 +154,17 @@ class ShellMainProvidesWhatFrontIosTakes(unittest.TestCase):
 @unittest.skipUnless(HAS_TOOLS and font_python() and (ENGINE / 'dm/gfx/nvn/dmsh_chain.h').is_file(),
                      'needs macOS, XcodeGen, an iPhoneOS SDK, synced engine/ and a python with fontTools')
 class ShellBuild(unittest.TestCase):
+    def test_empty_shell_can_be_prepared_only_when_requested(self):
+        root = Path(tempfile.mkdtemp()).resolve()
+        self.addCleanup(shutil.rmtree, root)
+        shell = root / 'shell'
+        r = run_script('--prepare-xcode', [], shell, FONT_PY=font_python(), DM_ENGINE_DIR=str(ENGINE),
+                       DM_SHELL_ALLOW_EMPTY='1')
+        self.assertEqual(r.returncode, 0, r.stdout[-3000:] + r.stderr[-2000:])
+        self.assertEqual((shell / 'frameworks.txt').read_text(), '')
+        self.assertTrue((shell / 'DmShell.xcodeproj/project.pbxproj').is_file())
+        self.assertNotIn('DmGame', (shell / 'project.yml').read_text())
+
     def test_the_shell_embeds_the_framework_unlinked_and_builds(self):
         root = Path(tempfile.mkdtemp()).resolve()
         self.addCleanup(shutil.rmtree, root)
