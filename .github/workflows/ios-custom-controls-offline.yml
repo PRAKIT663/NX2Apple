@@ -42,6 +42,10 @@ jobs:
           cc -std=c11 -Wall -Wextra -Werror -I"$kit/runtime" -I"$PWD/generic-source/dm/host" \
             "$kit/tests/test_native_input.c" -lm -o "$RUNNER_TEMP/native-input-test"
           "$RUNNER_TEMP/native-input-test"
+          python3 "$kit/tests/check_native_input_port.py" "$PWD/generic-source" "$RUNNER_TEMP/native-publisher.c"
+          cc -std=c11 -Wall -Wextra -Werror -I"$kit/runtime" -I"$PWD/generic-source/dm/host" \
+            "$RUNNER_TEMP/native-publisher.c" -pthread -lm -o "$RUNNER_TEMP/native-publisher-test"
+          "$RUNNER_TEMP/native-publisher-test"
           python3 "$kit/encode_controls.py" "$RUNNER_TEMP/OriginalTouchSkin.h"
           cmp "$RUNNER_TEMP/OriginalTouchSkin.h" "$kit/src/OriginalTouchSkin.h"
           python3 "$kit/tests/check_runtime_adapter.py" "$PWD/generic-source" "$RUNNER_TEMP/ios-compile-check.m"
@@ -170,6 +174,19 @@ jobs:
             -o "$RUNNER_TEMP/native-input-consumer"
           otool -L "$RUNNER_TEMP/native-input-consumer" | grep '@rpath/EmberRuntimeControls.framework/EmberRuntimeControls'
           echo "PASS: source-only native-input router compiles and links using the existing generic input header"
+          xcrun --sdk iphoneos clang -target arm64-apple-ios18.0 -isysroot "$sdk" \
+            -DEMBER_NATIVE_LINK_FIXTURE -I"$kit/runtime" -I"$PWD/generic-source/dm/host" \
+            -c "$RUNNER_TEMP/native-publisher.c" -o "$RUNNER_TEMP/native-publisher.o"
+          xcrun --sdk iphoneos clang -target arm64-apple-ios18.0 -isysroot "$sdk" \
+            -fobjc-arc -fmodules -Werror -F "$RUNNER_TEMP/Frameworks" \
+            -I"$kit/runtime" -I"$PWD/generic-source/dm/host" \
+            -framework EmberRuntimeControls -framework UIKit -framework Foundation -framework QuartzCore \
+            -Wl,-rpath,@executable_path/Frameworks \
+            "$RUNNER_TEMP/native-publisher.o" "$kit/runtime/RuntimeNativeInputRouter.m" \
+            "$kit/runtime/RuntimeNativeSession.m" "$kit/runtime/RuntimeNativeSessionCheck.m" \
+            -o "$RUNNER_TEMP/native-session-consumer"
+          otool -L "$RUNNER_TEMP/native-session-consumer" | grep '@rpath/EmberRuntimeControls.framework/EmberRuntimeControls'
+          echo "PASS: independent UIKit session links the actual installed common publisher and controller framework"
       - uses: actions/upload-artifact@v4
         with:
           name: Ember-Runtime-Controls-iOS-Framework

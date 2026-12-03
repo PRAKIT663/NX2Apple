@@ -66,3 +66,30 @@ Framework 1.9.3 เพิ่ม header `EmberRuntimeControls-Swift.h` ใน Hea
 อย่าเรียก `dm_input_set` ซ้ำจากทั้ง overlay เก่าและใหม่ และไม่แก้ทางเดินจอย Bluetooth.
 ให้ host ตรวจสิทธิ์ของตนเองก่อน mount/resume ตามสัญญาเดิม และ neutralize ตอนพัก
 ถอนสิทธิ์หรือออกจากฉาก. ไม่มีการเปลี่ยน format Data ระบบตรวจสิทธิ์ หรือชุดคอนโทรลเดิม.
+
+## เชื่อมผ่านเจ้าของอินพุตเดิมในซอร์สทั่วไป
+
+`apply_runtime_input_port.py` เป็นตัวเลือก source-only สำหรับสำเนาซอร์ส frontend
+ที่ตรวจสอบ anchor ตรงกับ pin ที่ใช้ใน workflow เดิม ไม่แตะไฟล์เกม ไม่เปลี่ยนโปรไฟล์
+และไม่เปิดใช้การรับอินพุตเพิ่มอัตโนมัติ. เมื่อไม่ใช้ port ผลของ publisher เดิมเหมือนเดิม.
+
+จุดรับ `dm_ember_input_begin`, `dm_ember_input_submit`, `dm_ember_input_end`
+ใช้ mutex และ publisher เดิมใน DmGamepad แยกจาก physical controller path.
+เจ้าของ host ที่ตรวจสิทธิ์แล้วสามารถส่ง snapshot ของ router ผ่าน generation ปัจจุบัน
+ให้ publisher เดิมรวมปุ่มและเลือกเวกเตอร์ของแต่ละ stick โดยไม่เขียนทับ motion.
+การ reset ของ native (เปลี่ยน layout, พักแอป, prompt, controller change)
+ทำให้ generation เดิมใช้ไม่ได้ รวมถึง callback ของ timer ที่อาจมาช้า.
+Host ต้องพัก/ล้าง router และตรวจ session ของตนก่อนสร้าง generation ใหม่
+ไม่ใช่เปิดสิทธิ์ใหม่อัตโนมัติ. การตั้งค่ากับ Data เดิมไม่เปลี่ยน.
+
+Workflow ตรวจ publisher ที่ติดตั้งลงในสำเนาซอร์ส pin จริงด้วย C harness และ header เดิม
+ไม่ใช่การคอมไพล์หรือฝังในเกมจริง. Host ยังต้องจัดการการ mount และ input lifecycle
+ตามขอบเขตของแอปตนเองก่อนใช้ในผลิตภัณฑ์.
+
+`RuntimeNativeSession.h/.m` รวมการ mount, router และ native generation เป็น source-only
+session สำหรับ host ที่มีสิทธิ์ของตนเอง. ส่งสถานะที่ตรวจแล้วด้วย
+`applyVerifiedAuthorization:foreground:` เมื่อเริ่ม/กลับเข้า foreground หรือ native reset
+ที่ host รับทราบ และ `pause` ก่อนเปิด modal/หยุดอินพุต. การยกเลิก session จะปฏิเสธ
+callback ที่ค้างและคืนปุ่มของ overlay เป็นศูนย์ โดยไม่เปลี่ยน physical controller, profile,
+Data หรือสิทธิ์ของ host. การทดสอบ CI ลิงก์ session เข้ากับ publisher ที่ติดตั้งจริงในสำเนา
+ซอร์สทั่วไปโดยใช้ endpoint จำลอง ไม่มีการฝังเกมใดหรือทดสอบบน iPhone รุ่นนี้โดยตรง.
