@@ -39,3 +39,10 @@ cc -std=c11 -Wall -Wextra -Werror -Isrc tests/test_texture_policy.c -lm -o /tmp/
 ```
 ผ่าน 16 กรณีคำนวณขนาด + 9 กรณี sampler, ตรวจ PNG 20 ไฟล์ และทดสอบการใส่ adapter บนสำเนา source ทั่วไปทั้งก่อน/หลัง patch เดิม
 ตรวจ Xcode โดย compile เฉพาะ layout และ visual helper ที่ถูกใส่เข้า source renderer ทั่วไป ไม่ใช่ทั้งแอป; ยังไม่ได้ทดสอบบน iPhone, ไม่ได้ Build/แก้ไข IPA หรือ Data เกมเดิมและไม่ได้ Deploy Cloudflare ใหม่
+
+## ปุ่มโทนอ่อนและนำเข้า PNG
+Obsidian Matte เป็นธีมต้นฉบับโทนหม่น แสดงตัวอักษร A/B/X/Y และปุ่มไหล่ชัดเจน ไม่กำหนดความหมายคำสั่งแทนแอปโดยอัตโนมัติ สัญลักษณ์เป็นตัวอย่าง ควรจับคู่กับคำสั่งที่แอปรองรับ
+- apply_runtime_skin_import.py ใช้ต่อจาก apply_runtime_controls.py เชื่อมเมนูนำเข้ารูปของ overlay ทั่วไป
+- RuntimeControlSkinPicker.swift ตรวจไฟล์ PNG ไม่เกิน 4 MB, ขนาดต้นฉบับไม่เกิน 4096×4096, แปลงเป็น 160×160 RGBA และใส่ตัวอักษรปุ่มหลัก เก็บเฉพาะไฟล์ใน sandbox แอป
+- นำเข้าทีละปุ่มผ่านแอป Files, แสดงผลใหม่โดยไม่เปลี่ยน input หรือ hit-test, คืนค่ารูปต้นฉบับได้
+- generate_muted_controls.py เป็น source สำหรับสร้างภาพต้นฉบับใหม่

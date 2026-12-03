@@ -4,17 +4,19 @@ import argparse,sys,shutil,tempfile
 from pathlib import Path
 KIT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(KIT))
-import apply_runtime_display, apply_runtime_controls
+import apply_runtime_display, apply_runtime_controls, apply_runtime_skin_import
 
 def check(source, output):
     with tempfile.TemporaryDirectory() as tmp:
         dest=Path(tmp)
-        for name in ('dm/ios/Sources/front_ios.m','dm/ios/Sources/DmGamepad.m','dm/games/settings.tsv'):
+        for name in ('dm/ios/Sources/front_ios.m','dm/ios/Sources/DmGamepad.m','dm/ios/Sources/GameMenu.swift','dm/games/settings.tsv'):
             f=dest/name; f.parent.mkdir(parents=True,exist_ok=True)
             shutil.copyfile(source/name,f)
         original=(dest/'dm/ios/Sources/DmGamepad.m').read_text()
         apply_runtime_display.apply(dest)
         apply_runtime_controls.apply(dest)
+        apply_runtime_skin_import.apply(dest)
+        assert (dest/"dm/ios/Sources/GameMenu.swift").read_text().count("RuntimeControlSkinPicker.shared.makeMenu()")==1
         front=(dest/'dm/ios/Sources/front_ios.m').read_text()
         pad=(dest/'dm/ios/Sources/DmGamepad.m').read_text()
         # Input and ownership code between arrangement and drawing stays byte-identical.
@@ -27,7 +29,7 @@ def check(source, output):
         assert front.count('self.contentScaleFactor = p.scale')==1
         assert 'runtime output choice=%s cap=%u actual=%.0fx%.0f' in front
         assert len([r for r in (dest/'dm/games/settings.tsv').read_text().splitlines() if r.startswith('DM_OUTPUT_SCALE\t')])==1
-        for adapter in (apply_runtime_display,apply_runtime_controls):
+        for adapter in (apply_runtime_display,apply_runtime_controls,apply_runtime_skin_import):
             try: adapter.apply(dest)
             except ValueError: pass
             else: raise AssertionError('duplicate adapter application must fail')
@@ -43,7 +45,7 @@ def check(source, output):
 #import <QuartzCore/CAMetalLayer.h>
 #include <stdlib.h>
 #include "presentation_policy.h"
-#import "OriginalTouchSkin.h"
+#import "RuntimeControlSkin.h"
 #define LOG(...) do {} while(0)
 static void screen_refresh(void) {}
 static void dm_fstep_settle(void) {}
@@ -57,7 +59,7 @@ void original_controls_smoke(CAShapeLayer *parent) {
     if (art && parent.path) art.frame=CGPathGetBoundingBox(parent.path);
 }
 ''')
-    print('PASS: generic display and touch-art adapters; original input/ownership unchanged, duplicate application rejected')
+    print('PASS: generic display, touch-art and user-skin import adapters; original input/ownership unchanged, duplicate application rejected')
 if __name__=='__main__':
     p=argparse.ArgumentParser();p.add_argument('source',type=Path);p.add_argument('output',type=Path)
     a=p.parse_args();check(a.source,a.output)

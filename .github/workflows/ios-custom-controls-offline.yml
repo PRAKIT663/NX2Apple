@@ -1,0 +1,75 @@
+name: Generic Custom Controls and Offline License
+
+on:
+  push:
+    branches: [experiment/ios-custom-controls-offline]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: macos-15-intel
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: mianmuhammadse/nxnative-nobc
+          ref: 634829096267587aed7a578cdcc2ea72ed77ecd8
+          path: generic-source
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            dm/ios/Sources/front_ios.m
+            dm/ios/Sources/DmGamepad.m
+            dm/ios/Sources/GameMenu.swift
+            dm/games/settings.tsv
+      - name: Validate original images and generic renderer policies
+        run: |
+          set -euo pipefail
+          kit="$PWD/tools/ios-performance-kit"
+          cc -std=c11 -Wall -Wextra -Werror -I"$kit/src" "$kit/tests/test_presentation.c" -lm -o "$RUNNER_TEMP/display-test"
+          "$RUNNER_TEMP/display-test"
+          cc -std=c11 -Wall -Wextra -Werror -I"$kit/src" "$kit/tests/test_texture_policy.c" -lm -o "$RUNNER_TEMP/texture-test"
+          "$RUNNER_TEMP/texture-test"
+          python3 "$kit/encode_controls.py" "$RUNNER_TEMP/OriginalTouchSkin.h"
+          cmp "$RUNNER_TEMP/OriginalTouchSkin.h" "$kit/src/OriginalTouchSkin.h"
+          python3 "$kit/tests/check_runtime_adapter.py" "$PWD/generic-source" "$RUNNER_TEMP/ios-compile-check.m"
+      - name: Compile generic UIKit image picker and skin loader
+        run: |
+          set -euo pipefail
+          kit="$PWD/tools/ios-performance-kit"
+          sdk="$(xcrun --sdk iphoneos --show-sdk-path)"
+          xcodebuild -version
+          xcrun --sdk iphoneos clang -target arm64-apple-ios18.0 -isysroot "$sdk" \
+            -fobjc-arc -fblocks -Werror -I"$kit/src" \
+            -c "$RUNNER_TEMP/ios-compile-check.m" -o "$RUNNER_TEMP/RuntimePerformanceCheck.o"
+          xcrun --sdk iphoneos swiftc -swift-version 5 -typecheck -target arm64-apple-ios18.0 -sdk "$sdk" \
+            "$kit/src/RuntimeControlSkinPicker.swift"
+          echo "PASS: custom image importer, actual visual helper, UIKit display policy compile for iOS ARM64"
+      - name: Verify signed 24-hour offline authorization using original fixtures
+        run: |
+          set -euo pipefail
+          kit="$PWD/tools/offline-license-kit"
+          NX_OFFLINE_FIXTURE="$RUNNER_TEMP/receipt.json" node "$kit/test_offline_worker.mjs"
+          xcrun --sdk macosx swiftc -swift-version 5 -parse-as-library -O \
+            "$kit/OfflineLicense.swift" "$kit/OfflineLicenseTest.swift" -o "$RUNNER_TEMP/offline-license-test"
+          "$RUNNER_TEMP/offline-license-test" "$RUNNER_TEMP/receipt.json"
+          sdk="$(xcrun --sdk iphoneos --show-sdk-path)"
+          xcrun --sdk iphoneos swiftc -swift-version 5 -typecheck -target arm64-apple-ios18.0 -sdk "$sdk" "$kit/OfflineLicense.swift"
+          echo "PASS: iOS offline receipt verifier, Keychain cache and network policy typecheck"
+      - name: Package source-only reusable components
+        run: |
+          mkdir -p "$RUNNER_TEMP/kit/tools/activation/protected-data"
+          cp -R tools/ios-performance-kit tools/offline-license-kit "$RUNNER_TEMP/kit/tools/"
+          cp tools/activation/protected-data/worker-protected-data.mjs "$RUNNER_TEMP/kit/tools/activation/protected-data/"
+          find "$RUNNER_TEMP/kit" -type d -name __pycache__ -prune -exec rm -rf {} +
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Generic-iOS-Custom-Controls-Offline-License-Kit
+          path: ${{ runner.temp }}/kit
+          if-no-files-found: error
