@@ -92,6 +92,22 @@ def download(url, destination):
         raise ValueError('Game archive is missing or exceeds the download limit')
 
 
+def validate_downloaded_archive(path):
+    """Validate the downloaded content, rather than trusting the URL suffix."""
+    with path.open('rb') as source:
+        header = source.read(4)
+    if header == b'PFS0':
+        raise ValueError(
+            'Raw NSP/PFS0 package detected. Hosted builds require a prepared seed ZIP '
+            'containing seed/ and matching romfs.img; console keys are not accepted.'
+        )
+    if header not in (b'PK\x03\x04', b'PK\x05\x06') or not zipfile.is_zipfile(path):
+        raise ValueError(
+            'Download is not a valid prepared seed ZIP. Check that the direct URL '
+            'returns the archive itself, not a download page, raw package or key file.'
+        )
+
+
 def safe_member(info):
     name = info.filename
     if not name or '\\' in name or ':' in name or any(ord(c) < 32 or ord(c) == 127 for c in name):
@@ -121,6 +137,7 @@ def unpack_seed(archive, destination):
     """Validate all entries before extracting without restoring executable bits or links."""
     if archive.stat().st_size > MAX_DOWNLOAD:
         raise ValueError('Archive exceeds the download limit')
+    validate_downloaded_archive(archive)
     with zipfile.ZipFile(archive) as z:
         entries = z.infolist()
         if len(entries) > MAX_ENTRIES:
@@ -308,17 +325,20 @@ def main():
             raise ValueError('Keep build output outside the repository')
         os.umask(0o077)
         (output / 'ipa').mkdir(parents=True)
-        with tempfile.TemporaryDirectory(prefix='nx2apple-ipa-', dir=output.parent) as temp:
+        # Keep all scratch files below the same runner-owned directory that
+        # the workflow removes in its always() cleanup step.
+        with tempfile.TemporaryDirectory(prefix='nx2apple-ipa-', dir=output) as temp:
             scratch = Path(temp)
-            check_core(args.profile)
             if url:
-                archive = scratch / 'input.zip'
+                archive = scratch / 'input.download'
                 download(url, archive)
                 seed, image = unpack_seed(archive, scratch / 'input')
                 archive.unlink()
                 meta = inspect_seed(seed, image)
+                check_core(args.profile)
                 artifact = build_split_game(args.profile, scratch, output, seed, image, meta)
             else:
+                check_core(args.profile)
                 built = archive_shell(args.profile, scratch / 'shell-build')
                 verify_shell_ipa(built, scratch=scratch)
                 artifact = output / 'ipa' / built.name

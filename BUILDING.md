@@ -125,6 +125,10 @@ RomFS image. Preserve the seed's structure and metadata. A single registered bas
 its matching update is supported. Include the game's original icon as `seed/icon.jpg`. Custom profile scripts, multi-program titles, add-on
 content, JIT inputs and external HTML are not accepted by this hosted packager.
 Raw NSP, XCI, NSZ or NCA packages, keys and signing certificates are not accepted.
+The runner identifies the downloaded content rather than trusting its filename or URL
+suffix. Raw NSP/PFS0 archives and non-ZIP responses fail before the framework compile.
+Never upload console keys or key URLs to the hosted build; private repositories still
+retain workflow dispatch metadata. Use an authorized, already-prepared build export.
 The device Game data picker selects a folder with a built RomFS image, not a raw NSP.
 
 The URL must use HTTPS, resolve to public IP addresses and return the ZIP directly with HTTP
@@ -155,7 +159,8 @@ The IPA must be signed with an authorized provisioning profile before installati
 The original image is not modified. The workflow verifies the archive metadata, actual
 arm64 Mach-O minimum iOS 26.0 for the shell and framework, and the absence of RomFS
 inside the IPA. Scratch downloads and build intermediates are cleaned on ordinary
-success or failure. Packaging outputs are removed from the runner after artifact upload
+success or failure. Both scratch and packaging outputs are under the workflow's temporary
+output folder, removed by its unconditional cleanup step after artifact upload
 (seven-day retention). Empty-input builds upload only the shell artifact.
 
 The hosted framework compile/link fixture uses synthetic data, not a game. A real

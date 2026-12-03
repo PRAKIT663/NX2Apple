@@ -12,7 +12,7 @@ on:
           - A16_Optimized
           - Universal_ARM64
       game_seed_url:
-        description: 'Optional direct HTTPS URL returning a trusted ZIP of your prepared seed/ (including icon.jpg) and romfs.img; one game app'
+        description: 'Optional direct HTTPS URL to a prepared seed ZIP (seed/ with icon.jpg and matching romfs.img); not raw NSP or keys'
         type: string
         required: false
         default: ''
@@ -103,6 +103,6 @@ jobs:
           compression-level: 0
           retention-days: 7
 
-      - name: Clean temporary packaging outputs
+      - name: Clean downloads, build scratch and packaging outputs
         if: always()
         run: rm -rf -- "$RUNNER_TEMP/nx2apple-output"

@@ -27,6 +27,79 @@ class ArchiveTests(unittest.TestCase):
                 z.writestr(name, content)
         return path
 
+    def test_download_type_is_detected_by_content_not_filename(self):
+        zip_path = self.archive([('seed/seed.json', b'{}'), ('romfs.img', b'fixture')])
+        renamed = zip_path.rename(self.root / 'download.nsp')
+        ipa.validate_downloaded_archive(renamed)
+        package = self.root / 'download.zip'
+        package.write_bytes(b'PFS0' + bytes(16))  # synthetic header, not game data
+        with self.assertRaisesRegex(ValueError, 'Raw NSP/PFS0 package detected'):
+            ipa.validate_downloaded_archive(package)
+        for content in (b'<html>download page</html>', b'not an archive', b'PK\x03\x04'):
+            with self.subTest(content=content):
+                package.write_bytes(content)
+                with self.assertRaisesRegex(ValueError, 'not a valid prepared seed ZIP'):
+                    ipa.validate_downloaded_archive(package)
+
+    def test_unsupported_download_stops_before_compile_and_cleans_scratch(self):
+        output = self.root / 'output'
+        paths = []
+        def download(url, path):
+            self.assertTrue(path.is_relative_to(output))
+            path.write_bytes(b'PFS0' + bytes(16))
+            paths.append(path)
+        with patch.object(ipa, 'dispatch_url', return_value='https://example.com/download'), \
+             patch.object(ipa, 'require_tools'), patch.object(ipa, 'download', side_effect=download), \
+             patch.object(ipa, 'check_core') as core_check, patch.object(ipa, 'build_split_game') as game, \
+             patch.object(ipa.os, 'umask'), patch.object(sys, 'argv', [
+                 'build_private_ipa.py', '--profile', 'Universal_ARM64', '--output', str(output)]):
+            self.assertEqual(ipa.main(), 1)
+            core_check.assert_not_called()
+            game.assert_not_called()
+        self.assertEqual(len(paths), 1)
+        self.assertFalse(paths[0].parent.exists())
+        self.assertFalse((output / 'romfs').exists())
+        self.assertEqual(list((output / 'ipa').iterdir()), [])
+
+    def test_prepared_download_is_removed_before_build_and_scratch_cleaned_after(self):
+        archive = self.archive([('seed/seed.json', b'{}'), ('romfs.img', b'fixture')])
+        output = self.root / 'output'
+        paths = []
+        events = []
+        def download(url, path):
+            paths.append(path)
+            path.write_bytes(archive.read_bytes())
+        def inspect(seed, image):
+            self.assertFalse(paths[0].exists())
+            self.assertTrue((seed / 'seed.json').is_file())
+            self.assertEqual(image.read_bytes(), b'fixture')
+            events.append('inspect')
+            return {'title_id': '0100000000000000'}
+        def core(profile):
+            events.append('core')
+        def build(profile, scratch, destination, seed, image, meta):
+            self.assertTrue(seed.is_relative_to(scratch))
+            self.assertTrue(image.is_relative_to(scratch))
+            events.append('build')
+            artifact = destination / 'ipa' / 'game.ipa'
+            artifact.write_bytes(b'synthetic')
+            data = destination / 'romfs' / meta['title_id'] / 'romfs.img'
+            data.parent.mkdir(parents=True)
+            data.write_bytes(image.read_bytes())
+            return artifact
+        with patch.object(ipa, 'dispatch_url', return_value='https://example.com/download'), \
+             patch.object(ipa, 'require_tools'), patch.object(ipa, 'download', side_effect=download), \
+             patch.object(ipa, 'inspect_seed', side_effect=inspect), patch.object(ipa, 'check_core', side_effect=core), \
+             patch.object(ipa, 'build_split_game', side_effect=build), patch.object(ipa.os, 'umask'), \
+             patch.object(ipa.shutil, 'disk_usage', return_value=type('Space', (), {'free': 100 * 2**30})()), \
+             patch.object(sys, 'argv', ['build_private_ipa.py', '--profile', 'A16_Optimized', '--output', str(output)]):
+            self.assertEqual(ipa.main(), 0)
+        self.assertEqual(events, ['inspect', 'core', 'build'])
+        self.assertFalse(paths[0].parent.exists())
+        self.assertEqual({p.name for p in output.iterdir()}, {'ipa', 'romfs'})
+        self.assertTrue((output / 'ipa/game.ipa').is_file())
+        self.assertTrue((output / 'romfs/0100000000000000/romfs.img').is_file())
+
     def test_valid_archive_is_extracted_outside_checkout(self):
         archive = self.archive([('seed/seed.json', b'{}'), ('seed/ExeFS/main', b'test'),
                                 ('romfs.img', b'fixture')])
