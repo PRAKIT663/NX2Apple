@@ -50,3 +50,19 @@ Framework 1.9.3 เพิ่ม header `EmberRuntimeControls-Swift.h` ใน Hea
 ฝังและเซ็น Framework ในโปรเจกต์ที่ได้รับอนุญาต ไม่ต้องเปลี่ยนรูปแบบ Data
 หรือเพิ่มระบบล็อก Data. ตัว bridge ไม่ได้เปิดไฟล์เกม ไม่เปลี่ยนระบบสิทธิ์ของแอป
 และยังไม่ได้เชื่อมกับ renderer ของเกมใดเป็นการเฉพาะ.
+
+## ตัวเชื่อมอินพุต C เดิมของ runtime (source-only)
+
+ใช้ `RuntimeNativeInput.h` และ `RuntimeNativeInputRouter.h/.m` กับ Framework 1.9.3
+และ header `dm_input.h` ของซอร์สรันไทม์เดิม โดยไม่คัดลอก binary หรือเปลี่ยน Data.
+ตัวเชื่อมใช้ค่า `DM_BTN_*` ของ host จริง แปลงแกนเดินให้ขึ้นเป็นบวก และ
+แปลงการปัดเป็น right-stick pulse แบบจำกัดเวลา 50 ms ซึ่งคืนแกนขวาเป็นศูนย์
+โดยไม่ปล่อยปุ่ม/แกนเดินที่ยังค้างอยู่. ผลการปัดจริงขึ้นกับการตอบสนองของ renderer.
+
+`RuntimeNativeInputCheck.m` แสดงจุดเชื่อมที่คอมไพล์กับ Framework และ header
+ของ runtime จริง ใช้ `dm_input_set` แบบจำลองเพื่อทดสอบการลิงก์เท่านั้น.
+เมื่อรวมใน host ที่ได้รับอนุญาต ต้องเลือกผู้เขียน virtual-touch state เพียงตัวเดียว
+และผสาน source เดิมในเจ้าของอินพุตเดิม เช่น สถานะ motion ก่อน publish.
+อย่าเรียก `dm_input_set` ซ้ำจากทั้ง overlay เก่าและใหม่ และไม่แก้ทางเดินจอย Bluetooth.
+ให้ host ตรวจสิทธิ์ของตนเองก่อน mount/resume ตามสัญญาเดิม และ neutralize ตอนพัก
+ถอนสิทธิ์หรือออกจากฉาก. ไม่มีการเปลี่ยน format Data ระบบตรวจสิทธิ์ หรือชุดคอนโทรลเดิม.
