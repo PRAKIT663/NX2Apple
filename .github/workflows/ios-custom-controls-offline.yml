@@ -68,9 +68,10 @@ jobs:
           kit="$PWD/tools/ios-performance-kit"
           sdk="$(xcrun --sdk iphoneos --show-sdk-path)"
           app="$RUNNER_TEMP/device/Payload/ControlOfflineDemo.app"
-          mkdir -p "$app/Controls"
+          mkdir -p "$app/Controls" "$app/ControlsBronze"
           cp "$kit/demo/Info.plist" "$app/Info.plist"
           cp "$kit/skins/ember-energy/"*.png "$app/Controls/"
+          cp "$kit/controls/"*.png "$app/ControlsBronze/"
           python3 - "$app/Controls" "$kit/controls" <<'PY'
           import pathlib, struct, sys
           new, old = map(pathlib.Path, sys.argv[1:])
@@ -82,11 +83,16 @@ jobs:
               assert struct.unpack(">IIBB", raw[16:26]) == (160,160,8,6)
           print("PASS: 20 separate original RGBA assets")
           PY
+          xcrun --sdk macosx swiftc -swift-version 5 -parse-as-library -O \
+            "$kit/demo/ControlProfiles.swift" "$kit/demo/ControlProfilesTest.swift" -o "$RUNNER_TEMP/control-profiles-test"
+          "$RUNNER_TEMP/control-profiles-test"
           plutil -lint "$app/Info.plist"
           xcrun --sdk iphoneos swiftc -swift-version 5 -parse-as-library -O \
             -target arm64-apple-ios18.0 -sdk "$sdk" \
             -framework SwiftUI -framework UIKit -framework Foundation -framework CryptoKit -framework Security \
-            "$kit/demo/ControlOfflineDemo.swift" "$PWD/tools/offline-license-kit/OfflineLicense.swift" \
+            "$kit/demo/ControlOfflineDemo.swift" "$kit/demo/ControlProfiles.swift" \
+            "$kit/demo/ControlThemeEditor.swift" "$kit/src/RuntimeControlSkinPicker.swift" \
+            "$PWD/tools/offline-license-kit/OfflineLicense.swift" \
             -o "$app/ControlOfflineDemo"
           file "$app/ControlOfflineDemo"
           cd "$RUNNER_TEMP/device"

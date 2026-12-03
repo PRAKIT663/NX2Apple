@@ -117,86 +117,147 @@ import CryptoKit
     }
 }
 
-struct Art: View {
-    let name: String
-    private var image: UIImage? {
-        Bundle.main.url(forResource: name, withExtension: "png", subdirectory: "Controls")
-            .flatMap { UIImage(contentsOfFile: $0.path) }
-    }
-    var body: some View {
-        if let image { Image(uiImage: image).resizable().scaledToFit() }
-        else { Text(name).foregroundStyle(.white) }
-    }
-}
-
 struct DemoView: View {
     @StateObject private var access = DemoAccess()
+    @StateObject private var profiles = ControlProfileStore()
     @State private var last = "Ready"
     @State private var knob = CGSize.zero
+    @State private var editor = false
+    @State private var editing = false
+    @State private var livePositions: [String:ControlPoint] = [:]
     @Environment(\.scenePhase) private var scenePhase
     private let timer = Timer.publish(every: 3, on: .main, in: .common).autoconnect()
-    private func control(_ name: String, size: CGFloat, x: CGFloat, y: CGFloat) -> some View {
-        Button { last = name + " pressed" } label: {
-            Art(name: name).frame(width: size, height: size)
+
+    private func art(_ name: String) -> some View {
+        ControlArtwork(name:name,theme:profiles.active.theme,imported:profiles.images[name])
+    }
+    private func diameter(_ name: String, width: CGFloat, height: CGFloat) -> CGFloat {
+        let base: CGFloat
+        if name=="STICK" {base=min(142,height*0.49,width*0.24)}
+        else if ["ZL","L","ZR","R"].contains(name) {base=min(56,height*0.22,width*0.091)}
+        else {base=min(75,height*0.24,width*0.12)}
+        return min(max(40,base*CGFloat(profiles.active.multiplier(name))),width,height)
+    }
+    private func center(_ name: String, width: CGFloat, height: CGFloat, size: CGFloat) -> ControlPoint {
+        (livePositions[name] ?? profiles.active.point(name))
+            .center(width:Double(width),height:Double(height),diameter:Double(size))
+    }
+    private func placement(_ name: String, width: CGFloat, height: CGFloat, size: CGFloat) -> some Gesture {
+        DragGesture(minimumDistance:0,coordinateSpace:.named("control-canvas"))
+            .onChanged {value in
+                guard editing,width>0,height>0 else{return}
+                let original=profiles.active.point(name).center(width:Double(width),height:Double(height),diameter:Double(size))
+                livePositions[name]=ControlPoint(x:(original.x+Double(value.translation.width))/Double(width),
+                                                 y:(original.y+Double(value.translation.height))/Double(height)).sanitized()
+            }
+            .onEnded { _ in
+                if editing,let point=livePositions[name] {
+                    // Save the clamped visible center, not an invisible location outside the canvas.
+                    let c=point.center(width:Double(width),height:Double(height),diameter:Double(size))
+                    profiles.update { $0.positions[name]=ControlPoint(x:c.x/Double(width),y:c.y/Double(height)) }
+                }
+                livePositions.removeValue(forKey:name)
+            }
+    }
+    @ViewBuilder private func button(_ name: String, width: CGFloat, height: CGFloat) -> some View {
+        let size=diameter(name,width:width,height:height)
+        let c=center(name,width:width,height:height,size:size)
+        if editing {
+            art(name).frame(width:size,height:size)
+                .overlay(Circle().strokeBorder(Color.white.opacity(0.55),style:StrokeStyle(lineWidth:1,dash:[3,3])))
+                .contentShape(Circle()).gesture(placement(name,width:width,height:height,size:size))
+                .accessibilityLabel("ย้ายปุ่ม "+name).position(x:CGFloat(c.x),y:CGFloat(c.y))
+        } else {
+            Button {if access.enabled {last=name+" pressed"}} label: {
+                art(name).frame(width:size,height:size).contentShape(Circle())
+            }
+            .buttonStyle(.plain).accessibilityLabel(name).position(x:CGFloat(c.x),y:CGFloat(c.y))
         }
-        .buttonStyle(.plain).accessibilityLabel(name).position(x: x, y: y)
+    }
+    private func stickArtwork(size: CGFloat) -> some View {
+        ZStack {
+            art("STICK_RING").frame(width:size,height:size)
+            art("STICK_KNOB").frame(width:size*0.58,height:size*0.58).offset(editing ? .zero : knob)
+        }.frame(width:size,height:size).contentShape(Circle())
+    }
+    @ViewBuilder private func joystick(width: CGFloat, height: CGFloat) -> some View {
+        let size=diameter("STICK",width:width,height:height)
+        let c=center("STICK",width:width,height:height,size:size)
+        if editing {
+            stickArtwork(size:size)
+                .overlay(Circle().strokeBorder(Color.white.opacity(0.55),style:StrokeStyle(lineWidth:1,dash:[3,3])))
+                .gesture(placement("STICK",width:width,height:height,size:size))
+                .accessibilityLabel("ย้ายจอย").position(x:CGFloat(c.x),y:CGFloat(c.y))
+        } else {
+            stickArtwork(size:size)
+                .gesture(DragGesture(minimumDistance:0).onChanged { value in
+                    guard access.enabled else {return}
+                    let dx=value.location.x-size/2,dy=value.location.y-size/2
+                    let length=max(1,sqrt(dx*dx+dy*dy)),limit=size*0.30
+                    let factor=min(1,limit/length)
+                    knob=CGSize(width:dx*factor,height:dy*factor)
+                    last="Joystick \(Int(knob.width)), \(Int(knob.height))"
+                }.onEnded { _ in knob = .zero; if access.enabled {last="Joystick released"} })
+                .accessibilityLabel("Joystick").position(x:CGFloat(c.x),y:CGFloat(c.y))
+        }
     }
     var body: some View {
-        GeometryReader { geo in
-            let w = geo.size.width, h = geo.size.height
-            let small = min(56, h * 0.15, w * 0.09)
-            let large = min(75, h * 0.20, w * 0.12)
-            let stick = min(142, h * 0.35, w * 0.24)
-            ZStack {
-                LinearGradient(colors: [Color(red:0.10,green:0.15,blue:0.22),Color(red:0.23,green:0.20,blue:0.18)],
-                               startPoint:.topTrailing,endPoint:.bottomLeading)
-                // Abstract original test surface, not gameplay.
-                Circle().strokeBorder(.white.opacity(0.08),lineWidth:2)
-                    .frame(width:h*0.70).position(x:w*0.5,y:h*0.62)
-                VStack(spacing: 5) {
-                    Text("EMBER ENERGY · ORIGINAL CONTROL TEST").font(.headline)
-                    Text(access.message).font(.footnote).foregroundStyle(access.enabled ? .mint : .orange)
-                    HStack(spacing: 10) {
+        ZStack {
+            LinearGradient(colors:[Color(red:0.10,green:0.15,blue:0.22),Color(red:0.23,green:0.20,blue:0.18)],
+                           startPoint:.topTrailing,endPoint:.bottomLeading)
+            VStack(spacing:5) {
+                Text("EMBER ENERGY · ORIGINAL CONTROL TEST").font(.headline)
+                Text(access.message).font(.footnote).foregroundStyle(access.enabled ? .mint : .orange)
+                    .lineLimit(1).minimumScaleFactor(0.75)
+                if editing {
+                    HStack(spacing:10) {
+                        Text("ลากปุ่มไปตำแหน่งที่ต้องการ · โหมดจัดวางเท่านั้น").font(.caption)
+                        Button("เสร็จสิ้น") {editing=false;livePositions.removeAll()}.buttonStyle(.borderedProminent)
+                    }
+                } else {
+                    HStack(spacing:7) {
                         Button("Activate fixture") { access.activate() }
                         Button("Check offline") { access.offline() }
                         Button("Test expiry") { access.expiryTest() }
                         Button("Revoke test") { access.revoke() }
+                        Button {editor=true} label:{Label("ปรับปุ่ม",systemImage:"slider.horizontal.3")}
+                            .tint(.cyan)
                     }
                     .font(.caption).buttonStyle(.bordered).tint(.white)
-                    Spacer()
-                    Text(access.enabled ? last : "Controls locked")
-                        .font(.title2.weight(.semibold)).padding(.bottom, 10)
-                }.padding(.top, 8)
-                Group {
-                    control("ZL",size:small,x:w*0.10,y:h*0.36)
-                    control("L",size:small,x:w*0.10,y:h*0.52)
-                    control("ZR",size:small,x:w*0.90,y:h*0.36)
-                    control("R",size:small,x:w*0.90,y:h*0.52)
-                    control("Y",size:large,x:w*0.78,y:h*0.55)
-                    control("X",size:large,x:w*0.78-large*0.85,y:h*0.55+large*0.75)
-                    control("A",size:large,x:w*0.78+large*0.85,y:h*0.55+large*0.75)
-                    control("B",size:large,x:w*0.78,y:h*0.55+large*1.50)
-                    ZStack {
-                        Art(name:"STICK_RING").frame(width:stick,height:stick)
-                        Art(name:"STICK_KNOB").frame(width:stick*0.58,height:stick*0.58).offset(knob)
-                    }
-                    .frame(width:stick,height:stick)
-                    .contentShape(Circle())
-                    .gesture(DragGesture(minimumDistance:0).onChanged { value in
-                        let dx=value.location.x-stick/2,dy=value.location.y-stick/2
-                        let length=max(1,sqrt(dx*dx+dy*dy)), limit=stick*0.30
-                        let factor=min(1,limit/length)
-                        knob=CGSize(width:dx*factor,height:dy*factor)
-                        last="Joystick \(Int(knob.width)), \(Int(knob.height))"
-                    }.onEnded { _ in knob = .zero; last="Joystick released" })
-                    .position(x:w*0.13,y:h*0.77)
+                    .lineLimit(1).minimumScaleFactor(0.8)
                 }
-                .allowsHitTesting(access.enabled).opacity(access.enabled ? 1 : 0.35)
-            }.foregroundStyle(.white)
+                GeometryReader { geo in
+                    let w=geo.size.width,h=geo.size.height
+                    ZStack {
+                        Circle().strokeBorder(.white.opacity(0.08),lineWidth:2)
+                            .frame(width:min(h*0.90,w*0.60)).position(x:w*0.5,y:h*0.5)
+                        Group {
+                            ForEach(ControlProfile.layoutSlots.filter{$0 != "STICK"},id:\.self) {name in
+                                button(name,width:w,height:h)
+                            }
+                            joystick(width:w,height:h)
+                        }
+                        .allowsHitTesting(access.enabled || editing)
+                        .opacity(editing ? max(0.55,profiles.active.opacity) : profiles.active.opacity*(access.enabled ? 1 : 0.35))
+                    }.coordinateSpace(name:"control-canvas")
+                }
+                HStack(spacing:8) {
+                    Text(profiles.active.name+" · "+profiles.active.theme.title).font(.caption).lineLimit(1)
+                    Spacer()
+                    Text(editing ? "บันทึกตำแหน่งอัตโนมัติ" : (access.enabled ? last : "Controls locked"))
+                        .font(.callout.weight(.semibold)).lineLimit(1)
+                }.padding(.horizontal,12)
+            }.padding(.vertical,8)
         }
+        .foregroundStyle(.white)
         .preferredColorScheme(.dark)
+        .sheet(isPresented:$editor) {
+            ControlThemeEditor(store:profiles,beginPlacement:{knob = .zero;livePositions.removeAll();editing=true})
+                .preferredColorScheme(.dark)
+        }
         .onReceive(timer) { _ in access.checkWhileActive() }
         .onChange(of: scenePhase) { _, phase in if phase == .active { access.checkWhileActive() } }
+        .onChange(of: access.enabled) { _, enabled in if !enabled {knob = .zero} }
     }
 }
 

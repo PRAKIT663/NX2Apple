@@ -1,0 +1,121 @@
+import Foundation
+
+enum ControlTheme: String, Codable, CaseIterable, Identifiable {
+    case ember, bronze, minimal, dark
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .ember: return "Ember Energy · ส้ม–ฟ้า"
+        case .bronze: return "Obsidian Matte · ทองแดง"
+        case .minimal: return "Minimal · เรียบโปร่งใส"
+        case .dark: return "Carbon · สีดำ"
+        }
+    }
+}
+
+struct ControlPoint: Codable, Equatable {
+    var x: Double
+    var y: Double
+    func sanitized() -> Self {
+        .init(x: ControlProfile.limit(x, 0, 1, fallback: 0.5),
+              y: ControlProfile.limit(y, 0, 1, fallback: 0.5))
+    }
+    // Fractions are measured in the available canvas, not device pixels.
+    func center(width: Double, height: Double, diameter: Double) -> Self {
+        guard width.isFinite, height.isFinite, diameter.isFinite, width > 0, height > 0 else {
+            return .init(x: 0, y: 0)
+        }
+        let radius = max(0, diameter/2)
+        let rx = min(radius,width/2), ry = min(radius,height/2)
+        let p = sanitized()
+        return .init(x: min(width-rx,max(rx,p.x*width)), y: min(height-ry,max(ry,p.y*height)))
+    }
+}
+
+struct ControlProfile: Codable, Identifiable, Equatable {
+    static let imageSlots = ["A","B","X","Y","L","R","ZL","ZR","LS","RS",
+                             "DLEFT","DUP","DRIGHT","DDOWN","PAUSE","MINUS","PLUS","GEAR","STICK_RING","STICK_KNOB"]
+    static let layoutSlots = ["ZL","L","ZR","R","Y","X","A","B","STICK"]
+    static let maxProfiles = 8
+    static let defaultPositions: [String:ControlPoint] = [
+        "ZL": .init(x:0.10,y:0.14), "L": .init(x:0.10,y:0.38),
+        "ZR": .init(x:0.93,y:0.14), "R": .init(x:0.93,y:0.39),
+        "Y": .init(x:0.78,y:0.34), "X": .init(x:0.68,y:0.62),
+        "A": .init(x:0.88,y:0.66), "B": .init(x:0.78,y:0.87),
+        "STICK": .init(x:0.14,y:0.73)
+    ]
+    var id: UUID = UUID()
+    var name: String = "Default"
+    var theme: ControlTheme = .ember
+    var scale: Double = 1
+    var opacity: Double = 1
+    var positions: [String:ControlPoint] = [:]
+    var individualScale: [String:Double] = [:]
+    static func limit(_ value: Double, _ lo: Double, _ hi: Double, fallback: Double) -> Double {
+        guard value.isFinite else { return fallback }
+        return min(hi,max(lo,value))
+    }
+    static func safeName(_ raw: String) -> String {
+        let cleaned=raw.trimmingCharacters(in:.whitespacesAndNewlines)
+        return cleaned.isEmpty ? "Profile" : String(cleaned.prefix(32))
+    }
+    func sanitized() -> Self {
+        var p=self
+        p.name=Self.safeName(name)
+        p.scale=Self.limit(scale,0.65,1.30,fallback:1)
+        p.opacity=Self.limit(opacity,0.25,1,fallback:1)
+        p.positions=positions.filter { Self.layoutSlots.contains($0.key) }.mapValues { $0.sanitized() }
+        p.individualScale=individualScale.filter { Self.layoutSlots.contains($0.key) }
+            .mapValues { Self.limit($0,0.75,1.25,fallback:1) }
+        return p
+    }
+    func point(_ name: String) -> ControlPoint {
+        (positions[name] ?? Self.defaultPositions[name] ?? .init(x:0.5,y:0.5)).sanitized()
+    }
+    func multiplier(_ name: String) -> Double {
+        Self.limit(scale,0.65,1.30,fallback:1) * Self.limit(individualScale[name] ?? 1,0.75,1.25,fallback:1)
+    }
+    func copy(named name: String) -> Self {
+        var p=self; p.id=UUID();p.name=Self.safeName(name);return p.sanitized()
+    }
+    func reset() -> Self {
+        var p=ControlProfile();p.id=id;p.name=name;return p
+    }
+}
+
+struct ControlProfileLibrary: Codable, Equatable {
+    var profiles: [ControlProfile]
+    var selected: UUID
+    static func initial() -> Self {
+        let p=ControlProfile()
+        return .init(profiles:[p],selected:p.id)
+    }
+    func sanitized() -> Self {
+        var seen=Set<UUID>()
+        let valid=Array(profiles.filter { seen.insert($0.id).inserted }.prefix(ControlProfile.maxProfiles)).map { $0.sanitized() }
+        guard let first=valid.first else { return .initial() }
+        return .init(profiles:valid,selected:valid.contains(where:{$0.id==selected}) ? selected : first.id)
+    }
+    static func decode(_ data: Data?) -> Self {
+        guard let data, data.count<=64*1024, let raw=try? JSONDecoder().decode(Self.self,from:data) else {return .initial()}
+        return raw.sanitized()
+    }
+    var active: ControlProfile { profiles.first(where:{$0.id==selected}) ?? profiles[0] }
+    mutating func update(_ p: ControlProfile) {
+        guard let i=profiles.firstIndex(where:{$0.id==p.id}) else {return}
+        profiles[i]=p.sanitized()
+    }
+    mutating func add(_ p: ControlProfile) -> Bool {
+        guard profiles.count<ControlProfile.maxProfiles, !profiles.contains(where:{$0.id==p.id}) else {return false}
+        profiles.append(p.sanitized());selected=p.id;return true
+    }
+    mutating func select(_ id: UUID) {
+        if profiles.contains(where:{$0.id==id}) {selected=id}
+    }
+    mutating func remove(_ id: UUID) -> Bool {
+        guard profiles.count>1, let i=profiles.firstIndex(where:{$0.id==id}) else {return false}
+        profiles.remove(at:i)
+        if selected==id {selected=profiles[0].id}
+        return true
+    }
+}

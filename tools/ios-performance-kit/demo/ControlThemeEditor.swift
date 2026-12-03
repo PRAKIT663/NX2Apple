@@ -1,0 +1,256 @@
+import SwiftUI
+import UIKit
+import UniformTypeIdentifiers
+
+@MainActor final class ControlProfileStore: ObservableObject {
+    @Published private(set) var library: ControlProfileLibrary
+    @Published private(set) var images: [String:UIImage] = [:]
+    @Published var notice: String?
+    private let defaults: UserDefaults
+    private let storageKey = "original-control-profile-library-v1"
+    private let files = FileManager.default
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults=defaults
+        library=ControlProfileLibrary.decode(defaults.data(forKey:"original-control-profile-library-v1"))
+        persist()
+        reloadImages()
+    }
+    var active: ControlProfile { library.active }
+    private func persist() {
+        if let data=try? JSONEncoder().encode(library) {defaults.set(data,forKey:storageKey)}
+    }
+    private func folder(_ id: UUID, create: Bool=false) throws -> URL {
+        let root=try files.url(for:.applicationSupportDirectory,in:.userDomainMask,appropriateFor:nil,create:true)
+        let path=root.appendingPathComponent("OriginalControlProfiles",isDirectory:true)
+            .appendingPathComponent(id.uuidString,isDirectory:true)
+        if create {try files.createDirectory(at:path,withIntermediateDirectories:true)}
+        return path
+    }
+    private func reloadImages() {
+        var loaded: [String:UIImage]=[:]
+        if let dir=try? folder(active.id) {
+            for key in ControlProfile.imageSlots {
+                let f=dir.appendingPathComponent(key+".png")
+                if let image=UIImage(contentsOfFile:f.path) {loaded[key]=image}
+            }
+        }
+        images=loaded
+    }
+    func update(_ change: (inout ControlProfile)->Void) {
+        var next=active;change(&next);library.update(next);persist()
+    }
+    func select(_ id: UUID) {
+        library.select(id);persist();reloadImages()
+    }
+    func duplicate(named raw: String) {
+        guard !raw.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty else {
+            notice="กรุณาตั้งชื่อโปรไฟล์";return
+        }
+        let name=ControlProfile.safeName(raw)
+        guard !library.profiles.contains(where:{$0.name.caseInsensitiveCompare(name) == .orderedSame}) else {
+            notice="มีโปรไฟล์ชื่อนี้แล้ว";return
+        }
+        guard library.profiles.count<ControlProfile.maxProfiles else {notice="บันทึกได้สูงสุด 8 โปรไฟล์";return}
+        let old=active, next=old.copy(named:name)
+        do {
+            let source=try folder(old.id)
+            let target=try folder(next.id,create:true)
+            do {
+                for slot in ControlProfile.imageSlots {
+                    let f=source.appendingPathComponent(slot+".png")
+                    if files.fileExists(atPath:f.path) {try files.copyItem(at:f,to:target.appendingPathComponent(slot+".png"))}
+                }
+                guard library.add(next) else {try? files.removeItem(at:target);return}
+                persist();reloadImages();notice="บันทึกโปรไฟล์แล้ว"
+            } catch {try? files.removeItem(at:target);throw error}
+        } catch {notice="บันทึกโปรไฟล์ไม่สำเร็จ"}
+    }
+    func importImage(_ url: URL, slot: String, profile: UUID) {
+        guard ControlProfile.imageSlots.contains(slot),library.profiles.contains(where:{$0.id==profile}) else {return}
+        do {
+            let bytes=try RuntimeControlSkinPicker.normalize(url,slot:slot)
+            try bytes.write(to:folder(profile,create:true).appendingPathComponent(slot+".png"),options:.atomic)
+            if active.id==profile {reloadImages()}
+            notice="นำเข้ารูป \(slot) สำเร็จ"
+        } catch {notice="นำเข้าไม่สำเร็จ · PNG ไม่เกิน 4 MB และ 4096×4096"}
+    }
+    func clearImage(_ slot: String) {
+        guard ControlProfile.imageSlots.contains(slot) else {return}
+        do {
+            let f=try folder(active.id).appendingPathComponent(slot+".png")
+            if files.fileExists(atPath:f.path) {try files.removeItem(at:f)}
+            reloadImages()
+        } catch {notice="คืนรูปเดิมไม่สำเร็จ"}
+    }
+    private func removeArt(_ id: UUID) throws {
+        let dir=try folder(id)
+        if files.fileExists(atPath:dir.path) {try files.removeItem(at:dir)}
+    }
+    func resetSelected() {
+        do {
+            try removeArt(active.id)
+            library.update(active.reset());persist();reloadImages()
+        } catch {notice="คืนค่าปุ่มไม่สำเร็จ"}
+    }
+    func deleteSelected() {
+        guard library.profiles.count>1 else {return}
+        do {
+            let id=active.id
+            try removeArt(id)
+            _=library.remove(id);persist();reloadImages()
+        } catch {notice="ลบโปรไฟล์ไม่สำเร็จ"}
+    }
+}
+
+struct ControlArtwork: View {
+    let name: String
+    let theme: ControlTheme
+    let imported: UIImage?
+    private static let bundled: [String:UIImage] = {
+        var images:[String:UIImage]=[:]
+        for (theme,dir) in [(ControlTheme.ember,"Controls"),(.bronze,"ControlsBronze")] {
+            for slot in ControlProfile.imageSlots {
+                if let u=Bundle.main.url(forResource:slot,withExtension:"png",subdirectory:dir),
+                   let image=UIImage(contentsOfFile:u.path) {images[theme.rawValue+slot]=image}
+            }
+        }
+        return images
+    }()
+    var body: some View {
+        if let image=imported ?? Self.bundled[theme.rawValue+name] {
+            Image(uiImage:image).resizable().scaledToFit()
+        } else {
+            GeometryReader { g in
+                let s=min(g.size.width,g.size.height)
+                let dark=theme == .dark
+                let stroke=Color.white.opacity(dark ? 0.66 : 0.58)
+                let fill=Color.black.opacity(dark ? 0.65 : 0.19)
+                ZStack {
+                    if name=="STICK_KNOB" {
+                        Circle().fill(fill).overlay(Circle().strokeBorder(stroke,lineWidth:1.8))
+                            .padding(s*0.16)
+                    } else if name=="STICK_RING" {
+                        Circle().fill(fill.opacity(0.35)).overlay(Circle().strokeBorder(stroke,lineWidth:1.5))
+                            .padding(s*0.04)
+                        Circle().strokeBorder(stroke.opacity(0.4),lineWidth:1).frame(width:s*0.32,height:s*0.32)
+                    } else {
+                        Circle().fill(fill).overlay(Circle().strokeBorder(stroke,lineWidth:1.5)).padding(s*0.05)
+                        if let icon=["DLEFT":"chevron.left","DRIGHT":"chevron.right","DUP":"chevron.up","DDOWN":"chevron.down",
+                                     "PLUS":"plus","MINUS":"minus","PAUSE":"pause.fill","GEAR":"gearshape.fill"][name] {
+                            Image(systemName:icon).font(.system(size:s*0.33,weight:.medium))
+                        } else {
+                            Text(name).font(.system(size:s*0.29,weight:.semibold,design:.rounded))
+                                .minimumScaleFactor(0.7).lineLimit(1)
+                        }
+                    }
+                }.foregroundStyle(Color.white.opacity(0.95))
+                    .frame(width:g.size.width,height:g.size.height)
+            }
+        }
+    }
+}
+
+struct ControlThemeEditor: View {
+    @ObservedObject var store: ControlProfileStore
+    let beginPlacement: ()->Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var profileName=""
+    @State private var chosenSlot="A"
+    @State private var chosenLayout="A"
+    @State private var importer=false
+    @State private var pendingProfile: UUID?
+    @State private var pendingSlot: String?
+    @State private var confirmReset=false
+    @State private var confirmDelete=false
+    private let visibleArt=["A","B","X","Y","L","R","ZL","ZR","STICK_RING","STICK_KNOB"]
+    private var selected: Binding<UUID> {Binding(get:{store.active.id},set:{store.select($0)})}
+    private var theme: Binding<ControlTheme> {Binding(get:{store.active.theme},set:{v in store.update{$0.theme=v}})}
+    private var size: Binding<Double> {Binding(get:{store.active.scale},set:{v in store.update{$0.scale=v}})}
+    private var alpha: Binding<Double> {Binding(get:{store.active.opacity},set:{v in store.update{$0.opacity=v}})}
+    private var individual: Binding<Double> {
+        Binding(get:{store.active.individualScale[chosenLayout] ?? 1},set:{v in store.update{$0.individualScale[chosenLayout]=v}})
+    }
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("โปรไฟล์ · บันทึกอัตโนมัติ") {
+                    Picker("โปรไฟล์ที่ใช้",selection:selected) {
+                        ForEach(store.library.profiles) {p in Text(p.name).tag(p.id)}
+                    }
+                    HStack {
+                        TextField("ชื่อโปรไฟล์ใหม่",text:$profileName).textInputAutocapitalization(.words)
+                        Button("บันทึกสำเนา") {store.duplicate(named:profileName);profileName=""}
+                            .disabled(store.library.profiles.count>=ControlProfile.maxProfiles)
+                    }
+                    if store.library.profiles.count>1 {
+                        Button("ลบโปรไฟล์นี้",role:.destructive){confirmDelete=true}
+                    }
+                }
+                Section("ธีมปุ่ม") {
+                    Picker("เลือกธีม",selection:theme) {
+                        ForEach(ControlTheme.allCases) {t in Text(t.title).tag(t)}
+                    }
+                    HStack(spacing:12) {
+                        ForEach(["A","B","X","Y"],id:\.self) {slot in
+                            ControlArtwork(name:slot,theme:store.active.theme,imported:store.images[slot])
+                                .frame(width:52,height:52).opacity(store.active.opacity)
+                        }
+                    }.accessibilityLabel("ตัวอย่างปุ่ม")
+                }
+                Section("ขนาดและความโปร่งใส") {
+                    VStack(alignment:.leading) {
+                        Text("ขนาดรวม \(Int(store.active.scale*100))%")
+                        Slider(value:size,in:0.65...1.30,step:0.05)
+                    }
+                    VStack(alignment:.leading) {
+                        Text("ความทึบ \(Int(store.active.opacity*100))%")
+                        Slider(value:alpha,in:0.25...1,step:0.05)
+                    }
+                    Picker("ปรับเฉพาะปุ่ม",selection:$chosenLayout) {
+                        ForEach(ControlProfile.layoutSlots,id:\.self){Text($0).tag($0)}
+                    }
+                    VStack(alignment:.leading) {
+                        Text("ขนาด \(chosenLayout) · \(Int((store.active.individualScale[chosenLayout] ?? 1)*100))%")
+                        Slider(value:individual,in:0.75...1.25,step:0.05)
+                    }
+                    Button("ลากย้ายตำแหน่งปุ่ม") {dismiss();beginPlacement()}
+                }
+                Section("รูป PNG ของคุณ") {
+                    Picker("ปุ่มที่ต้องการเปลี่ยน",selection:$chosenSlot) {
+                        ForEach(visibleArt,id:\.self){Text($0).tag($0)}
+                    }
+                    HStack {
+                        ControlArtwork(name:chosenSlot,theme:store.active.theme,imported:store.images[chosenSlot])
+                            .frame(width:48,height:48)
+                        Button("เลือกรูปจาก Files") {pendingProfile=store.active.id;pendingSlot=chosenSlot;importer=true}
+                        Spacer()
+                        Button("คืนรูปเดิม"){store.clearImage(chosenSlot)}
+                            .disabled(store.images[chosenSlot]==nil)
+                    }
+                    Text("PNG ไม่เกิน 4 MB · บันทึกไว้เฉพาะโปรไฟล์นี้").font(.footnote).foregroundStyle(.secondary)
+                }
+                Section {
+                    Button("คืนค่าธีม ขนาด ตำแหน่งและรูปปุ่ม",role:.destructive){confirmReset=true}
+                }
+                if let notice=store.notice {Section{Text(notice).foregroundStyle(.secondary)}}
+            }
+            .navigationTitle("ปรับแต่งคอนโทรล")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {ToolbarItem(placement:.confirmationAction){Button("เสร็จสิ้น"){dismiss()}}}
+            .fileImporter(isPresented:$importer,allowedContentTypes:[.png],allowsMultipleSelection:false) {result in
+                defer {pendingProfile=nil;pendingSlot=nil}
+                guard let id=pendingProfile,let slot=pendingSlot else {return}
+                if case let .success(urls)=result,let url=urls.first {store.importImage(url,slot:slot,profile:id)}
+            }
+            .confirmationDialog("คืนค่าเริ่มต้นเฉพาะโปรไฟล์นี้?",isPresented:$confirmReset,titleVisibility:.visible) {
+                Button("คืนค่า",role:.destructive){store.resetSelected()}
+                Button("ยกเลิก",role:.cancel){}
+            }
+            .confirmationDialog("ลบโปรไฟล์ที่เลือกและรูปปุ่มของโปรไฟล์นี้?",isPresented:$confirmDelete,titleVisibility:.visible) {
+                Button("ลบ",role:.destructive){store.deleteSelected()}
+                Button("ยกเลิก",role:.cancel){}
+            }
+        }
+    }
+}
