@@ -144,18 +144,22 @@ struct ControlArtwork: View {
     let name: String
     let theme: ControlTheme
     let imported: UIImage?
-    private static let bundled: [String:UIImage] = {
-        var images:[String:UIImage]=[:]
-        for (theme,dir) in [(ControlTheme.ember,"Controls"),(.bronze,"ControlsBronze")] {
-            for slot in ControlProfile.imageSlots {
-                if let u=Bundle.main.url(forResource:slot,withExtension:"png",subdirectory:dir),
-                   let image=UIImage(contentsOfFile:u.path) {images[theme.rawValue+slot]=image}
-            }
-        }
-        return images
+    private static let bundled:NSCache<NSString,UIImage> = {
+        let c=NSCache<NSString,UIImage>()
+        c.countLimit=64;c.totalCostLimit=6*1024*1024
+        return c
     }()
+    private func bundledImage()->UIImage? {
+        guard let dir=theme.bundleDirectory else{return nil}
+        let key=(theme.rawValue+"|"+name) as NSString
+        if let cached=Self.bundled.object(forKey:key){return cached}
+        guard let url=Bundle.main.url(forResource:name,withExtension:"png",subdirectory:dir),
+              let image=UIImage(contentsOfFile:url.path) else{return nil}
+        Self.bundled.setObject(image,forKey:key,cost:160*160*4)
+        return image
+    }
     var body: some View {
-        if let image=imported ?? Self.bundled[theme.rawValue+name] {
+        if let image=imported ?? bundledImage() {
             Image(uiImage:image).resizable().scaledToFit()
         } else {
             GeometryReader { g in

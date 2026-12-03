@@ -64,3 +64,10 @@ available through individual visibility controls. Its positions, per-key
 sizes and visibility persist independently of the previous layouts.
 Digital and analog movement combine with a unit-vector cap, and duplicate
 logical button mappings are merged without losing a still-held action.
+
+Version 1.6 provides ten original themes: Ember Energy, Obsidian Matte,
+Minimal, Carbon, Arctic Frost, Crimson, Jade, Amethyst, Steel and
+Sandstone. Six new 20-slot transparent PNG sets are generated from
+geometric artwork. PC and Hybrid keycaps use matching accents. A bounded
+lazy image cache loads artwork on demand rather than decoding all packs
+at launch. Imported per-profile overrides still take priority.

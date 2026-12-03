@@ -1,7 +1,7 @@
 import Foundation
 
 enum ControlTheme: String, Codable, CaseIterable, Identifiable {
-    case ember, bronze, minimal, dark
+    case ember, bronze, minimal, dark, arctic, crimson, jade, amethyst, steel, sandstone
     var id: String { rawValue }
     var title: String {
         switch self {
@@ -9,6 +9,33 @@ enum ControlTheme: String, Codable, CaseIterable, Identifiable {
         case .bronze: return "Obsidian Matte · ทองแดง"
         case .minimal: return "Minimal · เรียบโปร่งใส"
         case .dark: return "Carbon · สีดำ"
+        case .arctic: return "Arctic Frost · น้ำแข็งฟ้า"
+        case .crimson: return "Crimson · แดงเข้ม"
+        case .jade: return "Jade · เขียวหยก"
+        case .amethyst: return "Amethyst · ม่วงอัญมณี"
+        case .steel: return "Steel · เหล็กเทา"
+        case .sandstone: return "Sandstone · ทรายทอง"
+        }
+    }
+    var bundleDirectory:String? {
+        switch self {
+        case .ember:return "Controls"
+        case .bronze:return "ControlsBronze"
+        case .minimal,.dark:return nil
+        default:return "ControlThemes/"+rawValue
+        }
+    }
+    var accents:(warm:UInt32,cool:UInt32) {
+        switch self {
+        case .ember:return (0xc1723d,0x5990bc)
+        case .bronze:return (0xb99c70,0x8fa5a5)
+        case .minimal,.dark:return (0xc7cbd0,0xc7cbd0)
+        case .arctic:return (0x8bb7ce,0x6c91c9)
+        case .crimson:return (0xbc6f61,0xa65d6e)
+        case .jade:return (0xc0a16d,0x729c85)
+        case .amethyst:return (0xae93bc,0x8b86c1)
+        case .steel:return (0xbfc3c4,0x829aa4)
+        case .sandstone:return (0xc0a275,0xb5bc93)
         }
     }
 }

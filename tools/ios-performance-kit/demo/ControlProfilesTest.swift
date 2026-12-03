@@ -111,6 +111,9 @@ import Foundation
         require(restoredHybrid.input.pc.mode == .hybrid && restoredHybrid.point("A")==ControlPoint(x:0.4,y:0.5),"hybrid profile persistence")
         var gpInput=restoredHybrid.input;var gpPC=gpInput.pc;gpPC.setMode(.gamepad);gpInput.keyboard=gpPC;restoredHybrid.options=gpInput
         require(restoredHybrid.point("A")==ControlPoint(x:0.7,y:0.6) && restoredHybrid.individual("A")==0.8 && !restoredHybrid.input.activeHidden.contains("A"),"gamepad layout retained")
+        require(ControlTheme.allCases.count==10 && ControlTheme.allCases.compactMap(\.bundleDirectory).count==8,"10 themes, 8 art packs")
+        var themed=ControlProfile();themed.theme = .jade
+        require(try! JSONDecoder().decode(ControlProfile.self,from:JSONEncoder().encode(themed)).theme == .jade,"theme profile persistence")
         print("PASS: reusable control profile bounds, per-button position/size, selection, copy/reset, persistence and profile limits")
     }
 }

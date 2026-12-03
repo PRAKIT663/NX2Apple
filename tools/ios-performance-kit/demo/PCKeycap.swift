@@ -7,8 +7,9 @@ struct PCKeycap:View {
     var body:some View {
         GeometryReader {g in
             let s=min(g.size.width,g.size.height)
-            let edge:Color = theme == .ember ? (movement ? .orange:.cyan) :
-                (theme == .bronze ? Color(red:0.73,green:0.61,blue:0.43):.white.opacity(0.7))
+            let pair=theme.accents
+            let rgb=movement ? pair.warm:pair.cool
+            let edge=Color(red:Double((rgb>>16)&255)/255,green:Double((rgb>>8)&255)/255,blue:Double(rgb&255)/255)
             ZStack {
                 RoundedRectangle(cornerRadius:s*0.15)
                     .fill(Color.black.opacity(theme == .minimal ? 0.23:0.68))
