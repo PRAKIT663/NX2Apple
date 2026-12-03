@@ -127,6 +127,12 @@ import Foundation
         var styled=ControlProfile();styled.buttonStyles=safeStyles
         let restoredStyle=try JSONDecoder().decode(ControlProfile.self,from:JSONEncoder().encode(styled))
         require(restoredStyle.styles==safeStyles && restoredStyle.controlLabel("A")=="Accelerat","style profile round trip")
+        let runtimeFrame=RuntimeControlFrame.make(held:["A","PC_LMB"],movement:.init(x:1,y:1),
+            dx:50,dy:-50,span:100,active:true,options:hybrid.input)
+        require(runtimeFrame.pressed==["A"] && abs(hypot(runtimeFrame.movementX,runtimeFrame.movementY)-1)<0.000001,"runtime control callback mapping")
+        require(runtimeFrame.cameraDX==0.5 && runtimeFrame.cameraDY==0.5 && runtimeFrame.cameraActive,"signed relative camera axes")
+        require(RuntimeControlFrame.neutral.pressed.isEmpty && RuntimeControlFrame.neutral.movementX==0 &&
+            RuntimeControlFrame.neutral.cameraDX==0,"neutral release frame")
         print("PASS: reusable control profile bounds, per-button position/size, selection, copy/reset, persistence and profile limits")
     }
 }

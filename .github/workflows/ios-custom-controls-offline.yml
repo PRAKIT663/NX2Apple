@@ -94,7 +94,7 @@ jobs:
           print("PASS: 160 original RGBA controls across 8 artwork packs")
           PY
           xcrun --sdk macosx swiftc -swift-version 5 -parse-as-library -O \
-            "$kit/demo/ControlProfiles.swift" "$kit/demo/PerformanceProfiles.swift" "$kit/demo/CameraLook.swift" "$kit/demo/KeyboardLayout.swift" "$kit/demo/ButtonStyles.swift" "$kit/demo/ControlProfilesTest.swift" -o "$RUNNER_TEMP/control-profiles-test"
+            "$kit/demo/ControlProfiles.swift" "$kit/demo/PerformanceProfiles.swift" "$kit/demo/CameraLook.swift" "$kit/demo/KeyboardLayout.swift" "$kit/demo/ButtonStyles.swift" "$kit/runtime/RuntimeControlFrame.swift" "$kit/demo/ControlProfilesTest.swift" -o "$RUNNER_TEMP/control-profiles-test"
           "$RUNNER_TEMP/control-profiles-test"
           plutil -lint "$app/Info.plist"
           xcrun --sdk iphoneos swiftc -swift-version 5 -parse-as-library -O \
@@ -106,6 +106,7 @@ jobs:
             "$kit/demo/CameraLook.swift" "$kit/demo/CameraPreview.swift" \
             "$kit/demo/KeyboardLayout.swift" "$kit/demo/PCKeycap.swift" \
             "$kit/demo/ButtonStyles.swift" "$kit/demo/StyledButtonArtwork.swift" \
+            "$kit/runtime/RuntimeControlFrame.swift" "$kit/runtime/RuntimeControlHost.swift" "$kit/runtime/RuntimeControlCanvas.swift" \
             "$kit/src/RuntimeControlSkinPicker.swift" \
             "$PWD/tools/offline-license-kit/OfflineLicense.swift" \
             -o "$app/ControlOfflineDemo"
@@ -117,6 +118,41 @@ jobs:
         with:
           name: EmberEnergy-Control-Offline-Test-Unsigned-IPA
           path: ${{ runner.temp }}/EmberEnergy-Control-Offline-Test.ipa
+          if-no-files-found: error
+      - name: Build reusable iOS control-only framework
+        run: |
+          set -euo pipefail
+          kit="$PWD/tools/ios-performance-kit"
+          sdk="$(xcrun --sdk iphoneos --show-sdk-path)"
+          fw="$RUNNER_TEMP/Frameworks/EmberRuntimeControls.framework"
+          mkdir -p "$fw/Modules/EmberRuntimeControls.swiftmodule"
+          cp "$kit/runtime/FrameworkInfo.plist" "$fw/Info.plist"
+          # Resources live in the framework bundle, not the game's data.
+          cp -R "$RUNNER_TEMP/device/Payload/ControlOfflineDemo.app/Controls" "$fw/"
+          cp -R "$RUNNER_TEMP/device/Payload/ControlOfflineDemo.app/ControlsBronze" "$fw/"
+          cp -R "$RUNNER_TEMP/device/Payload/ControlOfflineDemo.app/ControlThemes" "$fw/"
+          xcrun --sdk iphoneos swiftc -swift-version 5 -parse-as-library -O \
+            -target arm64-apple-ios18.0 -sdk "$sdk" -emit-library -emit-module \
+            -module-name EmberRuntimeControls -enable-library-evolution \
+            -emit-module-path "$fw/Modules/EmberRuntimeControls.swiftmodule/arm64-apple-ios.swiftmodule" \
+            -emit-module-interface-path "$fw/Modules/EmberRuntimeControls.swiftmodule/arm64-apple-ios.swiftinterface" \
+            -Xlinker -install_name -Xlinker @rpath/EmberRuntimeControls.framework/EmberRuntimeControls \
+            -framework SwiftUI -framework UIKit -framework Foundation -framework GameController \
+            "$kit/demo/ControlProfiles.swift" "$kit/demo/ControlThemeEditor.swift" \
+            "$kit/demo/PerformanceProfiles.swift" "$kit/demo/ProfileTransfer.swift" "$kit/demo/ControlTouchLayer.swift" \
+            "$kit/demo/CameraLook.swift" "$kit/demo/KeyboardLayout.swift" "$kit/demo/PCKeycap.swift" \
+            "$kit/demo/ButtonStyles.swift" "$kit/demo/StyledButtonArtwork.swift" "$kit/src/RuntimeControlSkinPicker.swift" \
+            "$kit/runtime/RuntimeControlFrame.swift" "$kit/runtime/RuntimeControlHost.swift" "$kit/runtime/RuntimeControlCanvas.swift" \
+            -o "$fw/EmberRuntimeControls"
+          file "$fw/EmberRuntimeControls"
+          otool -D "$fw/EmberRuntimeControls"
+          xcrun --sdk iphoneos swiftc -swift-version 5 -typecheck -target arm64-apple-ios18.0 -sdk "$sdk" \
+            -F "$RUNNER_TEMP/Frameworks" "$kit/runtime/RuntimeHostConsumerCheck.swift"
+          echo "PASS: external UIKit consumer imports and mounts the actual control framework"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Ember-Runtime-Controls-iOS-Framework
+          path: ${{ runner.temp }}/Frameworks
           if-no-files-found: error
       - name: Package source-only reusable components
         run: |

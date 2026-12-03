@@ -153,7 +153,9 @@ struct ControlArtwork: View {
         guard let dir=theme.bundleDirectory else{return nil}
         let key=(theme.rawValue+"|"+name) as NSString
         if let cached=Self.bundled.object(forKey:key){return cached}
-        guard let url=Bundle.main.url(forResource:name,withExtension:"png",subdirectory:dir),
+        let resources=Bundle(for:RuntimeControlHost.self)
+        guard let url=resources.url(forResource:name,withExtension:"png",subdirectory:dir)
+                ?? Bundle.main.url(forResource:name,withExtension:"png",subdirectory:dir),
               let image=UIImage(contentsOfFile:url.path) else{return nil}
         Self.bundled.setObject(image,forKey:key,cost:160*160*4)
         return image
