@@ -1,0 +1,61 @@
+name: Generic iOS Performance and Controls Kit
+
+on:
+  push:
+    branches: [experiment/ios-performance-controls-kit]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: macos-15-intel
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: mianmuhammadse/nxnative-nobc
+          ref: 634829096267587aed7a578cdcc2ea72ed77ecd8
+          path: generic-source
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            dm/ios/Sources/front_ios.m
+            dm/ios/Sources/DmGamepad.m
+            dm/games/settings.tsv
+      - name: Validate generic quality policies, source adapters and original artwork
+        run: |
+          set -euo pipefail
+          kit="$PWD/tools/ios-performance-kit"
+          cc -std=c11 -Wall -Wextra -Werror -I"$kit/src" "$kit/tests/test_presentation.c" -lm -o "$RUNNER_TEMP/presentation-test"
+          "$RUNNER_TEMP/presentation-test"
+          cc -std=c11 -Wall -Wextra -Werror -I"$kit/src" "$kit/tests/test_texture_policy.c" -lm -o "$RUNNER_TEMP/texture-test"
+          "$RUNNER_TEMP/texture-test"
+          python3 "$kit/encode_controls.py" "$RUNNER_TEMP/OriginalTouchSkin.h"
+          cmp "$RUNNER_TEMP/OriginalTouchSkin.h" "$kit/src/OriginalTouchSkin.h"
+          python3 "$kit/tests/check_runtime_adapter.py" "$PWD/generic-source" "$RUNNER_TEMP/ios-compile-check.m"
+      - name: Compile actual installed UIKit layout and visual helper for iOS ARM64
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          sdk="$(xcrun --sdk iphoneos --show-sdk-path)"
+          xcrun --sdk iphoneos clang -target arm64-apple-ios18.0 -isysroot "$sdk" \
+            -fobjc-arc -fblocks -Werror -I"$PWD/tools/ios-performance-kit/src" \
+            -c "$RUNNER_TEMP/ios-compile-check.m" -o "$RUNNER_TEMP/RuntimePerformanceCheck.o"
+          file "$RUNNER_TEMP/RuntimePerformanceCheck.o"
+          echo "PASS: UIKit presentation layout and original control artwork compile for iOS ARM64"
+      - name: Prepare source-only kit
+        run: |
+          mkdir -p "$RUNNER_TEMP/kit"
+          cp -R tools/ios-performance-kit/. "$RUNNER_TEMP/kit/"
+          find "$RUNNER_TEMP/kit" -type d -name __pycache__ -prune -exec rm -rf {} +
+          cp "$RUNNER_TEMP/RuntimePerformanceCheck.o" "$RUNNER_TEMP/kit/"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Generic-iOS-Performance-and-Controls-Kit
+          path: ${{ runner.temp }}/kit
+          if-no-files-found: error
