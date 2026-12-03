@@ -27,7 +27,10 @@ ENV = dict({k: v for k, v in P.clean_env().items() if not k.startswith('GIT_CONF
 
 
 def git(cwd, *a):
-    r = subprocess.run(['git', '-c', 'commit.gpgsign=false', *a], cwd=cwd, capture_output=True, text=True, env=ENV)
+    # Fixture snapshots must not race a background maintenance job launched
+    # by the fixture's own commits. Hook behavior remains fully checked.
+    r = subprocess.run(['git', '-c', 'commit.gpgsign=false', '-c', 'maintenance.auto=false', '-c', 'gc.auto=0', *a],
+                       cwd=cwd, capture_output=True, text=True, env=ENV)
     assert r.returncode == 0, f'git {a}: {r.stderr}'
     return r.stdout.strip()
 
