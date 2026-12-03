@@ -1,0 +1,45 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?=E0=B8=9B=E0=B8=A3=E0=B8=B0=E0=B8=81=E0=B8=A4=E0=B8=A9?=
+ =?UTF-8?q?=E0=B8=8F=E0=B8=B4=E0=B9=8C=20=E0=B8=AA=E0=B8=B8=E0=B8=94?=
+ =?UTF-8?q?=E0=B9=82=E0=B8=97=E0=B8=A7=E0=B8=B2?= <fcprakit02443@gmail.com>
+Date: Thu, 3 Dec 2026 19:38:12 +0000
+Subject: [PATCH] ios/standalone: apply core CPU profile to the embedded game
+ target
+
+Upstream-Status: fork-only
+Reason: Use the selected A16 profile for one-game standalone framework packaging without LTO
+Issue: PRAKIT663/NX2Apple#2
+
+---
+ dm/ios/project-framework.yml | 11 +++++++++--
+ 1 file changed, 9 insertions(+), 2 deletions(-)
+
+diff --git a/dm/ios/project-framework.yml b/dm/ios/project-framework.yml
+index 26058d0..fe0ff00 100644
+--- a/dm/ios/project-framework.yml
++++ b/dm/ios/project-framework.yml
+@@ -84,7 +84,11 @@ targets:
+       TARGETED_DEVICE_FAMILY: "1,2"
+       ENABLE_BITCODE: NO
+       GCC_C_LANGUAGE_STANDARD: gnu11
+-      OTHER_CFLAGS: $(inherited) -mcpu=apple-a18 -DDM_FRAMEWORK_BUILD=1   # The host assembly contains LSE atomic instructions, which the default baseline does not accept; the framework build compiles main.m's dlopen path
++      # The standalone host shares the same explicit CPU setting as DmShellGame.
++      DM_IOS_CORE_FLAGS: -mcpu=apple-a18
++      LLVM_LTO: "NO"
++      OTHER_CFLAGS: $(inherited) $(DM_IOS_CORE_FLAGS) -DDM_FRAMEWORK_BUILD=1   # The host assembly contains LSE atomic instructions, which the default baseline does not accept; the framework build compiles main.m's dlopen path
++      OTHER_CPLUSPLUSFLAGS: $(OTHER_CFLAGS)
+       LD_RUNPATH_SEARCH_PATHS: $(inherited) @executable_path/Frameworks   # where the embedded DmGame.framework is
+       CLANG_ENABLE_OBJC_ARC: YES
+       SWIFT_VERSION: "5.0"                         # Launcher.swift (SwiftUI)
+@@ -129,7 +133,10 @@ targets:
+       DEFINES_MODULE: NO   # no module map: nothing imports this framework, the app dlopen()s it (xcodegen would otherwise want an umbrella header)
+       ENABLE_BITCODE: NO
+       GCC_C_LANGUAGE_STANDARD: gnu11
+-      OTHER_CFLAGS: $(inherited) -mcpu=apple-a18
++      DM_IOS_CORE_FLAGS: -mcpu=apple-a18
++      LLVM_LTO: "NO"
++      OTHER_CFLAGS: $(inherited) $(DM_IOS_CORE_FLAGS)
++      OTHER_CPLUSPLUSFLAGS: $(OTHER_CFLAGS)
+       CLANG_ENABLE_OBJC_ARC: YES
+       DEBUG_INFORMATION_FORMAT: dwarf
+       GCC_WARN_INHIBIT_ALL_WARNINGS: YES

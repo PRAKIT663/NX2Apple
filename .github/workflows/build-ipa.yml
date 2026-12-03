@@ -4,13 +4,18 @@ on:
   workflow_dispatch:
     inputs:
       build_profile:
-        description: Release CPU profile (current engine requires iOS 26)
+        description: 'A16: Modern Metal 4 (iOS 26+) | Universal: Legacy Metal (iOS 17+)'
         type: choice
         required: true
         default: Universal_ARM64
         options:
           - A16_Optimized
           - Universal_ARM64
+      game_seed_url:
+        description: 'Optional direct HTTPS URL returning a trusted ZIP of your prepared seed/ and romfs.img'
+        type: string
+        required: false
+        default: ''
 
 permissions:
   contents: read
@@ -18,7 +23,7 @@ permissions:
 jobs:
   build:
     runs-on: xcode-27
-    timeout-minutes: 90
+    timeout-minutes: 180
     env:
       DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
       BUILD_PROFILE: ${{ inputs.build_profile }}
@@ -27,11 +32,23 @@ jobs:
         with:
           persist-credentials: false
 
+      # ZIPs containing game data are accepted only from manual private-repo
+      # builds. The Python entry point checks the actual event payload too.
+      - name: Check archive privacy
+        env:
+          HAS_SEED: ${{ inputs.game_seed_url != '' }}
+          REPO_PRIVATE: ${{ github.event.repository.private }}
+        run: |
+          if [ "$HAS_SEED" = true ] && [ "$REPO_PRIVATE" != true ]; then
+            echo "::error::Game archive builds require a private repository"
+            exit 1
+          fi
+
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.14'
 
-      - name: Install tools and sync pinned engine
+      - name: Install tools and sync modern pinned engine
         run: |
           set -euo pipefail
           xcodebuild -version
@@ -43,25 +60,44 @@ jobs:
           fi
           xcrun --sdk iphoneos metal --version
 
-      - name: Compile and link the core framework with the selected profile
-        # The real DmShellGame target with a synthetic module fixture, not game
-        # content. This verifies the host, Xcode flags, and the exported glue.
-        run: python3 tools/build_ios_ipa.py check-core --profile "$BUILD_PROFILE"
+      - name: Checkout pinned legacy Metal renderer
+        if: inputs.build_profile == 'Universal_ARM64'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: widmonstertony/nxnative
+          ref: 117bfe2bc5e858e1d6d9f899b84b7600577c565d
+          path: legacy-engine
+          persist-credentials: false
 
-      - name: Archive and package the unsigned library shell
+      - name: Install standalone build prerequisites
+        if: inputs.game_seed_url != ''
         run: |
-          python3 tools/build_ios_ipa.py shell --profile "$BUILD_PROFILE" \
-            --output "$RUNNER_TEMP/nx2apple-shell"
+          brew install zstd spirv-cross glslang
+          python3 -m pip install lz4 capstone zbic nsz
+
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        if: inputs.game_seed_url != ''
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Verify core, build and package unsigned IPA
+        run: |
+          set -euo pipefail
+          python3 tools/build_private_ipa.py --profile "$BUILD_PROFILE" \
+            --legacy-engine "$GITHUB_WORKSPACE/legacy-engine" \
+            --output "$RUNNER_TEMP/nx2apple-output"
           {
-            echo '### IPA contents'
-            echo 'The core framework compile/link check used synthetic data.'
-            echo 'The uploaded IPA contains the shell only. Real game frameworks'
-            echo 'require user-owned local build inputs. See BUILDING.md for'
-            echo 'local-game packaging. The current minimum iOS version is 26.'
+            echo '### IPA'
+            echo "Profile: $BUILD_PROFILE"
+            echo 'See the verified IPA filename and deployment target above.'
+            echo 'External signing is required. Build success is not a gameplay test.'
           } >> "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-artifact@v4
         with:
-          name: NX2Apple-${{ inputs.build_profile }}-shell-only-unsigned
-          path: ${{ runner.temp }}/nx2apple-shell/artifacts/
+          name: NX2Apple-${{ inputs.build_profile }}-${{ inputs.game_seed_url != '' && 'standalone' || 'shell-only' }}-unsigned
+          path: |
+            ${{ runner.temp }}/nx2apple-output/*.ipa
+            ${{ runner.temp }}/nx2apple-output/Runtime.entitlements
           if-no-files-found: error
+          retention-days: 7
