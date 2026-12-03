@@ -65,6 +65,18 @@ class ShellIconsTests(unittest.TestCase):
             self.assertIn('CFBundleIconFiles: [AppIcon60x60, AppIcon76x76, AppIcon83.5x83.5]', text)
             self.assertIn('UIApplicationSceneManifest:', text)
 
+    def test_game_icon_overrides_icon_composer_even_with_runtime(self):
+        with tempfile.TemporaryDirectory() as temp:
+            spec = Path(temp) / 'project.yml'
+            icon = Path(temp) / 'game.png'
+            icon.write_bytes(b'fixture')
+            spec.write_text((ROOT / 'frontend-ios/Shell/project-shell.yml').read_text())
+            with mock.patch.object(icons, 'has_ios_runtime', return_value=True), mock.patch.object(icons.subprocess, 'run') as run:
+                self.assertTrue(icons.prepare_icons(spec, ROOT / 'frontend-ios', str(icon)))
+                self.assertEqual(run.call_count, 4)
+                self.assertTrue(all(str(icon) in c.args[0] for c in run.call_args_list))
+            self.assertNotIn('AppIcon.icon', spec.read_text())
+
     @unittest.skipUnless(sys.platform == 'darwin', 'PNG resizing uses macOS sips')
     def test_static_icons_are_real_pngs_at_device_icon_sizes(self):
         with tempfile.TemporaryDirectory() as temp:

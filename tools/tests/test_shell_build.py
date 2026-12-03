@@ -165,6 +165,27 @@ class ShellBuild(unittest.TestCase):
         self.assertTrue((shell / 'DmShell.xcodeproj/project.pbxproj').is_file())
         self.assertNotIn('DmGame', (shell / 'project.yml').read_text())
 
+    def test_standalone_archive_has_game_identity_and_no_romfs(self):
+        if subprocess.run([sys.executable, '-c', 'import fontTools'], capture_output=True).returncode:
+            self.skipTest('Archive helper requires fontTools in the active Python')
+        from tools.build_ios_ipa import archive_shell, standalone_metadata
+        from tools.build_private_ipa import verify_shell_ipa
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            fw = framework(root / 'frameworks', compile_it=True)
+            shutil.copy2(ROOT / 'frontend-ios/AppIcon.png', fw / 'icon.png')
+            metadata, _ = standalone_metadata(fw)
+            artifact = archive_shell('Universal_ARM64', root / 'build', fw, standalone=True)
+            verify_shell_ipa(artifact, framework=fw, scratch=root)
+            import zipfile
+            with zipfile.ZipFile(artifact) as z:
+                info = plistlib.loads(z.read('Payload/DmShell.app/Info.plist'))
+                self.assertEqual(info['DMStandaloneTitleID'], GAME)
+                self.assertEqual(info['CFBundleDisplayName'], metadata['CFBundleDisplayName'])
+                self.assertEqual(info['CFBundleIdentifier'], f'org.nxnative.game.{GAME.lower()}')
+                self.assertEqual(info['CFBundleShortVersionString'], '1.0.0')
+                self.assertIn('Payload/DmShell.app/AppIcon60x60@3x.png', z.namelist())
+
     def test_the_shell_embeds_the_framework_unlinked_and_builds(self):
         root = Path(tempfile.mkdtemp()).resolve()
         self.addCleanup(shutil.rmtree, root)

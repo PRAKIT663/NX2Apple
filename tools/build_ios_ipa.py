@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Build an unsigned DmShell IPA, or check the real iOS core using synthetic data.
 
-The hosted CI path never reads or packages a game. The local-game path requires
-an existing user-owned build seed and its matching RomFS image and keeps all
-outputs on the Mac. The current renderer and ShellUI still require iOS 26.
+The local-game CLI keeps user-owned seeds and images on the Mac. The guarded
+private workflow in build_private_ipa.py also reuses the framework and shell
+helpers to publish separate artifacts. The renderer and ShellUI require iOS 26.
 """
 import argparse
 import importlib.util
@@ -20,6 +20,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 ENGINE = ROOT / 'engine'
 SHELL = ROOT / 'frontend-ios/Shell'
+DEVICE_ICON_FILES = ('AppIcon60x60@2x.png', 'AppIcon60x60@3x.png', 'AppIcon76x76@2x.png', 'AppIcon83.5x83.5@2x.png')
 PROFILES = {
     'A16_Optimized': '-mcpu=apple-a16',
     # DmShellGame contains assembly using LSE atomics. Keep this ISA requirement
@@ -43,14 +44,16 @@ def shell_flags(profile):
     return '-O3 -ffast-math -DNDEBUG' + (' -mcpu=apple-a16' if profile == 'A16_Optimized' else '')
 
 
-def profile_environment(profile, config):
+def profile_environment(profile, config, base_env=None):
     """Scope the high-priority Xcode settings to the device SDK and subprocess."""
     config.write_text(
         f'DM_IOS_CORE_FLAGS[sdk=iphoneos*] = {core_flags(profile)}\n'
         'GCC_OPTIMIZATION_LEVEL[sdk=iphoneos*] = 3\n'
         'SWIFT_OPTIMIZATION_LEVEL[sdk=iphoneos*] = -O\n'
-        'LLVM_LTO[sdk=iphoneos*] = YES\n', encoding='utf-8')
-    return dict(os.environ, XCODE_XCCONFIG_FILE=str(config),
+        # DmShellGame's file-local inline-assembly labels collide under LTO;
+        # hle_bigstack.c also relies on its entry and return path staying together.
+        'LLVM_LTO[sdk=iphoneos*] = NO\n', encoding='utf-8')
+    return dict(os.environ if base_env is None else base_env, XCODE_XCCONFIG_FILE=str(config),
                 NX2APPLE_EXPECT_CORE_FLAGS=core_flags(profile))
 
 
@@ -92,6 +95,47 @@ def manifest_for(framework):
     return manifest
 
 
+def standalone_metadata(framework):
+    """Derive app identity only from the validated, already compiled game."""
+    manifest = manifest_for(framework)
+    title = manifest['title_id'].upper()
+    name = manifest.get('name')
+    version = manifest.get('display_version')
+    for key, value in (('name', name), ('display version', version)):
+        if (not isinstance(value, str) or not value.strip() or len(value) > 256
+                or any(ord(c) < 32 for c in value) or '$(' in value or '${' in value):
+            raise ValueError(f'Invalid game {key} in the compiled framework')
+    # Apple's version fields require decimal components. Keep the original
+    # game version too, so non-numeric labels are never silently lost.
+    marketing = '1.0.0'
+    if re.fullmatch(r'[0-9]{1,4}(?:\.[0-9]{1,4}){0,2}', version):
+        parts = [str(int(part)) for part in version.split('.')]
+        marketing = '.'.join(parts + ['0'] * (3 - len(parts)))
+    # The same title can be rebuilt with either CPU profile without changing
+    # its identity. Different titles never replace each other or the library.
+    icon = framework / 'icon.png'
+    if not icon.is_file():
+        raise ValueError('Standalone game needs an icon: include the original icon.jpg in the prepared seed')
+    return {
+        'CFBundleDisplayName': name,
+        'CFBundleName': name,
+        'CFBundleIdentifier': f'org.nxnative.game.{title.lower()}',
+        'CFBundleShortVersionString': marketing,
+        'CFBundleVersion': marketing,
+        'DMStandaloneTitleID': title,
+        'DMGameDisplayVersion': version,
+    }, icon
+
+
+def validate_standalone_info(info, expected):
+    for key, value in expected.items():
+        if info.get(key) != value:
+            raise ValueError(f'Standalone IPA metadata does not match the game: {key}')
+    for key in ('CFBundleIcons', 'CFBundleIcons~ipad'):
+        if 'AppIcon60x60' not in info.get(key, {}).get('CFBundlePrimaryIcon', {}).get('CFBundleIconFiles', []):
+            raise ValueError(f'Standalone IPA is missing its game icon declaration: {key}')
+
+
 def validate_resolved_flags(settings, profile):
     expected = core_flags(profile).split()
     for name in ('OTHER_CFLAGS', 'OTHER_CPLUSPLUSFLAGS'):
@@ -100,25 +144,28 @@ def validate_resolved_flags(settings, profile):
             raise ValueError(f'{name} does not contain the selected core profile')
         if '-mcpu=apple-a18' in flags or 'objc_namespace.h' not in flags:
             raise ValueError(f'{name} contains the wrong CPU or omits the namespace include')
-    expected_settings = {'GCC_OPTIMIZATION_LEVEL': '3', 'SWIFT_OPTIMIZATION_LEVEL': '-O', 'LLVM_LTO': 'YES'}
+    for name in ('OTHER_CFLAGS', 'OTHER_CPLUSPLUSFLAGS', 'OTHER_LDFLAGS'):
+        if any(flag == '-flto' or flag.startswith('-flto=') for flag in settings.get(name, '').split()):
+            raise ValueError(f'{name} enables unsafe core LTO')
+    expected_settings = {'GCC_OPTIMIZATION_LEVEL': '3', 'SWIFT_OPTIMIZATION_LEVEL': '-O', 'LLVM_LTO': 'NO'}
     for name, value in expected_settings.items():
         if str(settings.get(name)) != value:
             raise ValueError(f'Unexpected Xcode core setting: {name}')
 
 
-def build_game(profile, root, seed, image):
-    env = profile_environment(profile, root / 'core.xcconfig')
+def build_game(profile, root, seed, image, *, engine=ENGINE, gpu=None, base_env=None):
+    env = profile_environment(profile, root / 'core.xcconfig', base_env)
     framework_dir = root / 'frameworks'
-    run(sys.executable, ENGINE / 'scripts/build_ipa_from_nsp.py',
+    run(sys.executable, engine / 'scripts/build_ipa_from_nsp.py',
         '--platform', 'ios', '--from-seed', seed, '--romfs-from', image,
         '--shell-framework', framework_dir, '--work-dir', root / 'work',
-        '--seed-cache-dir', root / 'seed-cache', env=env)
+        '--seed-cache-dir', root / 'seed-cache', *(['--gpu', gpu] if gpu else []), env=env)
     frameworks = list(framework_dir.glob('*.framework'))
     if len(frameworks) != 1:
         raise ValueError('Expected exactly one per-game framework')
     framework = frameworks[0]
     manifest = manifest_for(framework)
-    settings = json.loads(run('xcodebuild', '-project', ENGINE / 'dm/ios/DmIOS.xcodeproj',
+    settings = json.loads(run('xcodebuild', '-project', engine / 'dm/ios/DmIOS.xcodeproj',
                              '-target', 'DmShellGame', '-configuration', 'Release', '-sdk', 'iphoneos',
                              '-showBuildSettings', '-json', env=env, capture=True))
     resolved = next(entry['buildSettings'] for entry in settings if entry['target'] == 'DmShellGame')
@@ -146,28 +193,53 @@ def prepare_device_data(root, framework_dir, manifest, image):
     meta = json.loads(meta_file.read_text(encoding='utf-8'))
     if meta.get('multi_program'):
         raise ValueError('Multi-program game data is not supported by this local packager; use the launcher')
+    if meta['gfx_api'] == 'nvn' and meta.get('chain') != manifest.get('chain'):
+        raise ValueError('The shader metadata does not match the framework shader chain')
     lib = Path(meta['lib_path'])
     if not lib.exists():
         raise ValueError('The build did not produce a shader library')
     target = root / 'DeviceData' / 'games' / title / 'romfs.img'
     target.parent.mkdir(parents=True)
     # A hard link would make the shader-trailer update modify the user's image.
-    shutil.copy2(image, target)
+    if sys.platform != 'darwin' or subprocess.run(['cp', '-c', str(image), str(target)],
+                                                  capture_output=True).returncode != 0:
+        shutil.copy2(image, target)
     edit = romfs_image.replace_msl if romfs_image.inspect_msl(target)['has_trailer'] else romfs_image.append_msl
     edit(target, lib, gfx_api=meta['gfx_api'], chain=meta.get('chain') or None)
     checked = romfs_image.inspect_msl(target)
     if not checked['has_trailer'] or checked['gfx_api'] != meta['gfx_api']:
         raise ValueError('The device image is missing its shader trailer')
+    if meta['gfx_api'] == 'nvn' and checked['chain'] != manifest.get('chain'):
+        raise ValueError('The shader trailer does not match the framework shader chain')
+    if not romfs_image.same_identity(romfs_image.identity(str(target)), manifest['romfs_identity']):
+        raise ValueError('The device image no longer matches the framework')
     return target
 
 
-def archive_shell(profile, root, framework=None):
+def archive_shell(profile, root, framework=None, *, engine=ENGINE, standalone=False):
     project = root / 'shell'
     env = dict(os.environ, SHELL_DIR=str(project), DM_SHELL_ALLOW_EMPTY='0' if framework else '1',
-               DM_SHELL_FRAMEWORKS=str(framework) if framework else '', FONT_PY=sys.executable)
+               DM_SHELL_FRAMEWORKS=str(framework) if framework else '', FONT_PY=sys.executable, DM_ENGINE_DIR=str(engine))
     # The core override applies only to the framework subprocess, not the shell.
     env.pop('XCODE_XCCONFIG_FILE', None)
+    env.pop('DM_SHELL_ICON', None)
+    metadata = None
+    if standalone:
+        if framework is None:
+            raise ValueError('Standalone packaging requires exactly one game framework')
+        metadata, icon = standalone_metadata(framework)
+        env.update(DM_BUNDLE_ID=metadata['CFBundleIdentifier'],
+                   DM_APP_VERSION=metadata['CFBundleShortVersionString'],
+                   DM_SHELL_ICON=str(icon), DM_SHELL_NAME='NX2Apple')
     run('bash', SHELL / 'build_shell.sh', '--prepare-xcode', env=env)
+    if metadata:
+        # Never interpolate an untrusted title into the XcodeGen YAML. Update
+        # the generated plist as structured data, before compilation.
+        plist = project / 'Gen/Info.plist'
+        info = plistlib.loads(plist.read_bytes())
+        info.update(metadata)
+        plist.write_bytes(plistlib.dumps(info))
+        validate_standalone_info(info, metadata)
     entitlements = project / 'Gen/DmShell.entitlements'
     shutil.copyfile(SHELL / 'Runtime.entitlements', entitlements)
     run('plutil', '-lint', entitlements)
@@ -185,7 +257,13 @@ def archive_shell(profile, root, framework=None):
     if framework:
         manifest_for(app / 'Frameworks' / framework.name)
     with (app / 'Info.plist').open('rb') as fp:
-        minimum = plistlib.load(fp)['MinimumOSVersion']
+        info = plistlib.load(fp)
+    minimum = info['MinimumOSVersion']
+    if metadata:
+        validate_standalone_info(info, metadata)
+        for name in DEVICE_ICON_FILES:
+            if not (app / name).is_file():
+                raise ValueError(f'Standalone IPA is missing its game icon resource: {name}')
     print(f'Actual shell minimum iOS: {minimum}')
     # Do not claim that the generated binary supports old OSes.
     if minimum != '26.0':
@@ -195,7 +273,7 @@ def archive_shell(profile, root, framework=None):
     run('ditto', app, payload / 'DmShell.app')
     artifacts = root / 'artifacts'
     artifacts.mkdir()
-    kind = 'local-game' if framework else 'shell-only'
+    kind = 'standalone-slim' if standalone else ('local-game' if framework else 'shell-only')
     ipa = artifacts / f'NX2Apple-{profile}-{kind}-unsigned.ipa'
     run('zip', '-qry', ipa, 'Payload', cwd=payload.parent)
     run('unzip', '-tq', ipa)

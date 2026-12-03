@@ -23,19 +23,22 @@ def has_ios_runtime():
         return False
 
 
-def prepare_icons(spec, package):
+def prepare_icons(spec, package, game_icon=None):
     """Use the existing Icon Composer document where actool can render it, otherwise ordinary PNG resources."""
-    if has_ios_runtime():
+    if not game_icon and has_ios_runtime():
         return False
     spec, package = Path(spec), Path(package)
     icons = spec.parent / 'Gen' / 'LegacyIcons'
+    source = Path(game_icon) if game_icon else package / 'AppIcon.png'
+    if not source.is_file():
+        raise ValueError('Game app icon does not exist')
     icons.mkdir(parents=True, exist_ok=True)
     for name, size in (
         ('AppIcon60x60@2x.png', 120), ('AppIcon60x60@3x.png', 180),
         ('AppIcon76x76@2x.png', 152), ('AppIcon83.5x83.5@2x.png', 167),
     ):
         subprocess.run(
-            ['/usr/bin/sips', '-z', str(size), str(size), str(package / 'AppIcon.png'), '--out', str(icons / name)],
+            ['/usr/bin/sips', '-z', str(size), str(size), str(source), '--out', str(icons / name)],
             stdout=subprocess.DEVNULL, check=True,
         )
     lines = []
@@ -63,4 +66,4 @@ def prepare_icons(spec, package):
 
 if __name__ == '__main__':
     if prepare_icons(*sys.argv[1:]):
-        print('shell: no iOS Simulator runtime, using the static app icon')
+        print('shell: using the static app icon')

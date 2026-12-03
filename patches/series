@@ -64,3 +64,4 @@
 0082-gfx-tests-align-test-dmsh-meshstage-with-dual-so.patch
 0083-ios-framework-allow-explicit-core-cpu-flags-with.patch
 0084-ios-tests-verify-resolved-core-cpu-profile-and-p.patch
+0085-ios-framework-keep-hle-host-out-of-link-time-opt.patch

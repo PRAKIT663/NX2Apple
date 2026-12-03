@@ -107,6 +107,9 @@ private func withCStrings<R>(_ strings: [String], _ body: (UnsafePointer<UnsafeP
         let info = Bundle.main.infoDictionary ?? [:]
         // The shader chain the host was compiled with (build_shell.sh writes DMChain): a framework built for another one needs an app update
         let chain = (info["DMChain"] as? String).map { "b-" + $0 }
+        // Standalone archives identify their single embedded game in the app plist.
+        // Do not scan writable hot-framework folders in a dedicated game install.
+        let standaloneTitle = info["DMStandaloneTitleID"] as? String
         let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first ?? FileManager.default.temporaryDirectory
         Task.detached(priority: .utility) {
             ShellHostBeacon.write(to: documents)
@@ -115,7 +118,7 @@ private func withCStrings<R>(_ strings: [String], _ body: (UnsafePointer<UnsafeP
         let config = ShellHostConfig(
             gamesRoot: frameworks,
             appDataRoot: ShellHostConfig.defaultAppDataRoot(),
-            hotFrameworksRoot: ShellHostConfig.defaultHotFrameworksRoot(),
+            hotFrameworksRoot: standaloneTitle == nil ? ShellHostConfig.defaultHotFrameworksRoot() : nil,
             environment: HostEnvironment(chain: chain),
             updateURL: URL(string: "https://github.com/LNPANDY/NX2Apple/releases"),
             activeRunningGameID: {
@@ -144,7 +147,12 @@ private func withCStrings<R>(_ strings: [String], _ body: (UnsafePointer<UnsafeP
             fputs("shell: DM_SHELL_PLAY=\(id) (\(state))\n", stderr)
             DispatchQueue.main.async { model.play(id) }
         }
-        let host = UIHostingController(rootView: ShellHostView(model: model))
+        let selected = standaloneTitle.flatMap { title in
+            model.details.first { $0.id.caseInsensitiveCompare(title) == .orderedSame }?.id
+        }
+        let host = UIHostingController(rootView: ShellHostView(model: model,
+                                                              initialSelection: selected,
+                                                              initialDetailOpen: selected != nil))
         host.view.backgroundColor = .black
         return host
     }
