@@ -39,7 +39,7 @@ def check(source, output):
         end=front.index('\n@end\nstatic void tv_attach(void);',start)
         layout=front[start:end]
         start=pad.index('static CALayer *dm_ember_layer(')
-        end=pad.index('static BOOL fullOnly(int b)',start)
+        end=pad.index('static NSString *const skinNames[B_N]',start)
         helper=pad[start:end]
         output.write_text('''#import <UIKit/UIKit.h>
 #import <QuartzCore/CAMetalLayer.h>
