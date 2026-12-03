@@ -133,6 +133,9 @@ struct ControlProfile: Codable, Identifiable, Equatable {
     var hybridPositions:[String:ControlPoint]?
     var hybridScale:[String:Double]?
     var options: ControlInputOptions? // optional for v1.1 profile migration
+    var buttonStyles:ButtonStyleLibrary? // migration from v1.6
+    var styles:ButtonStyleLibrary {(buttonStyles ?? ButtonStyleLibrary()).sanitized()}
+    func controlLabel(_ slot:String)->String {styles.resolved(slot).label ?? layoutLabel(slot)}
     var input: ControlInputOptions { (options ?? ControlInputOptions()).sanitized() }
     var activeLayoutSlots:[String] {
         switch input.pc.mode {
@@ -161,6 +164,7 @@ struct ControlProfile: Codable, Identifiable, Equatable {
         p.hybridPositions=hybridPositions?.filter{Self.layoutSlots.contains($0.key)}.mapValues{$0.sanitized()}
         p.hybridScale=hybridScale?.filter{Self.layoutSlots.contains($0.key)}.mapValues{Self.limit($0,0.75,1.25,fallback:1)}
         p.options=options?.sanitized()
+        p.buttonStyles=buttonStyles?.sanitized()
         return p
     }
     func point(_ name: String) -> ControlPoint {

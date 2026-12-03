@@ -114,6 +114,19 @@ import Foundation
         require(ControlTheme.allCases.count==10 && ControlTheme.allCases.compactMap(\.bundleDirectory).count==8,"10 themes, 8 art packs")
         var themed=ControlProfile();themed.theme = .jade
         require(try! JSONDecoder().decode(ControlProfile.self,from:JSONEncoder().encode(themed)).theme == .jade,"theme profile persistence")
+        var libraryStyles=ButtonStyleLibrary()
+        libraryStyles.defaults.form = .octagon
+        libraryStyles.defaults.tint = .blue
+        libraryStyles.slots["A"]=ButtonAppearance(form:.capsule,content:.both,label:" Accelerator and more ",glyph:.vehicle,opacity:0.1)
+        libraryStyles.slots["unknown"]=ButtonAppearance(form:.diamond)
+        let safeStyles=libraryStyles.sanitized()
+        require(ButtonForm.allCases.count==8 && ControlGlyph.allCases.count>=18,"style variety")
+        require(safeStyles.resolved("B").form == .octagon && safeStyles.resolved("B").tint == .blue,"style inheritance")
+        require(safeStyles.resolved("A").form == .capsule && safeStyles.resolved("A").label=="Accelerat" && safeStyles.resolved("A").opacity==0.25,"per-slot style sanitation")
+        require(safeStyles.slots["unknown"]==nil,"reject unknown style slot")
+        var styled=ControlProfile();styled.buttonStyles=safeStyles
+        let restoredStyle=try JSONDecoder().decode(ControlProfile.self,from:JSONEncoder().encode(styled))
+        require(restoredStyle.styles==safeStyles && restoredStyle.controlLabel("A")=="Accelerat","style profile round trip")
         print("PASS: reusable control profile bounds, per-button position/size, selection, copy/reset, persistence and profile limits")
     }
 }

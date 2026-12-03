@@ -71,3 +71,12 @@ Sandstone. Six new 20-slot transparent PNG sets are generated from
 geometric artwork. PC and Hybrid keycaps use matching accents. A bounded
 lazy image cache loads artwork on demand rather than decoding all packs
 at launch. Imported per-profile overrides still take priority.
+
+Version 1.7 separates button form from color theme. Each profile can use
+theme artwork, circle, rounded square, octagon, diamond, capsule,
+transparent outline or text-only buttons. Global defaults and independent
+slot overrides include text/icon/both, muted accent, custom short label,
+a built-in system-symbol allowlist, and individual opacity. These choices
+apply to gamepad, PC and Hybrid layouts, and are saved/exported in the
+profile. Imported PNGs retain priority. A visual label or symbol never
+changes the underlying controller slot.

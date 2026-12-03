@@ -206,6 +206,7 @@ struct ControlThemeEditor: View {
     @State private var exportName="Control-Profile"
     @State private var hiddenChoice="A"
     @State private var pcAction="PC_LMB"
+    @State private var styleSlot="A"
     @AppStorage("original-performance-mode") private var performanceMode=PerformanceMode.automatic.rawValue
     @AppStorage("original-show-diagnostics") private var showDiagnostics=true
     @State private var pendingProfile: UUID?
@@ -254,10 +255,30 @@ struct ControlThemeEditor: View {
             }
         })
     }
+    private func globalStyle<T>(_ key:WritableKeyPath<ButtonAppearance,T?>,fallback:T)->Binding<T> {
+        Binding(get:{store.active.styles.defaults[keyPath:key] ?? fallback},set:{value in
+            store.update{p in var library=p.styles;library.defaults[keyPath:key]=value;p.buttonStyles=library}
+        })
+    }
+    private func slotStyle<T>(_ key:WritableKeyPath<ButtonAppearance,T?>)->Binding<T?> {
+        Binding(get:{store.active.styles.slots[styleSlot]?[keyPath:key]},set:{value in
+            store.update{p in
+                var library=p.styles;var style=library.slots[styleSlot] ?? ButtonAppearance()
+                style[keyPath:key]=value;library.slots[styleSlot]=style;p.buttonStyles=library
+            }
+        })
+    }
+    private var customStyleLabel:Binding<String> {
+        Binding(get:{store.active.styles.slots[styleSlot]?.label ?? ""},set:{value in slotStyle(\.label).wrappedValue=value})
+    }
+    private var buttonAlpha:Binding<Double> {
+        Binding(get:{store.active.styles.resolved(styleSlot).opacity ?? 1},set:{value in slotStyle(\.opacity).wrappedValue=value})
+    }
     private func ensureActiveSelection() {
         let slots=store.active.activeLayoutSlots
         if !slots.contains(chosenLayout){chosenLayout=slots.first ?? "A"}
         if !slots.contains(hiddenChoice){hiddenChoice=slots.first ?? "A"}
+        if !slots.contains(styleSlot) || styleSlot=="STICK" {styleSlot=slots.first(where:{$0 != "STICK"}) ?? "A"}
     }
     private func cameraBinding<T>(_ path:WritableKeyPath<CameraLookOptions,T>)->Binding<T> {
         Binding(get:{store.active.input.look[keyPath:path]},set:{value in
@@ -275,6 +296,62 @@ struct ControlThemeEditor: View {
     private var visibleButton:Binding<Bool> {visibility(hiddenChoice)}
     private var individual: Binding<Double> {
         Binding(get:{store.active.individual(chosenLayout)},set:{v in store.update{$0.setIndividual(chosenLayout,v)}})
+    }
+    private var appearanceSection: some View {
+        Section("รูปทรงและสไตล์ปุ่ม") {
+            Picker("รูปทรงทุกปุ่ม",selection:globalStyle(\.form,fallback:.theme)) {
+                ForEach(ButtonForm.allCases){form in Text(form.title).tag(form)}
+            }
+            Picker("การแสดงผล",selection:globalStyle(\.content,fallback:.automatic)) {
+                ForEach(ButtonContent.allCases){content in Text(content.title).tag(content)}
+            }
+            Picker("สีขอบทุกปุ่ม",selection:globalStyle(\.tint,fallback:.theme)) {
+                ForEach(ButtonTint.allCases){tint in Text(tint.title).tag(tint)}
+            }
+            HStack(spacing:14) {
+                StyledButtonArtwork(slot:styleSlot,profile:store.active,imported:store.images[styleSlot])
+                    .frame(width:72,height:72)
+                VStack(alignment:.leading) {
+                    Text(store.active.controlLabel(styleSlot)).font(.headline)
+                    Text(store.active.styles.resolved(styleSlot).form?.title ?? "รูปตามธีม").font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            DisclosureGroup("ปรับรูปทรงเฉพาะปุ่ม") {
+                Picker("เลือกปุ่ม",selection:$styleSlot) {
+                    ForEach(store.active.activeLayoutSlots.filter{$0 != "STICK"},id:\.self){slot in
+                        Text(store.active.layoutLabel(slot)).tag(slot)
+                    }
+                }
+                Picker("รูปทรง",selection:slotStyle(\.form)) {
+                    Text("ใช้ค่าเริ่มต้น").tag(nil as ButtonForm?)
+                    ForEach(ButtonForm.allCases){v in Text(v.title).tag(Optional(v))}
+                }
+                Picker("แสดงชื่อ / ไอคอน",selection:slotStyle(\.content)) {
+                    Text("ใช้ค่าเริ่มต้น").tag(nil as ButtonContent?)
+                    ForEach(ButtonContent.allCases){v in Text(v.title).tag(Optional(v))}
+                }
+                Picker("ไอคอน",selection:slotStyle(\.glyph)) {
+                    Text("อัตโนมัติ").tag(nil as ControlGlyph?)
+                    ForEach(ControlGlyph.allCases.filter{$0 != .automatic}){v in
+                        if let icon=v.systemName {Label(v.title,systemImage:icon).tag(Optional(v))}
+                        else{Text(v.title).tag(Optional(v))}
+                    }
+                }
+                TextField("ป้ายชื่อใหม่ (ไม่เกิน 9 ตัว)",text:customStyleLabel)
+                Picker("สีเฉพาะปุ่ม",selection:slotStyle(\.tint)) {
+                    Text("ใช้ค่าเริ่มต้น").tag(nil as ButtonTint?)
+                    ForEach(ButtonTint.allCases){v in Text(v.title).tag(Optional(v))}
+                }
+                VStack(alignment:.leading) {
+                    Text("ความทึบเฉพาะปุ่ม \(Int((store.active.styles.resolved(styleSlot).opacity ?? 1)*100))%")
+                    Slider(value:buttonAlpha,in:0.25...1,step:0.05)
+                }
+                Button("คืนสไตล์ปุ่มนี้") {
+                    store.update{p in var library=p.styles;library.slots.removeValue(forKey:styleSlot);p.buttonStyles=library}
+                }
+            }
+            Text("รูป PNG ที่นำเข้าจะยังใช้ภาพเดิม หากต้องการใช้รูปทรงใหม่ให้คืนรูปปุ่มก่อน การเปลี่ยนชื่อและไอคอนไม่เปลี่ยนคำสั่งจอย").font(.footnote).foregroundStyle(.secondary)
+        }
     }
     var body: some View {
         NavigationStack {
@@ -357,6 +434,7 @@ struct ControlThemeEditor: View {
                         }
                     }.accessibilityLabel("ตัวอย่างปุ่ม")
                 }
+                appearanceSection
                 Section("ขนาดและความโปร่งใส") {
                     VStack(alignment:.leading) {
                         Text("ขนาดรวม \(Int(store.active.scale*100))%")

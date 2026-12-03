@@ -156,11 +156,10 @@ struct DemoView: View {
     private let walkTimer=Timer.publish(every:1.0/30,on:.main,in:.common).autoconnect()
 
     @ViewBuilder private func art(_ name: String) -> some View {
-        if PCKeyboardOptions.slots.contains(name) {
-            PCKeycap(label:profiles.active.input.pc.label(name),theme:profiles.active.theme,
-                     movement:PCKeyboardOptions.movement.contains(name))
-        } else {
+        if name=="STICK_RING" || name=="STICK_KNOB" {
             ControlArtwork(name:name,theme:profiles.active.theme,imported:profiles.images[name])
+        } else {
+            StyledButtonArtwork(slot:name,profile:profiles.active,imported:profiles.images[name])
         }
     }
     private func diameter(_ name: String, width: CGFloat, height: CGFloat) -> CGFloat {
@@ -207,11 +206,11 @@ struct DemoView: View {
                     }
                 }
                 .contentShape(Rectangle()).gesture(placement(name,width:width,height:height,size:size))
-                .accessibilityLabel("ย้ายปุ่ม "+profiles.active.layoutLabel(name)).position(x:CGFloat(c.x),y:CGFloat(c.y))
+                .accessibilityLabel("ย้ายปุ่ม "+profiles.active.controlLabel(name)).position(x:CGFloat(c.x),y:CGFloat(c.y))
         } else {
             art(name).frame(width:size,height:size)
                 .scaleEffect(held.contains(name) ? 0.90 : 1)
-                .accessibilityLabel(profiles.active.layoutLabel(name))
+                .accessibilityLabel(profiles.active.controlLabel(name))
                 .accessibilityAddTraits(.isButton)
                 .accessibilityAction {if access.enabled {last=name+" pressed"}}
                 .position(x:CGFloat(c.x),y:CGFloat(c.y))
@@ -288,14 +287,14 @@ struct DemoView: View {
                             ControlTouchLayer(regions:displayedSlots.map {name in
                                 let size=diameter(name,width:w,height:h)
                                 let c=center(name,width:w,height:h,size:size)
-                                return TouchRegion(name:name,center:CGPoint(x:CGFloat(c.x),y:CGFloat(c.y)),radius:size/2,square:PCKeyboardOptions.slots.contains(name))
+                                return TouchRegion(name:name,center:CGPoint(x:CGFloat(c.x),y:CGFloat(c.y)),radius:size/2,square:PCKeyboardOptions.slots.contains(name) || (profiles.active.styles.resolved(name).form?.generousSquareHit ?? false))
                             },options:profiles.active.input) {state in
                                 guard access.enabled && !editing else{return}
                                 held=state.held;stickValue=state.stick
                                 if state.cameraDX != 0 || state.cameraDY != 0 {
                                     cameraLook.move(dx:state.cameraDX,dy:state.cameraDY,span:Double(min(w,h)),options:profiles.active.input.look)
                                 }
-                                let buttons=state.held.sorted().map{profiles.active.layoutLabel($0)}.joined(separator:" + ")
+                                let buttons=state.held.sorted().map{profiles.active.controlLabel($0)}.joined(separator:" + ")
                                 let vector=String(format:"%.2f, %.2f",state.stick.x,state.stick.y)
                                 let actions=profiles.active.input.pc.mode != .gamepad ?
                                     profiles.active.input.logicalActions(state.held).sorted().joined(separator:" + "):""
