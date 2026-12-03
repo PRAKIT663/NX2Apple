@@ -20,3 +20,11 @@ Framework นี้ตรวจการคอมไพล์ iOS ARM64 แล�
 แต่ยังไม่ผ่านการทดสอบฝังในแอปจริงบน iPhone. ตัวแอปต้องฝังและเซ็น Framework
 โดยใช้ provisioning ของตนเอง และเชื่อม callback กับ renderer ที่ได้รับอนุญาต
 ก่อนทดสอบจริง. ไม่รวมไฟล์เกมหรือข้อมูลเกมใด ๆ.
+
+## การทดสอบ Framework ที่ถูกฝังใน executable แยก
+Workflow บิวด์ RuntimeFrameworkHostDemo.ipa ด้วย host ต้นฉบับที่ import
+EmberRuntimeControls จาก Framework จริง (ไม่ได้ compile โค้ดคอนโทรลซ้ำใน host)
+ตรวจ Mach-O dependency และ rpath แล้วฝัง Framework พร้อมรูปปุ่มใน IPA เดียว
+ผู้ทดสอบสามารถตรวจการเดิน/หมุนกล้องในฉากทรงเรขาคณิตต้นฉบับ พร้อมดูคำสั่งที่
+Framework ส่งกลับ host. ระบบสิทธิ์ยังเป็น signed local fixture สำหรับการทดสอบ
+เท่านั้น ไม่ใช้ server จริง ไม่รวม Data เกม และไม่ล็อก Data.

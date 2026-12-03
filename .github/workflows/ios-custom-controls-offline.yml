@@ -100,7 +100,7 @@ jobs:
           xcrun --sdk iphoneos swiftc -swift-version 5 -parse-as-library -O \
             -target arm64-apple-ios18.0 -sdk "$sdk" \
             -framework SwiftUI -framework UIKit -framework Foundation -framework CryptoKit -framework Security -framework GameController -framework Network -framework SceneKit \
-            "$kit/demo/ControlOfflineDemo.swift" "$kit/demo/ControlProfiles.swift" \
+            "$kit/demo/ControlOfflineDemo.swift" "$kit/demo/DemoAccess.swift" "$kit/demo/ControlProfiles.swift" \
             "$kit/demo/ControlThemeEditor.swift" "$kit/demo/PerformanceProfiles.swift" \
             "$kit/demo/ProfileTransfer.swift" "$kit/demo/ControlTouchLayer.swift" "$kit/demo/RuntimeDiagnostics.swift" \
             "$kit/demo/CameraLook.swift" "$kit/demo/CameraPreview.swift" \
@@ -153,6 +153,39 @@ jobs:
         with:
           name: Ember-Runtime-Controls-iOS-Framework
           path: ${{ runner.temp }}/Frameworks
+          if-no-files-found: error
+      - name: Embed and link the framework in an independent original iPhone host
+        run: |
+          set -euo pipefail
+          kit="$PWD/tools/ios-performance-kit"
+          sdk="$(xcrun --sdk iphoneos --show-sdk-path)"
+          app="$RUNNER_TEMP/host-device/Payload/RuntimeFrameworkHostDemo.app"
+          mkdir -p "$app/Frameworks"
+          cp "$kit/runtime/HostDemoInfo.plist" "$app/Info.plist"
+          cp -R "$RUNNER_TEMP/Frameworks/EmberRuntimeControls.framework" "$app/Frameworks/"
+          plutil -lint "$app/Info.plist"
+          # Independent executable imports the compiled controller module.
+          xcrun --sdk iphoneos swiftc -swift-version 5 -parse-as-library -O \
+            -target arm64-apple-ios18.0 -sdk "$sdk" -F "$RUNNER_TEMP/Frameworks" \
+            -Xlinker -rpath -Xlinker @executable_path/Frameworks \
+            -framework EmberRuntimeControls -framework SwiftUI -framework UIKit -framework Foundation \
+            -framework SceneKit -framework CryptoKit -framework Security -framework Network \
+            "$kit/runtime/RuntimeFrameworkHostDemo.swift" "$kit/demo/DemoAccess.swift" \
+            "$kit/demo/RuntimeDiagnostics.swift" "$kit/demo/PerformanceProfiles.swift" \
+            "$PWD/tools/offline-license-kit/OfflineLicense.swift" -o "$app/RuntimeFrameworkHostDemo"
+          file "$app/RuntimeFrameworkHostDemo"
+          otool -L "$app/RuntimeFrameworkHostDemo" | grep '@rpath/EmberRuntimeControls.framework/EmberRuntimeControls'
+          otool -l "$app/RuntimeFrameworkHostDemo" | grep '@executable_path/Frameworks'
+          test -f "$app/Frameworks/EmberRuntimeControls.framework/EmberRuntimeControls"
+          test ! -e "$app/Fixture"
+          cd "$RUNNER_TEMP/host-device"
+          zip -X -q -r "$RUNNER_TEMP/Ember-Runtime-Framework-Host-Test.ipa" Payload
+          unzip -t "$RUNNER_TEMP/Ember-Runtime-Framework-Host-Test.ipa"
+          echo "PASS: independent host links and embeds the compiled iOS controller framework"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Ember-Runtime-Framework-Host-Test-Unsigned-IPA
+          path: ${{ runner.temp }}/Ember-Runtime-Framework-Host-Test.ipa
           if-no-files-found: error
       - name: Package source-only reusable components
         run: |
