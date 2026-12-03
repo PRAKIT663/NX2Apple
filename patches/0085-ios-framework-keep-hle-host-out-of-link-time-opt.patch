@@ -1,0 +1,92 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?=E0=B8=9B=E0=B8=A3=E0=B8=B0=E0=B8=81=E0=B8=A4=E0=B8=A9?=
+ =?UTF-8?q?=E0=B8=8F=E0=B8=B4=E0=B9=8C=20=E0=B8=AA=E0=B8=B8=E0=B8=94?=
+ =?UTF-8?q?=E0=B9=82=E0=B8=97=E0=B8=A7=E0=B8=B2?= <fcprakit02443@gmail.com>
+Date: Thu, 3 Dec 2026 17:48:32 +0000
+Subject: [PATCH] ios/framework: keep HLE host out of link-time optimization
+
+Upstream-Status: fork-only
+Reason: Preserve separate HLE assembly translation units and native big-stack layout in optimized IPA builds
+Issue: PRAKIT663/NX2Apple#2
+
+---
+ dm/ios/project-framework.yml        |  4 ++++
+ dm/ios/tests/test_framework_link.py | 35 ++++++++++++++++-------------
+ 2 files changed, 23 insertions(+), 16 deletions(-)
+
+diff --git a/dm/ios/project-framework.yml b/dm/ios/project-framework.yml
+index 272ae6c..26058d0 100644
+--- a/dm/ios/project-framework.yml
++++ b/dm/ios/project-framework.yml
+@@ -192,6 +192,10 @@ targets:
+       OTHER_SWIFT_FLAGS: $(inherited) -Xcc -include -Xcc "$(SRCROOT)/Gen/framework/objc_namespace.h" -import-objc-header "$(SRCROOT)/Sources/DmGameMenu.h"
+       # Allow an explicit device profile without replacing gen_build.py's defines or the namespace include.
+       DM_IOS_CORE_FLAGS: -mcpu=apple-a18
++      # HLE_FORCE emits file-local assembly labels that are not globally unique. Full LTO
++      # merges translation units and duplicates them. The host also needs the big-stack
++      # entry and return assembly to stay together (dm/host/Makefile). Do not use LTO here.
++      LLVM_LTO: "NO"
+       OTHER_CFLAGS: $(inherited) $(DM_IOS_CORE_FLAGS) -include "$(SRCROOT)/Gen/framework/objc_namespace.h"
+       OTHER_CPLUSPLUSFLAGS: $(OTHER_CFLAGS)
+       OTHER_LDFLAGS: $(inherited) -framework UIKit -framework UserNotifications -Wl,-exported_symbols_list,"$(SRCROOT)/Gen/framework/exported_symbols.txt"
+diff --git a/dm/ios/tests/test_framework_link.py b/dm/ios/tests/test_framework_link.py
+index 21de115..67fd3c1 100644
+--- a/dm/ios/tests/test_framework_link.py
++++ b/dm/ios/tests/test_framework_link.py
+@@ -173,15 +173,22 @@ class FrameworkLinkTests(unittest.TestCase):
+ 
+         generated = run('xcodegen', 'generate', cwd=project, env=env)
+         self.assertEqual(generated.returncode, 0, fail_tail(generated))
+-        # The fork's optional profile check uses a scoped xcconfig override. Verify the
+-        # resolved flags, not merely that the compiler can link its default target.
++        # The host relies on separate translation units for file-local assembly
++        # labels and the big-stack entry/return pair. Check this even for the
++        # default build, so an optimized profile cannot silently enable LTO.
++        settings = run('xcodebuild', '-project', project / 'DmIOS.xcodeproj', '-target', 'DmShellGame',
++                       '-configuration', 'Release', '-sdk', 'iphoneos', '-showBuildSettings', '-json',
++                       cwd=project, env=env)
++        self.assertEqual(settings.returncode, 0, fail_tail(settings))
++        resolved = next(row['buildSettings'] for row in json.loads(settings.stdout)
++                        if row['target'] == 'DmShellGame')
++        self.assertEqual(str(resolved['LLVM_LTO']), 'NO')
++        for key in ('OTHER_CFLAGS', 'OTHER_CPLUSPLUSFLAGS', 'OTHER_LDFLAGS'):
++            self.assertFalse(any(flag == '-flto' or flag.startswith('-flto=')
++                                 for flag in resolved.get(key, '').split()), key)
++        # Verify the fork's selected CPU and optimization settings, and retain
++        # all generated host defines and the Objective-C namespace include.
+         if expected_flags := env.get('NX2APPLE_EXPECT_CORE_FLAGS'):
+-            settings = run('xcodebuild', '-project', project / 'DmIOS.xcodeproj', '-target', 'DmShellGame',
+-                           '-configuration', 'Release', '-sdk', 'iphoneos', '-showBuildSettings', '-json',
+-                           cwd=project, env=env)
+-            self.assertEqual(settings.returncode, 0, fail_tail(settings))
+-            resolved = next(row['buildSettings'] for row in json.loads(settings.stdout)
+-                            if row['target'] == 'DmShellGame')
+             definitions = next(line.split(' = ', 1)[1].split() for line in build_cfg.stdout.splitlines()
+                                if line.startswith('OTHER_CFLAGS = '))
+             for key in ('OTHER_CFLAGS', 'OTHER_CPLUSPLUSFLAGS'):
+@@ -190,8 +197,7 @@ class FrameworkLinkTests(unittest.TestCase):
+                     self.assertIn(flag, flags, key)
+                 self.assertNotIn('-mcpu=apple-a18', flags)
+                 self.assertIn('objc_namespace.h', resolved[key])
+-            for key, value in (('GCC_OPTIMIZATION_LEVEL', '3'), ('SWIFT_OPTIMIZATION_LEVEL', '-O'),
+-                               ('LLVM_LTO', 'YES')):
++            for key, value in (('GCC_OPTIMIZATION_LEVEL', '3'), ('SWIFT_OPTIMIZATION_LEVEL', '-O')):
+                 self.assertEqual(str(resolved[key]), value)
+         derived = root / 'derived'
+         built = run('xcodebuild', '-project', project / 'DmIOS.xcodeproj', '-target', 'DmShellGame', '-configuration', 'Release',
+@@ -218,12 +224,9 @@ class FrameworkLinkTests(unittest.TestCase):
+         self.assertEqual(set(exported_lines), expected_exports,
+                          f'exported global symbols must match the shell glue allowlist, got {exported_lines}')
+         defined = run('nm', binary).stdout
+-        # With LTO these private functions can be inlined or internalized. The
+-        # section and exported glue assertions above still exercise the host link.
+-        if not expected_flags:
+-            for sym in ('_dm_game_menu', '_dm_host_teardown_for_shell', '_dm_guest_memory_release',
+-                        '_dm_threads_park_all', '_dm_modules_teardown', '_dm_gamepad_teardown'):
+-                self.assertIn(sym, defined, f'{sym} is not linked into the shell framework')
++        for sym in ('_dm_game_menu', '_dm_host_teardown_for_shell', '_dm_guest_memory_release',
++                    '_dm_threads_park_all', '_dm_modules_teardown', '_dm_gamepad_teardown'):
++            self.assertIn(sym, defined, f'{sym} is not linked into the shell framework')
+         defined_objc = [
+             ln.split()[-1] for ln in defined.splitlines()
+             if ' _OBJC_CLASS_$_' in ln and ' U _OBJC_CLASS_$_' not in ln

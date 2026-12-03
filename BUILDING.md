@@ -130,7 +130,12 @@ or game images to public CI artifacts or commit them.
 For the core, A16 uses `-mcpu=apple-a16 -O3 -DNDEBUG`. The generic profile uses
 `-march=armv8.1-a+lse -O3 -DNDEBUG` because the host's assembly needs LSE atomics. Neither profile
 drops the generated defines or Objective-C namespace header. `GCC_OPTIMIZATION_LEVEL=3`,
-`SWIFT_OPTIMIZATION_LEVEL=-O` and `LLVM_LTO=YES` apply to the framework build too.
+`SWIFT_OPTIMIZATION_LEVEL=-O` apply to the framework build too.
+The core explicitly uses `LLVM_LTO=NO`. Its HLE macros emit file-local assembly
+symbols (for example `_h_sk_Bind_bs` in two different translation units), which
+collide when full LTO merges those units. The upstream host Makefile also
+documents a big-stack entry/return layout failure with `-flto`. The shell,
+which does not contain that host assembly, still uses `LLVM_LTO=YES`.
 Fast math remains a shell-only setting: the engine needs separate numeric correctness tests
 before enabling it. The engine build is XcodeGen plus the host Makefile, not MoltenVK/CMake.
 
