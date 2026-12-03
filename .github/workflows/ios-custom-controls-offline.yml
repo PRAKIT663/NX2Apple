@@ -62,6 +62,41 @@ jobs:
           sdk="$(xcrun --sdk iphoneos --show-sdk-path)"
           xcrun --sdk iphoneos swiftc -swift-version 5 -typecheck -target arm64-apple-ios18.0 -sdk "$sdk" "$kit/OfflineLicense.swift"
           echo "PASS: iOS offline receipt verifier, Keychain cache and network policy typecheck"
+      - name: Build original touch skin and offline authorization test IPA
+        run: |
+          set -euo pipefail
+          kit="$PWD/tools/ios-performance-kit"
+          sdk="$(xcrun --sdk iphoneos --show-sdk-path)"
+          app="$RUNNER_TEMP/device/Payload/ControlOfflineDemo.app"
+          mkdir -p "$app/Controls"
+          cp "$kit/demo/Info.plist" "$app/Info.plist"
+          cp "$kit/skins/ember-energy/"*.png "$app/Controls/"
+          python3 - "$app/Controls" "$kit/controls" <<'PY'
+          import pathlib, struct, sys
+          new, old = map(pathlib.Path, sys.argv[1:])
+          assert {p.name for p in new.glob("*.png")} == {p.name for p in old.glob("*.png")}
+          assert len(list(new.glob("*.png"))) == 20
+          for p in new.glob("*.png"):
+              raw = p.read_bytes()
+              assert raw[:8] == b"\x89PNG\r\n\x1a\n"
+              assert struct.unpack(">IIBB", raw[16:26]) == (160,160,8,6)
+          print("PASS: 20 separate original RGBA assets")
+          PY
+          plutil -lint "$app/Info.plist"
+          xcrun --sdk iphoneos swiftc -swift-version 5 -parse-as-library -O \
+            -target arm64-apple-ios18.0 -sdk "$sdk" \
+            -framework SwiftUI -framework UIKit -framework Foundation -framework CryptoKit -framework Security \
+            "$kit/demo/ControlOfflineDemo.swift" "$PWD/tools/offline-license-kit/OfflineLicense.swift" \
+            -o "$app/ControlOfflineDemo"
+          file "$app/ControlOfflineDemo"
+          cd "$RUNNER_TEMP/device"
+          zip -X -q -r "$RUNNER_TEMP/EmberEnergy-Control-Offline-Test.ipa" Payload
+          unzip -t "$RUNNER_TEMP/EmberEnergy-Control-Offline-Test.ipa"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: EmberEnergy-Control-Offline-Test-Unsigned-IPA
+          path: ${{ runner.temp }}/EmberEnergy-Control-Offline-Test.ipa
+          if-no-files-found: error
       - name: Package source-only reusable components
         run: |
           mkdir -p "$RUNNER_TEMP/kit/tools/activation/protected-data"
