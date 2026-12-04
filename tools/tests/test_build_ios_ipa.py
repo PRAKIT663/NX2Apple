@@ -26,6 +26,8 @@ class Profiles(unittest.TestCase):
                     self.assertEqual(env['NX2APPLE_EXPECT_CORE_FLAGS'], ipa.core_flags(profile))
                     text = config.read_text()
                     self.assertIn(f'DM_IOS_CORE_FLAGS[sdk=iphoneos*] = {ipa.core_flags(profile)}', text)
+                    self.assertIn('LLVM_LTO[sdk=iphoneos*] = NO', text)
+                    self.assertNotIn('LLVM_LTO[sdk=iphoneos*] = YES', text)
                     self.assertNotIn('OTHER_CFLAGS', text)
                     self.assertNotIn('OTHER_CPLUSPLUSFLAGS', text)
             self.assertIn('-mcpu=apple-a16', ipa.core_flags('A16_Optimized'))
@@ -39,14 +41,20 @@ class Profiles(unittest.TestCase):
             with self.subTest(profile=profile):
                 flags = f'-DFIXTURE=1 {ipa.core_flags(profile)} -include Gen/framework/objc_namespace.h'
                 settings = dict(OTHER_CFLAGS=flags, OTHER_CPLUSPLUSFLAGS=flags,
-                                GCC_OPTIMIZATION_LEVEL='3', SWIFT_OPTIMIZATION_LEVEL='-O', LLVM_LTO='YES')
+                                GCC_OPTIMIZATION_LEVEL='3', SWIFT_OPTIMIZATION_LEVEL='-O', LLVM_LTO='NO')
                 ipa.validate_resolved_flags(settings, profile)
                 with self.assertRaisesRegex(ValueError, 'wrong CPU'):
                     ipa.validate_resolved_flags(dict(settings, OTHER_CFLAGS=flags + ' -mcpu=apple-a18'), profile)
                 with self.assertRaisesRegex(ValueError, 'namespace'):
                     ipa.validate_resolved_flags(dict(settings, OTHER_CFLAGS=ipa.core_flags(profile)), profile)
                 with self.assertRaisesRegex(ValueError, 'LLVM_LTO'):
-                    ipa.validate_resolved_flags(dict(settings, LLVM_LTO='NO'), profile)
+                    ipa.validate_resolved_flags(dict(settings, LLVM_LTO='YES'), profile)
+                for name in ('OTHER_CFLAGS', 'OTHER_CPLUSPLUSFLAGS', 'OTHER_LDFLAGS'):
+                    for flag in ('-flto', '-flto=thin', '-flto=full'):
+                        with self.subTest(name=name, flag=flag):
+                            with self.assertRaisesRegex(ValueError, 'unsafe core LTO'):
+                                ipa.validate_resolved_flags(
+                                    dict(settings, **{name: settings.get(name, '') + ' ' + flag}), profile)
 
 
 class LocalGame(unittest.TestCase):
@@ -79,6 +87,9 @@ class LocalGame(unittest.TestCase):
                 gen.mkdir(parents=True)
                 (gen / 'DmShell.entitlements').touch()
             elif name == 'xcodebuild':
+                # Keep LTO for the independent shell, not the game framework.
+                self.assertIn('LLVM_LTO=YES', args)
+                self.assertNotIn('XCODE_XCCONFIG_FILE', env)
                 archive = Path(args[args.index('-archivePath') + 1])
                 app = archive / 'Products/Applications/DmShell.app'
                 app.mkdir(parents=True)
@@ -264,24 +275,31 @@ class PrivateGame(unittest.TestCase):
                 private.matching_image(work, {'romfs_identity': b'missing'})
 
     def test_framework_build_uses_profile_and_scoped_seed_cache(self):
-        root = self.root
-        framework = root / 'frameworks/DmGame0100000000000000.framework'
-        framework.mkdir(parents=True)
-        profile = 'A16_Optimized'
-        flags = f'{ipa.core_flags(profile)} -include Gen/framework/objc_namespace.h'
-        settings = [{'target': 'DmShellGame', 'buildSettings': dict(
-            OTHER_CFLAGS=flags, OTHER_CPLUSPLUSFLAGS=flags, GCC_OPTIMIZATION_LEVEL='3',
-            SWIFT_OPTIMIZATION_LEVEL='-O', LLVM_LTO='YES')}]
-        with patch.object(ipa, 'run', side_effect=[None, json.dumps(settings)]) as run, \
-                patch.object(ipa, 'manifest_for', return_value={'romfs_identity': 'fixture'}):
-            result, _ = ipa.compile_game_framework(profile, root, root / 'inputs', '--keys', root / 'prod.keys')
-        self.assertEqual(result, framework)
-        args = run.call_args_list[0].args
-        for flag, expected in [('--shell-framework', root / 'frameworks'), ('--romfs', 'separate'),
-                               ('--work-dir', root / 'work'), ('--seed-cache-dir', root / 'seed-cache'),
-                               ('--keys', root / 'prod.keys')]:
-            self.assertEqual(args[args.index(flag) + 1], expected)
-        self.assertEqual(run.call_args_list[0].kwargs['env']['NX2APPLE_EXPECT_CORE_FLAGS'], ipa.core_flags(profile))
+        for profile in ipa.PROFILES:
+            with self.subTest(profile=profile):
+                root = self.root / profile
+                framework = root / 'frameworks/DmGame0100000000000000.framework'
+                framework.mkdir(parents=True)
+                flags = f'{ipa.core_flags(profile)} -include Gen/framework/objc_namespace.h'
+                settings = [{'target': 'DmShellGame', 'buildSettings': dict(
+                    OTHER_CFLAGS=flags, OTHER_CPLUSPLUSFLAGS=flags, GCC_OPTIMIZATION_LEVEL='3',
+                    SWIFT_OPTIMIZATION_LEVEL='-O', LLVM_LTO='NO')}]
+                with patch.object(ipa, 'run', side_effect=[None, json.dumps(settings)]) as run, \
+                        patch.object(ipa, 'manifest_for', return_value={'romfs_identity': 'fixture'}):
+                    result, _ = ipa.compile_game_framework(
+                        profile, root, root / 'inputs', '--keys', root / 'prod.keys')
+                self.assertEqual(result, framework)
+                args = run.call_args_list[0].args
+                for flag, expected in [('--shell-framework', root / 'frameworks'), ('--romfs', 'separate'),
+                                       ('--work-dir', root / 'work'), ('--seed-cache-dir', root / 'seed-cache'),
+                                       ('--keys', root / 'prod.keys')]:
+                    self.assertEqual(args[args.index(flag) + 1], expected)
+                for call in run.call_args_list:
+                    env = call.kwargs['env']
+                    self.assertEqual(env['NX2APPLE_EXPECT_CORE_FLAGS'], ipa.core_flags(profile))
+                    config = Path(env['XCODE_XCCONFIG_FILE']).read_text()
+                    self.assertIn('LLVM_LTO[sdk=iphoneos*] = NO', config)
+                    self.assertNotIn('LLVM_LTO[sdk=iphoneos*] = YES', config)
 
     def test_success_stages_only_ipa_entitlements_and_romfs_and_removes_work(self):
         work, output = self.root / 'work', self.root / 'output'

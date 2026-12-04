@@ -51,7 +51,9 @@ def profile_environment(profile, config):
         f'DM_IOS_CORE_FLAGS[sdk=iphoneos*] = {core_flags(profile)}\n'
         'GCC_OPTIMIZATION_LEVEL[sdk=iphoneos*] = 3\n'
         'SWIFT_OPTIMIZATION_LEVEL[sdk=iphoneos*] = -O\n'
-        'LLVM_LTO[sdk=iphoneos*] = YES\n', encoding='utf-8')
+        # DmShellGame's file-local inline-assembly labels collide under LTO;
+        # hle_bigstack.c also relies on its entry and return path staying together.
+        'LLVM_LTO[sdk=iphoneos*] = NO\n', encoding='utf-8')
     return dict(os.environ, XCODE_XCCONFIG_FILE=str(config),
                 NX2APPLE_EXPECT_CORE_FLAGS=core_flags(profile))
 
@@ -102,7 +104,10 @@ def validate_resolved_flags(settings, profile):
             raise ValueError(f'{name} does not contain the selected core profile')
         if '-mcpu=apple-a18' in flags or 'objc_namespace.h' not in flags:
             raise ValueError(f'{name} contains the wrong CPU or omits the namespace include')
-    expected_settings = {'GCC_OPTIMIZATION_LEVEL': '3', 'SWIFT_OPTIMIZATION_LEVEL': '-O', 'LLVM_LTO': 'YES'}
+    for name in ('OTHER_CFLAGS', 'OTHER_CPLUSPLUSFLAGS', 'OTHER_LDFLAGS'):
+        if any(flag == '-flto' or flag.startswith('-flto=') for flag in settings.get(name, '').split()):
+            raise ValueError(f'{name} enables unsafe core LTO')
+    expected_settings = {'GCC_OPTIMIZATION_LEVEL': '3', 'SWIFT_OPTIMIZATION_LEVEL': '-O', 'LLVM_LTO': 'NO'}
     for name, value in expected_settings.items():
         if str(settings.get(name)) != value:
             raise ValueError(f'Unexpected Xcode core setting: {name}')
