@@ -44,7 +44,8 @@ jobs:
           root = Path.cwd()
           old = E.pin(root)
           candidate = os.environ['ENGINE_CANDIDATE']
-          patches = E.P.load(root)
+          original = E.P.load(root)
+          patches = list(original)
           # Only this exact candidate gets the experimental compatibility overlay.
           # The actual tracked engine pin and original series remain untouched.
           if candidate == '496b8e6c41e16bd4262c879a8d7c43b4ddc9164c':
@@ -57,6 +58,17 @@ jobs:
           eng = E.scratch_root(root)
           E.fetch(eng, old)
           E.fetch(eng, candidate)
+          if candidate != old:
+              # Later patches refer to blobs produced by earlier original patches.
+              # Materialize those objects in a detached worktree so three-way
+              # merges can reconstruct the original base instead of failing
+              # solely because the CI repository was fetched one commit deep.
+              with E.P.Scratch(eng, old) as baseline:
+                  base_applied, base_landed, base_conflicts = E.P.apply_series(baseline.dir, original, stop=True)
+                  if base_conflicts:
+                      E.P.report(old, old, base_applied, base_landed, base_conflicts)
+                      raise SystemExit('Baseline patch chain failed; candidate result would be invalid.')
+                  print(f'Prepared baseline merge objects for {len(base_applied) + len(base_landed)} patches.')
           print(f'Engine compatibility: {old} -> {candidate}')
           with E.P.Scratch(eng, candidate) as scratch:
               applied, landed, conflicts = E.P.apply_series(scratch.dir, patches, stop=True)
