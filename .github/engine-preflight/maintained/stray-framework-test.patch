@@ -1,0 +1,31 @@
+--- a/dm/ios/tests/test_framework_link.py
++++ b/dm/ios/tests/test_framework_link.py
+@@ -20,7 +20,7 @@
+ import unittest
+ 
+ REPO = Path(__file__).resolve().parents[3]
+-GAME = '010015100B514000'
++GAME = '010075101EF84000'  # Stray profile, synthetic module contents
+ HAS_TOOLS = (sys.platform == 'darwin' and shutil.which('xcodegen') and shutil.which('xcodebuild')
+              and subprocess.run(['xcrun', '--sdk', 'iphoneos', '--show-sdk-path'], capture_output=True).returncode == 0)
+ 
+@@ -208,7 +208,18 @@
+         framework = derived / f'Build/Products/Release-iphoneos/{fw_name}.framework'
+         binary = framework / fw_name
+         self.assertTrue(binary.is_file(), f'no {binary}')
+-        self.assertEqual(json.loads((framework / 'game.manifest.json').read_text())['loader'], 'FH')
++        manifest_data = json.loads((framework / 'game.manifest.json').read_text())
++        self.assertEqual(manifest_data['loader'], 'FH')
++        self.assertEqual(manifest_data['title_id'].upper(), GAME)
++        self.assertEqual(manifest_data['framework_executable'], fw_name)
++        self.assertEqual(manifest_data['framework'], framework.name)
++        self.assertEqual((framework / 'profile.tsv').read_bytes(), (gen / 'framework/profile.tsv').read_bytes())
++        profile_rows = dict(line.split('\t', 1) for line in (framework / 'profile.tsv').read_text().splitlines()
++                            if line and not line.startswith('#'))
++        for key, expected in {'title_id': GAME, 'name': 'Stray', 'modules': 'main subsdk0 sdk',
++                              'fps_target': '60'}.items():
++            self.assertEqual(profile_rows[key], expected, key)
++        print(f"Verified linked {fw_name}.framework with {profile_rows['name']} profile {GAME}", flush=True)
+         got = sections(binary)
+         for pair in [('__TEXT', '__dmmainx0'), ('__DMmainW', '__img'), ('__TEXT', '__dmmainx1'),
+                      ('__DATA', '__dm_nro_tab'), ('__DATA', 'swhle'), ('__DATA', 'swforce'), ('__DATA', 'swnvn')]:
