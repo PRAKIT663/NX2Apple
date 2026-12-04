@@ -125,7 +125,7 @@ jobs:
               --include='dm/ios/Sources/*' --include='dm/ios/framework/*' --include='dm/ios/Shell/*' \
               --include='dm/ios/project-framework.yml' --include='dm/ios/tests/test_framework_link.py' \
               --include='dm/ios/tools/gen_*.py' --include='dm/games/*' --include='dm/host/*' \
-              --exclude='dm/gfx/tools/*' --include='dm/gfx/*' ../baseline/patches/"$patch"
+              --exclude='dm/gfx/tools/*' --include='dm/gfx/*' --include='dm/third_party/bcdec/*' ../baseline/patches/"$patch"
           done < baseline/patches/series
           git -C engine apply ../.github/engine-preflight/maintained/core-profiles.patch
           python3 tools/ios-performance-kit/install.py --engine engine
