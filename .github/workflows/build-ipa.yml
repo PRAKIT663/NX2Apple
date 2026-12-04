@@ -11,6 +11,36 @@ on:
         options:
           - A16_Optimized
           - Universal_ARM64
+      runtime_performance:
+        description: Runtime presentation and supported FPS defaults (independent of CPU profile)
+        type: choice
+        required: true
+        default: automatic
+        options:
+          - automatic
+          - performance
+          - balanced
+          - balanced_30
+          - quality
+          - battery
+      touch_theme:
+        description: Original touch artwork (editable in-game)
+        type: choice
+        required: true
+        default: ember
+        options:
+          - ember
+          - bronze
+          - classic
+          - arctic
+          - crimson
+          - jade
+          - amethyst
+          - steel
+          - sandstone
+          - minimal
+          - dark
+          - system
 
 permissions:
   contents: read
@@ -22,6 +52,8 @@ jobs:
     env:
       DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
       BUILD_PROFILE: ${{ inputs.build_profile }}
+      RUNTIME_PERFORMANCE: ${{ inputs.runtime_performance }}
+      TOUCH_THEME: ${{ inputs.touch_theme }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -60,6 +92,13 @@ jobs:
             xcodebuild -downloadComponent MetalToolchain
           fi
           xcrun --sdk iphoneos metal --version
+
+      - name: Validate and install the original runtime controls and performance kit
+        run: |
+          set -euo pipefail
+          python3 -m unittest -v tools/tests/test_ios_runtime_kit.py
+          python3 tools/ios-performance-kit/install.py --engine engine \
+            --performance "$RUNTIME_PERFORMANCE" --theme "$TOUCH_THEME"
 
       - name: Compile and link the core framework with the selected profile
         # The real DmShellGame target with a synthetic module fixture, not game
@@ -119,6 +158,8 @@ jobs:
           {
             echo '### IPA contents'
             echo 'Unsigned shell with one embedded game framework, no RomFS inside.'
+            echo "Runtime presentation preset: $RUNTIME_PERFORMANCE"
+            echo "Initial touch artwork: $TOUCH_THEME"
             echo 'Both game artifacts contain separate AES-256 password-protected ZIPs.'
             echo 'Extract the inner ZIPs using the configured artifact password.'
             echo 'Copy games/<title ID>/romfs.img to the installed shell Documents directory.'
