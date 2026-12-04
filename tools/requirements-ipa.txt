@@ -1,0 +1,3 @@
+# AES-256 encrypted WinZip-format ZIPs, with ZIP64 support for large RomFS images.
+pyzipper==0.3.6
+pycryptodomex==3.24.2

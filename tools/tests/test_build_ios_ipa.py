@@ -1,4 +1,7 @@
 """Checks for the IPA packager, using no keys, game code or Apple tools."""
+import contextlib
+import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -13,6 +16,8 @@ from unittest.mock import Mock, patch
 
 from tools import build_ios_ipa as ipa
 from tools import build_private_game_ipa as private
+
+HAS_AES_ZIP = importlib.util.find_spec('pyzipper') is not None
 
 
 class Profiles(unittest.TestCase):
@@ -80,8 +85,10 @@ class LocalGame(unittest.TestCase):
     def test_archive_contains_only_the_requested_framework(self):
         real_run = ipa.run
 
-        def commands(*args, env=None, cwd=None, capture=False):
+        def commands(*args, env=None, cwd=None, capture=False, log=None):
             name = args[0]
+            if log is not None:
+                log.write('synthetic archive stage\n')
             if name == 'bash':
                 gen = Path(env['SHELL_DIR']) / 'Gen'
                 gen.mkdir(parents=True)
@@ -100,7 +107,7 @@ class LocalGame(unittest.TestCase):
             elif name == 'ditto':
                 shutil.copytree(args[1], args[2])
             elif name != 'plutil':
-                return real_run(*args, env=env, cwd=cwd, capture=capture)
+                return real_run(*args, env=env, cwd=cwd, capture=capture, log=log)
             return None
 
         if not shutil.which('zip') or not shutil.which('unzip'):
@@ -108,7 +115,11 @@ class LocalGame(unittest.TestCase):
         with patch.object(ipa, 'run', side_effect=commands):
             for framework, kind in ((None, 'shell-only'), (self.framework, 'local-game')):
                 with self.subTest(kind=kind):
-                    out = ipa.archive_shell('A16_Optimized', self.root / kind, framework)
+                    log_path = self.root / f'{kind}.log'
+                    with log_path.open('w') as log:
+                        out = ipa.archive_shell('A16_Optimized', self.root / kind, framework,
+                                                log=log if framework else None)
+                    self.assertEqual('synthetic archive stage' in log_path.read_text(), framework is not None)
                     self.assertIn(kind, out.name)
                     with zipfile.ZipFile(out) as archive:
                         names = archive.namelist()
@@ -177,6 +188,7 @@ class PrivateGame(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
+        self.password = b'synthetic-test-password-not-a-real-secret'
         self.urls = dict(GAME_URL='https://example.invalid/download?token=fixture',
                          KEYS_URL='https://example.invalid/keys?token=fixture',
                          UPDATE_URL='https://example.invalid/update.nsz?token=fixture')
@@ -238,27 +250,59 @@ class PrivateGame(unittest.TestCase):
             with self.assertRaisesRegex(private.PrivateBuildError, 'not a download page'):
                 private.download_package('GAME_URL', url, self.root, 'game')
 
-    def test_private_dispatch_is_required(self):
+    def test_public_and_private_manual_dispatch_require_a_password(self):
         event = self.root / 'event.json'
         env = dict(GITHUB_ACTIONS='true', GITHUB_EVENT_NAME='workflow_dispatch',
-                   GITHUB_EVENT_PATH=str(event), **self.urls)
-        with patch.dict(os.environ, env):
-            event.write_text(json.dumps({'repository': {'private': True}}))
-            private.require_private_dispatch()
-            event.write_text(json.dumps({'repository': {'private': False}}))
-            with self.assertRaisesRegex(private.PrivateBuildError, 'private repository'):
-                private.require_private_dispatch()
-            with patch.object(sys, 'argv', ['private', '--profile', 'Universal_ARM64',
-                                           '--work', str(self.root / 'work'),
-                                           '--output', str(self.root / 'output')]), \
-                    patch.object(ipa, 'require_tools') as require, patch.object(private, 'build') as build:
-                self.assertEqual(private.main(), 1)
-                require.assert_not_called()
-                build.assert_not_called()
-                self.assertTrue(all(name not in os.environ for name in private.SECRET_NAMES))
-            os.environ['GITHUB_EVENT_NAME'] = 'pull_request'
-            with self.assertRaisesRegex(private.PrivateBuildError, 'manual'):
-                private.require_private_dispatch()
+                   GITHUB_EVENT_PATH=str(event), RUNNER_TEMP=str(self.root), **self.urls)
+        argv = ['private', '--profile', 'Universal_ARM64', '--work', str(self.root / 'work'),
+                '--output', str(self.root / 'output')]
+        for public in (True, False):
+            event.write_text(json.dumps({'repository': {'private': not public}}))
+            with self.subTest(public=public), patch.dict(os.environ, env):
+                private.require_dispatch()
+                for bad in ('', 'short', ' ' * 16):
+                    os.environ[private.PASSWORD_SECRET] = bad
+                    with patch.object(sys, 'argv', argv), patch.object(ipa, 'require_tools') as require, \
+                            patch.object(private, 'build') as build, contextlib.redirect_stderr(io.StringIO()) as error:
+                        self.assertEqual(private.main(), 1)
+                        require.assert_not_called()
+                        build.assert_not_called()
+                        self.assertIn('ARTIFACT_PASSWORD', error.getvalue())
+                        self.assertNotIn(private.PASSWORD_SECRET, os.environ)
+                os.environ.update(self.urls)
+                os.environ[private.PASSWORD_SECRET] = self.password.decode()
+                with patch.object(sys, 'argv', argv), patch.object(ipa, 'require_tools'), \
+                        patch.object(private, 'build') as build, patch.object(os, 'umask'):
+                    self.assertEqual(private.main(), 0)
+                    build.assert_called_once_with('Universal_ARM64', self.root / 'work', self.root / 'output',
+                                                  self.urls, self.password)
+                    self.assertTrue(all(name not in os.environ for name in
+                                        (*private.SECRET_NAMES, private.PASSWORD_SECRET)))
+                os.environ['GITHUB_EVENT_NAME'] = 'pull_request'
+                with self.assertRaisesRegex(private.PrivateBuildError, 'manual'):
+                    private.require_dispatch()
+
+    def test_password_preflight_runs_without_downloads_or_tools(self):
+        env = dict(GITHUB_ACTIONS='true', GITHUB_EVENT_NAME='workflow_dispatch',
+                   ARTIFACT_PASSWORD=self.password.decode(), **self.urls)
+        with patch.dict(os.environ, env), patch.object(sys, 'argv', ['private', '--check-artifact-password']), \
+                patch.object(ipa, 'require_tools') as require, patch.object(private, 'build') as build, \
+                contextlib.redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(private.main(), 0)
+            require.assert_not_called()
+            build.assert_not_called()
+            self.assertNotIn(self.password.decode(), output.getvalue())
+            self.assertTrue(all(name not in os.environ for name in (*private.SECRET_NAMES, private.PASSWORD_SECRET)))
+
+    def test_missing_aes_dependency_fails_before_download(self):
+        work, output = self.root / 'work', self.root / 'output'
+        with patch.object(private, 'load_aes_zip', side_effect=private.PrivateBuildError('missing AES ZIP')), \
+                patch.object(private, 'download_inputs') as download:
+            with self.assertRaisesRegex(private.PrivateBuildError, 'missing AES ZIP'):
+                private.build('Universal_ARM64', work, output, self.urls, self.password)
+            download.assert_not_called()
+        self.assertFalse(work.exists())
+        self.assertFalse(output.exists())
 
     def test_romfs_selection_uses_framework_identity_not_version_or_filename(self):
         work = self.root / 'work'
@@ -301,7 +345,8 @@ class PrivateGame(unittest.TestCase):
                     self.assertIn('LLVM_LTO[sdk=iphoneos*] = NO', config)
                     self.assertNotIn('LLVM_LTO[sdk=iphoneos*] = YES', config)
 
-    def test_success_stages_only_ipa_entitlements_and_romfs_and_removes_work(self):
+    @unittest.skipUnless(HAS_AES_ZIP, 'install tools/requirements-ipa.txt for AES ZIP tests')
+    def test_success_stages_only_encrypted_ipa_and_romfs_zips_and_removes_work(self):
         work, output = self.root / 'work', self.root / 'output'
         title = '0100000000000000'
         contents = {self.urls['GAME_URL']: b'PFS0fixture', self.urls['KEYS_URL']: b'fixture',
@@ -325,7 +370,8 @@ class PrivateGame(unittest.TestCase):
             image.rename(target)
             return target
 
-        def archive(profile, root, framework):
+        def archive(profile, root, framework, *, log=None):
+            self.assertIsNotNone(log)
             self.assertFalse((work / 'inputs').exists(), 'delete downloaded inputs before archiving')
             artifacts = root / 'artifacts'
             artifacts.mkdir()
@@ -342,22 +388,77 @@ class PrivateGame(unittest.TestCase):
                 patch.object(ipa, 'load_romfs_image', return_value=romfs), \
                 patch.object(ipa, 'prepare_device_data', side_effect=prepare), \
                 patch.object(ipa, 'archive_shell', side_effect=archive):
-            private.build('Universal_ARM64', work, output, self.urls)
+            private.build('Universal_ARM64', work, output, self.urls, self.password)
         self.assertFalse(work.exists())
-        self.assertEqual(sorted(str(p.relative_to(output)) for p in output.rglob('*') if p.is_file()), [
-            f'DeviceData/games/{title}/romfs.img',
-            'artifacts/NX2Apple-Universal_ARM64-standalone-slim-unsigned.ipa',
-            'artifacts/Runtime.entitlements'])
+        ipa_zip = output / 'artifacts/NX2Apple-Universal_ARM64-standalone-slim-unsigned-encrypted.zip'
+        romfs_zip = output / 'DeviceData/NX2Apple-Universal_ARM64-romfs-encrypted.zip'
+        self.assertEqual(sorted(p for p in output.rglob('*') if p.is_file()), sorted([ipa_zip, romfs_zip]))
+
+        aes_zip = private.load_aes_zip()
+        ipa_name = 'NX2Apple-Universal_ARM64-standalone-slim-unsigned.ipa'
+        romfs_name = f'games/{title}/romfs.img'
+        for path, names in ((ipa_zip, [ipa_name, 'Runtime.entitlements']), (romfs_zip, [romfs_name])):
+            with self.subTest(path=path.name), aes_zip.AESZipFile(path) as archive:
+                self.assertEqual(sorted(archive.namelist()), sorted(names))
+                for member in archive.infolist():
+                    self.assertTrue(member.flag_bits & 1)
+                    self.assertEqual(member.wz_aes_strength, 3)
+                    with self.assertRaises(RuntimeError):
+                        archive.read(member.filename)
+                archive.setpassword(b'wrong-fixture-password')
+                with self.assertRaises(RuntimeError):
+                    archive.read(names[0])
+                archive.setpassword(self.password)
+                self.assertIsNone(archive.testzip())
+                if path == ipa_zip:
+                    with zipfile.ZipFile(io.BytesIO(archive.read(ipa_name))) as ipa_archive:
+                        fw = f'DmGame{title}'
+                        self.assertIn(f'Payload/DmShell.app/Frameworks/{fw}.framework/{fw}', ipa_archive.namelist())
+                        self.assertFalse(any('romfs.img' in n.lower() for n in ipa_archive.namelist()))
+                else:
+                    self.assertEqual(archive.read(romfs_name), b'fixture romfs')
+
+    @unittest.skipUnless(HAS_AES_ZIP, 'install tools/requirements-ipa.txt for AES ZIP tests')
+    def test_zip64_encryption_for_large_romfs(self):
+        from pyzipper import zipfile as aes_zipfile
+        source = self.root / 'source'
+        source.mkdir()
+        fixture = b'synthetic contents' * 128
+        (source / 'romfs.img').write_bytes(fixture)
+        destination = self.root / 'large.zip'
+        # Lower the ZIP64 threshold so this tests the large-file path without
+        # allocating a multi-gigabyte fixture.
+        with patch.object(aes_zipfile, 'ZIP64_LIMIT', 256):
+            private.write_encrypted_zip(source, destination, self.password)
+        with private.load_aes_zip().AESZipFile(destination) as archive:
+            archive.setpassword(self.password)
+            info = archive.getinfo('romfs.img')
+            self.assertGreaterEqual(info.extract_version, 45)
+            self.assertEqual(info.wz_aes_strength, 3)
+            self.assertEqual(archive.read(info.filename), fixture)
+
+    def test_encryption_failure_removes_both_staged_outputs(self):
+        root, output = self.root / 'build', self.root / 'output'
+
+        def first_zip_then_fail(source, destination, password):
+            if destination.parent.name == 'artifacts':
+                destination.write_bytes(b'fixture partial output')
+            else:
+                raise private.PrivateBuildError('simulated encryption failure')
+        with patch.object(private, 'write_encrypted_zip', side_effect=first_zip_then_fail):
+            with self.assertRaisesRegex(private.PrivateBuildError, 'encryption failure'):
+                private.stage_encrypted_artifacts('Universal_ARM64', root, output, self.password)
+        self.assertFalse(output.exists())
 
     def test_failure_removes_inputs_logs_and_work(self):
         work, output = self.root / 'work', self.root / 'output'
         contents = {self.urls['GAME_URL']: b'PFS0fixture', self.urls['KEYS_URL']: b'fixture',
                     self.urls['UPDATE_URL']: b'PFS0fixture'}
-        with patch.dict(os.environ), \
+        with patch.dict(os.environ), patch.object(private, 'load_aes_zip'), \
                 patch.object(private.subprocess, 'run', side_effect=self.fake_downloads(contents)), \
                 patch.object(ipa, 'compile_game_framework', side_effect=subprocess.CalledProcessError(1, ['fixture'])):
             with self.assertRaises(subprocess.CalledProcessError):
-                private.build('Universal_ARM64', work, output, self.urls)
+                private.build('Universal_ARM64', work, output, self.urls, self.password)
         self.assertFalse(work.exists())
         self.assertFalse(output.exists())
 

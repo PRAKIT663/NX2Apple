@@ -1,11 +1,10 @@
 #!/usr/bin/env python3
-"""Package user-owned files in a manually dispatched private GitHub Actions build.
+"""Package user-owned files in a manually dispatched GitHub Actions build.
 
-Only the slim IPA, entitlements and matching RomFS image leave temporary storage.
+Only two password-protected AES-256 ZIPs leave temporary storage.
 The regular local-game and shell packager entry points retain their existing guards.
 """
 import argparse
-import json
 import os
 from pathlib import Path, PurePosixPath
 import shutil
@@ -17,6 +16,7 @@ import zipfile
 from tools import build_ios_ipa as ipa
 
 SECRET_NAMES = ('GAME_URL', 'KEYS_URL', 'UPDATE_URL')
+PASSWORD_SECRET = 'ARTIFACT_PASSWORD'
 PACKAGE_SUFFIXES = ('.nsp', '.xci', '.nsz', '.xcz', '.nup')
 
 
@@ -24,16 +24,26 @@ class PrivateBuildError(ValueError):
     """Messages safe to report without revealing source URLs or game/keys contents."""
 
 
-def require_private_dispatch():
+def require_dispatch():
     if os.environ.get('GITHUB_ACTIONS') != 'true' or os.environ.get('GITHUB_EVENT_NAME') != 'workflow_dispatch':
-        raise PrivateBuildError('Private game builds require a manual GitHub Actions dispatch.')
+        raise PrivateBuildError('Game builds require a manual GitHub Actions dispatch.')
+
+
+def read_artifact_password():
+    # A fixed fallback password would make a public artifact effectively public.
+    # Do not put this value in command arguments, logs, or subprocess environments.
+    password = os.environ.pop(PASSWORD_SECRET, '')
+    if len(password) < 16 or not password.strip():
+        raise PrivateBuildError('Set ARTIFACT_PASSWORD to a strong, unique password (at least 16 characters) before building games.')
+    return password.encode('utf-8')
+
+
+def load_aes_zip():
     try:
-        event = json.loads(Path(os.environ['GITHUB_EVENT_PATH']).read_text())
-        private = event['repository']['private'] is True
-    except (OSError, KeyError, TypeError, ValueError):
-        private = False
-    if not private:
-        raise PrivateBuildError('Private game builds require a private repository.')
+        import pyzipper
+    except ImportError:
+        raise PrivateBuildError('Install the AES ZIP dependencies from tools/requirements-ipa.txt.') from None
+    return pyzipper
 
 
 def download(name, url, target):
@@ -121,8 +131,62 @@ def check_slim_ipa(path, framework):
                 raise PrivateBuildError('Unexpected game data or input files inside the slim IPA.')
 
 
-def build(profile, work, output, urls):
+def write_encrypted_zip(source, destination, password):
+    """Stream the intended artifact files into an AES-256 ZIP with ZIP64 support."""
+    if not password:
+        raise PrivateBuildError('An artifact password is required.')
+    if destination.exists() or destination.is_symlink():
+        raise PrivateBuildError('Artifact ZIP destination must not already exist.')
+    aes_zip = load_aes_zip()
+    try:
+        files = []
+        for path in sorted(source.rglob('*')):
+            if path.is_symlink():
+                raise PrivateBuildError('Unexpected symlink in the artifact data.')
+            if path.is_file():
+                files.append(path)
+        if not files:
+            raise PrivateBuildError('No files to package in the encrypted artifact.')
+        # IPA is already a ZIP and a large RomFS should not be compressed again.
+        # AES-256 is required rather than the legacy ZipCrypto format.
+        with aes_zip.AESZipFile(destination, 'x', compression=aes_zip.ZIP_STORED,
+                                encryption=aes_zip.WZ_AES, allowZip64=True) as archive:
+            archive.setpassword(password)
+            archive.setencryption(aes_zip.WZ_AES, nbits=256)
+            for path in files:
+                archive.write(path, path.relative_to(source).as_posix())
+        with aes_zip.AESZipFile(destination) as archive:
+            members = archive.infolist()
+            if len(members) != len(files) or any(
+                    not entry.flag_bits & 1 or entry.wz_aes_strength != 3 for entry in members):
+                raise PrivateBuildError('Artifact ZIP validation failed: every file must use AES-256 encryption.')
+    except PrivateBuildError:
+        destination.unlink(missing_ok=True)
+        raise
+    except Exception:
+        destination.unlink(missing_ok=True)
+        raise PrivateBuildError('Failed to create a password-protected AES-256 artifact ZIP.') from None
+
+
+def stage_encrypted_artifacts(profile, root, output, password):
+    """Stage only encrypted ZIPs. Never publish the original game files."""
+    output.mkdir(mode=0o700)
+    try:
+        ipa_dir, romfs_dir = output / 'artifacts', output / 'DeviceData'
+        ipa_dir.mkdir()
+        romfs_dir.mkdir()
+        write_encrypted_zip(root / 'artifacts', ipa_dir / f'NX2Apple-{profile}-standalone-slim-unsigned-encrypted.zip', password)
+        write_encrypted_zip(root / 'DeviceData', romfs_dir / f'NX2Apple-{profile}-romfs-encrypted.zip', password)
+    except BaseException:
+        shutil.rmtree(output)
+        raise
+
+
+def build(profile, work, output, urls, password):
     """Use the existing NSP-to-framework (and seed) pipeline, then archive the slim shell."""
+    if not password:
+        raise PrivateBuildError('An artifact password is required.')
+    load_aes_zip()  # Fail before downloading anything if the dependency is missing.
     if work.exists() or output.exists():
         raise PrivateBuildError('Private build directories must not already exist.')
     work.mkdir(mode=0o700)
@@ -146,34 +210,47 @@ def build(profile, work, output, urls):
         image = matching_image(root / 'work', manifest)
         print('Preparing the matching RomFS image and slim IPA...', flush=True)
         ipa.prepare_device_data(root, framework.parent, manifest, image, consume_image=True)
-        path = ipa.archive_shell(profile, root, framework)
+        # Keep the archive log on the runner too: Actions logs are public on
+        # public repositories, and must not expose game or extracted data.
+        with (work / 'shell.log').open('w') as log:
+            path = ipa.archive_shell(profile, root, framework, log=log)
         check_slim_ipa(path, framework)
         path.rename(path.with_name(f'NX2Apple-{profile}-standalone-slim-unsigned.ipa'))
-        # Publish only the two intended artifact directories, outside the work tree.
-        output.mkdir(mode=0o700)
-        try:
-            (root / 'artifacts').rename(output / 'artifacts')
-            (root / 'DeviceData').rename(output / 'DeviceData')
-        except BaseException:
-            shutil.rmtree(output)
-            raise
-        print('Build complete: unsigned slim IPA and separate RomFS image.', flush=True)
+        # Free extracted versions, seeds, Xcode archives and staging copies
+        # before encryption needs space for the two final ZIP files.
+        for item in root.iterdir():
+            if item.name not in ('artifacts', 'DeviceData'):
+                if item.is_dir() and not item.is_symlink():
+                    shutil.rmtree(item)
+                else:
+                    item.unlink()
+        print('Encrypting the two separate artifact ZIPs...', flush=True)
+        stage_encrypted_artifacts(profile, root, output, password)
+        print('Build complete: AES-256 encrypted slim IPA and separate RomFS ZIPs.', flush=True)
     finally:
         shutil.rmtree(work)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--profile', required=True, choices=ipa.PROFILES)
-    parser.add_argument('--work', required=True, type=Path)
-    parser.add_argument('--output', required=True, type=Path)
+    parser.add_argument('--check-artifact-password', action='store_true',
+                        help='validate the password configuration before installing build tools')
+    parser.add_argument('--profile', choices=ipa.PROFILES)
+    parser.add_argument('--work', type=Path)
+    parser.add_argument('--output', type=Path)
     args = parser.parse_args()
-    # Do not propagate source URLs to build tools, Xcode, or their logs.
+    # Do not propagate source URLs or the ZIP password to build tools or logs.
     urls = {name: os.environ.pop(name, '') for name in SECRET_NAMES}
     try:
-        require_private_dispatch()
+        require_dispatch()
+        password = read_artifact_password()
+        if args.check_artifact_password:
+            print('Artifact password configured. Game outputs will be protected with AES-256.')
+            return 0
+        if args.profile is None or args.work is None or args.output is None:
+            parser.error('--profile, --work and --output are required for building')
         if not urls['GAME_URL']:
-            raise PrivateBuildError('GAME_URL is required for the private game build.')
+            raise PrivateBuildError('GAME_URL is required for the game build.')
         runner_temp = Path(os.environ['RUNNER_TEMP']).resolve()
         work, output = args.work.resolve(), args.output.resolve()
         if (any(p == runner_temp or not p.is_relative_to(runner_temp) or p.is_relative_to(ipa.ROOT)
@@ -181,13 +258,13 @@ def main():
             raise PrivateBuildError('Use separate work/output directories under RUNNER_TEMP, outside the checkout.')
         os.umask(0o077)
         ipa.require_tools()
-        build(args.profile, work, output, urls)
+        build(args.profile, work, output, urls, password)
         return 0
     except PrivateBuildError as exc:
-        print(f'Private game build failed: {exc}', file=sys.stderr)
+        print(f'Game build failed: {exc}', file=sys.stderr)
     except (OSError, ValueError, KeyError, StopIteration, subprocess.CalledProcessError, zipfile.BadZipFile):
         # Do not emit arbitrary errors from tools processing the private inputs.
-        print('Private game build failed. Check the reported stage, configured inputs, and available runner disk space.', file=sys.stderr)
+        print('Game build failed. Check the reported stage, configured inputs, and available runner disk space.', file=sys.stderr)
     return 1
 
 

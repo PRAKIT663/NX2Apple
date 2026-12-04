@@ -103,12 +103,12 @@ glue. The fixture is never packaged. Without `GAME_URL` the artifact is explicit
 
 The game's own rewritten modules, profile, and runtime host are compiled together into its
 `DmGame<title ID>.framework`. There is no game-independent drop-in core binary in this architecture.
-For device packaging with real game frameworks, use the local path below or the private
-repository workflow.
+For device packaging with real game frameworks, use the local path below or the
+password-protected game workflow.
 
-### Optional private game build
+### Optional password-protected game build
 
-For your own game dumps on a **private** repository, set the following repository Actions secrets
+For your own game dumps on a public or private repository, set the following repository Actions secrets
 under **Settings → Secrets and variables → Actions**. Use direct HTTPS download URLs for files you
 own and have the right to process, not sharing pages. The workflow is manual-only.
 
@@ -117,24 +117,39 @@ own and have the right to process, not sharing pages. The workflow is manual-onl
 | `GAME_URL` | One base game NSP, XCI, or NUP file. NSZ/XCZ are supported when the URL path ends with the corresponding compressed extension. |
 | `KEYS_URL` | Your own `prod.keys`. Required for NSP/XCI/NSZ/XCZ, optional for NUP. |
 | `UPDATE_URL` | Optional update NSP/XCI/NSZ/XCZ for the same base title. A NUP must already contain its updates. |
+| `ARTIFACT_PASSWORD` | Required for game builds. Use a unique, randomly generated password (at least 16 characters, preferably 24 or more). Keep a copy locally. |
 
-The private path runs the pinned engine's existing `--shell-framework` and build-seed pipeline,
+The game path runs the pinned engine's existing `--shell-framework` and build-seed pipeline,
 using the selected Release profile. It checks the framework's RomFS identity, adds the shader
 trailer to the matching image, and packs the framework into the unsigned shell. Download two
 distinct artifacts from the run:
 
-- `NX2Apple-<profile>-standalone-slim-unsigned`: the IPA and `Runtime.entitlements`, without RomFS.
-- `NX2Apple-<profile>-romfs`: `games/<title ID>/romfs.img`, for the corresponding path under the
-  installed shell's Documents directory.
+- `NX2Apple-<profile>-standalone-slim-unsigned`: an inner AES-256 encrypted
+  `NX2Apple-<profile>-standalone-slim-unsigned-encrypted.zip`, containing the IPA and
+  `Runtime.entitlements`, without RomFS.
+- `NX2Apple-<profile>-romfs`: an inner AES-256 encrypted
+  `NX2Apple-<profile>-romfs-encrypted.zip`, containing `games/<title ID>/romfs.img` for the
+  corresponding path under the installed shell's Documents directory.
 
-The workflow does not echo the URLs, expose them to the build tools, or upload downloaded
-packages, keys, seeds or logs. Temporary inputs, work directories and the generated engine
-checkout are deleted after packaging, and staged outputs are deleted after upload, with a final
-cleanup step on failure or cancellation. Artifacts have a three-day retention and are accessible
-to repository users with read access. Keep the repository and the input URLs private, never publish
-these files to releases, and download them only for personal use. The workflow handles one game
-framework and one RomFS image, not multi-program games or add-on content. Large games may exceed
-the runner's disk or time limits. If `GAME_URL` is unset, the workflow still builds the original shell.
+GitHub wraps each uploaded file in its own outer ZIP for download. Unpack that outer
+archive and extract the inner ZIP with an AES-capable tool such as 7-Zip or Keka.
+Enter the password from `ARTIFACT_PASSWORD` at the extraction prompt, not in a command
+line or log. ZIP64 is enabled for large RomFS images, and every archive entry is AES-256
+encrypted. ZIP entry names remain visible. There is no built-in default password: if
+`ARTIFACT_PASSWORD` is missing or too short, the workflow stops before downloading inputs.
+
+GitHub Actions artifacts and logs on a public repository can be accessed by people
+with repository read access. Repository Secrets hide values, not the artifacts. Only
+the encrypted ZIPs are uploaded for game builds. The workflow does not echo the URLs
+or password, expose them to build tools, or upload downloaded packages, keys, seeds or
+logs. Temporary inputs, work directories and the generated engine checkout are deleted
+after packaging, and staged ZIPs are deleted after upload, with a final cleanup step on
+failure or cancellation. Artifacts have a three-day retention. Keep the input URLs and
+archive password private, do not distribute the decrypted contents or publish them in
+releases, and download them only for personal use. The workflow handles one game
+framework and one RomFS image, not multi-program games or add-on content. Large games
+may exceed the runner's disk or time limits. If `GAME_URL` is unset, the workflow still
+builds the original shell without requiring an artifact password.
 
 ## Local IPA with a game framework and runtime host
 
@@ -155,8 +170,9 @@ entitlements are in `artifacts/`. The matching copy of the game image, with the 
 is under `DeviceData/games/<title ID>/romfs.img`; copy it to the same path under the installed shell's
 Documents directory. The original image is not modified. This helper handles one game framework
 and one RomFS image; use the launcher for multi-program games and add-on content. The helper will
-not run in GitHub Actions with real game inputs (use the explicitly private workflow above). Do not upload your build seeds, keys, game code,
-or game images to public CI artifacts or commit them.
+not run in GitHub Actions with real game inputs (use the password-protected workflow above).
+Do not upload unencrypted build seeds, keys, game code or game images to public CI artifacts
+or commit them.
 
 For the core, A16 uses `-mcpu=apple-a16 -O3 -DNDEBUG`. The generic profile uses
 `-march=armv8.1-a+lse -O3 -DNDEBUG` because the host's assembly needs LSE atomics. Neither profile

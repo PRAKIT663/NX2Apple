@@ -3,7 +3,7 @@
 
 The shell CI path never reads or packages a game. The local-game path requires
 an existing user-owned build seed and its matching RomFS image and keeps all
-outputs on the Mac. Private repository builds use build_private_game_ipa.py.
+outputs on the Mac. Password-protected Actions game builds use build_private_game_ipa.py.
 The current renderer and ShellUI still require iOS 26.
 """
 import argparse
@@ -179,19 +179,24 @@ def prepare_device_data(root, framework_dir, manifest, image, *, consume_image=F
     return target
 
 
-def archive_shell(profile, root, framework=None):
+def archive_shell(profile, root, framework=None, *, log=None):
+    def command(*args, **kwargs):
+        if log is not None:
+            kwargs['log'] = log
+        return run(*args, **kwargs)
+
     project = root / 'shell'
     env = dict(os.environ, SHELL_DIR=str(project), DM_SHELL_ALLOW_EMPTY='0' if framework else '1',
                DM_SHELL_FRAMEWORKS=str(framework) if framework else '', FONT_PY=sys.executable)
     # The core override applies only to the framework subprocess, not the shell.
     env.pop('XCODE_XCCONFIG_FILE', None)
-    run('bash', SHELL / 'build_shell.sh', '--prepare-xcode', env=env)
+    command('bash', SHELL / 'build_shell.sh', '--prepare-xcode', env=env)
     entitlements = project / 'Gen/DmShell.entitlements'
     shutil.copyfile(SHELL / 'Runtime.entitlements', entitlements)
-    run('plutil', '-lint', entitlements)
+    command('plutil', '-lint', entitlements)
     archive = root / 'DmShell.xcarchive'
     flags = shell_flags(profile)
-    run('xcodebuild', '-project', project / 'DmShell.xcodeproj', '-scheme', 'DmShell',
+    command('xcodebuild', '-project', project / 'DmShell.xcodeproj', '-scheme', 'DmShell',
         '-configuration', 'Release', '-sdk', 'iphoneos', '-destination', 'generic/platform=iOS',
         '-archivePath', archive, '-derivedDataPath', root / 'derived-data', 'ARCHS=arm64', 'ONLY_ACTIVE_ARCH=NO', 'SKIP_INSTALL=NO',
         'GCC_OPTIMIZATION_LEVEL=3', 'SWIFT_OPTIMIZATION_LEVEL=-O', 'LLVM_LTO=YES',
@@ -210,13 +215,13 @@ def archive_shell(profile, root, framework=None):
         raise ValueError(f'Shell deployment target changed to {minimum}; review engine/OS compatibility before packaging')
     payload = root / 'staging/Payload'
     payload.mkdir(parents=True)
-    run('ditto', app, payload / 'DmShell.app')
+    command('ditto', app, payload / 'DmShell.app')
     artifacts = root / 'artifacts'
     artifacts.mkdir()
     kind = 'local-game' if framework else 'shell-only'
     ipa = artifacts / f'NX2Apple-{profile}-{kind}-unsigned.ipa'
-    run('zip', '-qry', ipa, 'Payload', cwd=payload.parent)
-    run('unzip', '-tq', ipa)
+    command('zip', '-qry', ipa, 'Payload', cwd=payload.parent)
+    command('unzip', '-tq', ipa)
     shutil.copyfile(entitlements, artifacts / 'Runtime.entitlements')
     return ipa
 
