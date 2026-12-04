@@ -14,6 +14,7 @@
 #                        over the existing app keeps its Documents (game data, saves) when it is signed again after 7 days
 #   DM_TEAM_ID           the signing team for the prepared project (default 0000000000, a placeholder)
 #   DM_SHELL_NAME        the name under the icon (default NX2Apple), DM_APP_VERSION the app version (default 1.0)
+#   DM_SHELL_ICON        optional extracted game icon (PNG/JPEG, standalone only)
 #   DM_SHELL_PACKAGE     the frontend-ios Swift package (default: the parent folder of this script)
 #   DM_ENGINE_DIR        the synced engine root containing dm/ (default: <repo>/engine or <repo> beside frontend-ios)
 #   DM_XCODE_DERIVED_DATA  derived data (default SHELL_DIR/dd), FONT_PY / STD_FONT as for build_ipa.sh
@@ -116,7 +117,11 @@ for line in open(template, encoding='utf-8').read().splitlines():
 if not done: sys.exit('[RED] project-shell.yml has no @FRAMEWORKS@ line')
 open(out, 'w', encoding='utf-8').write('\n'.join(lines) + '\n')
 PY
-python3 -I "$SHELL_ROOT/prepare_icons.py" project.yml "$DM_SHELL_PACKAGE" || die "app icon"
+if [ -n "${DM_SHELL_ICON:-}" ]; then
+  "${FONT_PY:-python3}" -I "$SHELL_ROOT/prepare_icons.py" project.yml "$DM_SHELL_PACKAGE" "$DM_SHELL_ICON" || die "game app icon"
+else
+  python3 -I "$SHELL_ROOT/prepare_icons.py" project.yml "$DM_SHELL_PACKAGE" || die "app icon"
+fi
 xcodegen generate -q > /dev/null || die "xcodegen"
 COMMIT=$(git -C "$DM" rev-parse --short=12 HEAD 2> /dev/null) && { [ -z "$(git -C "$DM" status --porcelain --untracked-files=no 2> /dev/null)" ] || COMMIT=$COMMIT+dirty
   /usr/libexec/PlistBuddy -c "Add :DMCommit string $COMMIT" Gen/Info.plist > /dev/null || die "DMCommit"; t "source: $COMMIT"; }

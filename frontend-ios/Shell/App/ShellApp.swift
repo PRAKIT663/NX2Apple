@@ -105,6 +105,7 @@ private func withCStrings<R>(_ strings: [String], _ body: (UnsafePointer<UnsafeP
 
     @MainActor @objc(makeControllerWithInitialURL:) static func makeController(initialURL: URL?) -> UIViewController {
         let info = Bundle.main.infoDictionary ?? [:]
+        let standaloneTitleID = info["DMStandaloneTitleID"] as? String
         // The shader chain the host was compiled with (build_shell.sh writes DMChain): a framework built for another one needs an app update
         let chain = (info["DMChain"] as? String).map { "b-" + $0 }
         let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first ?? FileManager.default.temporaryDirectory
@@ -115,7 +116,7 @@ private func withCStrings<R>(_ strings: [String], _ body: (UnsafePointer<UnsafeP
         let config = ShellHostConfig(
             gamesRoot: frameworks,
             appDataRoot: ShellHostConfig.defaultAppDataRoot(),
-            hotFrameworksRoot: ShellHostConfig.defaultHotFrameworksRoot(),
+            hotFrameworksRoot: standaloneTitleID == nil ? ShellHostConfig.defaultHotFrameworksRoot() : nil,
             environment: HostEnvironment(chain: chain),
             updateURL: URL(string: "https://github.com/LNPANDY/NX2Apple/releases"),
             activeRunningGameID: {
@@ -144,7 +145,7 @@ private func withCStrings<R>(_ strings: [String], _ body: (UnsafePointer<UnsafeP
             fputs("shell: DM_SHELL_PLAY=\(id) (\(state))\n", stderr)
             DispatchQueue.main.async { model.play(id) }
         }
-        let host = UIHostingController(rootView: ShellHostView(model: model))
+        let host = UIHostingController(rootView: ShellHostView(model: model, standaloneTitleID: standaloneTitleID))
         host.view.backgroundColor = .black
         return host
     }

@@ -132,7 +132,7 @@ jobs:
           python3 -m pip install lz4 capstone fonttools zbic nsz
           python3 -m pip install -r tools/requirements-ipa.txt
 
-      - name: Build and encrypt the standalone slim IPA and RomFS
+      - name: Build, brand and encrypt the standalone slim IPA and RomFS
         if: steps.mode.outputs.game == 'true'
         env:
           GAME_URL: ${{ secrets.GAME_URL }}
@@ -157,7 +157,9 @@ jobs:
             --work "$work" --output "$output"
           {
             echo '### IPA contents'
-            echo 'Unsigned shell with one embedded game framework, no RomFS inside.'
+            echo 'Unsigned standalone app with one embedded game framework, no RomFS inside.'
+            echo 'Home Screen icon, display name and unique bundle ID come from the built game metadata.'
+            echo 'The app opens its game detail screen with artwork and Play.'
             echo "Runtime presentation preset: $RUNTIME_PERFORMANCE"
             echo "Initial touch artwork: $TOUCH_THEME"
             echo 'Both game artifacts contain separate AES-256 password-protected ZIPs.'

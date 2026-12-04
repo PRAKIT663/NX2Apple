@@ -165,6 +165,41 @@ class ShellBuild(unittest.TestCase):
         self.assertTrue((shell / 'DmShell.xcodeproj/project.pbxproj').is_file())
         self.assertNotIn('DmGame', (shell / 'project.yml').read_text())
 
+    def test_standalone_archive_uses_the_game_name_bundle_id_and_icon(self):
+        from tools import build_ios_ipa as ipa
+        import zipfile
+
+        try:
+            from PIL import Image
+        except ImportError:
+            self.skipTest('install tools/requirements-ipa.txt for game icon tests')
+        root = Path(tempfile.mkdtemp()).resolve()
+        self.addCleanup(shutil.rmtree, root)
+        # A synthetic one-symbol dylib and a generated image, never real game data.
+        fw = framework(root / 'frameworks', compile_it=True)
+        name = 'Fixture: 日本語 & "ไทย"'
+        manifest = json.loads((fw / 'game.manifest.json').read_text())
+        manifest['name'] = name
+        (fw / 'game.manifest.json').write_text(json.dumps(manifest))
+        Image.new('RGB', (256, 256), (30, 180, 90)).save(fw / 'icon.png')
+        out = ipa.archive_shell('Universal_ARM64', root, fw, standalone=True)
+        self.assertIn('standalone-slim', out.name)
+        with zipfile.ZipFile(out) as zipped:
+            prefix = 'Payload/DmShell.app/'
+            info = plistlib.loads(zipped.read(prefix + 'Info.plist'))
+            self.assertEqual(info['CFBundleDisplayName'], name)
+            self.assertEqual(info['CFBundleIdentifier'], 'com.nx2apple.game.' + GAME.lower())
+            self.assertEqual(info['DMStandaloneTitleID'], GAME)
+            self.assertNotIn(prefix + 'Assets.car', zipped.namelist())
+            from io import BytesIO
+            for file, size in [('AppIcon60x60@2x.png', 120), ('AppIcon60x60@3x.png', 180),
+                               ('AppIcon76x76@2x.png', 152), ('AppIcon83.5x83.5@2x.png', 167)]:
+                with Image.open(BytesIO(zipped.read(prefix + file))) as icon:
+                    self.assertEqual(icon.size, (size, size))
+                    self.assertEqual(icon.getpixel((size // 2, size // 2)), (30, 180, 90))
+            self.assertIn(prefix + 'Frameworks/' + fw.name + '/icon.png', zipped.namelist())
+            self.assertFalse(any(member.lower().endswith('/romfs.img') for member in zipped.namelist()))
+
     def test_the_shell_embeds_the_framework_unlinked_and_builds(self):
         root = Path(tempfile.mkdtemp()).resolve()
         self.addCleanup(shutil.rmtree, root)

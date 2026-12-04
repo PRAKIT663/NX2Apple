@@ -12,6 +12,24 @@ import XCTest
         XCTAssertTrue(app.buttons["tile.\(id)"].waitForExistence(timeout: 10))
     }
 
+    func testStandaloneStartsOnTheNamedGameDetailWithPlay() {
+        XCUIDevice.shared.orientation = .portrait
+        app.launchArguments = ["--host", "--select", "0100000000040000",
+                               "--standalone-title", "0100000000010000"]
+        app.launch()
+        XCTAssertTrue(app.buttons["library.back"].waitForExistence(timeout: 10))
+        let detail = app.staticTexts["detail.title"].firstMatch
+        XCTAssertTrue(detail.waitForExistence(timeout: 5))
+        XCTAssertEqual(detail.label, "Orbit Fixture")
+        let artwork = app.descendants(matching: .any)["detail.standaloneArtwork"].firstMatch
+        XCTAssertTrue(artwork.waitForExistence(timeout: 5))
+        XCTAssertGreaterThanOrEqual(artwork.frame.height, 150)
+        let play = app.buttons["state.action"]
+        XCTAssertTrue(play.waitForExistence(timeout: 5))
+        XCTAssertEqual(play.label, "Play")
+        XCTAssertTrue(play.isHittable)
+    }
+
     func testPlayableFixtureSaysLaunchingIsNotAvailable() {
         launch(select: "0100000000010000")
         XCTAssertEqual(app.staticTexts["hero.title"].label, "Orbit Fixture")

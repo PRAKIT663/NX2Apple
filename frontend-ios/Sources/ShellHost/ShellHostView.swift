@@ -2,7 +2,7 @@ import SwiftUI
 import ShellUI
 
 /// `LibraryView` on a `ShellHostModel`: the real shell screen, plus the read-only log sheet and the notice alert. The
-/// launch arguments of the demo (initial selection and so on) are not part of it.
+/// standalone title (when supplied by the app bundle) selects its own game and opens the detail screen.
 public struct ShellHostView: View {
     private enum HostSheet: Identifiable {
         case cloudConflict(CloudSavePrompt)
@@ -18,16 +18,26 @@ public struct ShellHostView: View {
 
     @Bindable private var model: ShellHostModel
     private let initialSelection: String?
+    private let standaloneGameID: String?
     private let initialDetailOpen: Bool
     private let initialActivityLogOpen: Bool
     @State private var libraryModalPresented: Bool
 
-    public init(model: ShellHostModel, initialSelection: String? = nil, initialDetailOpen: Bool = false, initialActivityLogOpen: Bool = false) {
+    public init(model: ShellHostModel, initialSelection: String? = nil, initialDetailOpen: Bool = false,
+                initialActivityLogOpen: Bool = false, standaloneTitleID: String? = nil) {
         self.model = model
-        self.initialSelection = initialSelection
-        self.initialDetailOpen = initialDetailOpen
+        let standaloneSelection = Self.standaloneSelection(standaloneTitleID, in: model.details)
+        self.standaloneGameID = standaloneSelection
+        self.initialSelection = standaloneSelection ?? initialSelection
+        self.initialDetailOpen = standaloneSelection != nil || initialDetailOpen
         self.initialActivityLogOpen = initialActivityLogOpen
-        _libraryModalPresented = State(initialValue: initialDetailOpen)
+        _libraryModalPresented = State(initialValue: standaloneSelection != nil || initialDetailOpen)
+    }
+
+    /// Only open the exact embedded game named by the packager, never an arbitrary first entry.
+    static func standaloneSelection(_ titleID: String?, in games: [GameDetail]) -> String? {
+        guard let titleID = titleID else { return nil }
+        return games.first { $0.id == titleID.uppercased() }?.id
     }
 
     private var activeHostSheet: HostSheet? {
@@ -65,7 +75,7 @@ public struct ShellHostView: View {
                             onDismissNotice: { model.notice = nil },
                             onModalPresentedChange: { libraryModalPresented = $0 },
                             activityLog: model.activityLog,
-                            initialActivityLogOpen: initialActivityLogOpen)
+                            initialActivityLogOpen: initialActivityLogOpen, standaloneGameID: standaloneGameID)
                     .disabled(model.launchingGame)
                     .overlay {
                         if model.launchingGame {

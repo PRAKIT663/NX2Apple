@@ -1,3 +1,5 @@
 # AES-256 encrypted WinZip-format ZIPs, with ZIP64 support for large RomFS images.
 pyzipper==0.3.6
 pycryptodomex==3.24.2
+# Opaque, correctly sized icons from embedded game control artwork.
+Pillow==12.1.1
