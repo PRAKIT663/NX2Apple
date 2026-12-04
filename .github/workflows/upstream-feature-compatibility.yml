@@ -22,6 +22,21 @@ jobs:
           sparse-checkout: dm/tools/romfs_image.py
           sparse-checkout-cone-mode: false
           persist-credentials: false
+      - name: Load the matching public patch series for the fixture helper
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: LNPANDY/NX2Apple
+          ref: b09df589dcdb5219bf11c799183cef38c8ead121
+          path: baseline
+          sparse-checkout: patches
+          persist-credentials: false
+      - name: Prepare the maintained version of the fixture helper
+        run: |
+          set -euo pipefail
+          while read -r patch || test -n "$patch"; do
+            case "$patch" in *.patch) ;; *) continue ;; esac
+            git -C engine apply --allow-empty --include='dm/tools/romfs_image.py' ../baseline/patches/"$patch"
+          done < baseline/patches/series
       - name: Install test dependencies
         run: python3 -m pip install -r tools/requirements-ipa.txt
       - name: CPU and LTO settings, standalone identity and slim encrypted packaging with fixtures
