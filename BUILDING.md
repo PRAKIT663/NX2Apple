@@ -89,9 +89,9 @@ behaviour, only sensible for small games.
 
 The RomFS no longer has to be packed into a shard archive: the build writes the game's data as a single `romfs.img`. Shard archives made earlier (`romfs.idx` with `romfs.00`, `romfs.01`, …) are no longer read; the launcher reports such a folder as having no game data, and the data is sent again once as a `romfs.img`.
 
-## GitHub Actions: unsigned iOS library shell
+## GitHub Actions: unsigned iOS IPA
 
-Run **Build unsigned iOS shell IPA** in the Actions tab and select a Release CPU profile:
+Run **Build unsigned iOS IPA** in the Actions tab and select a Release CPU profile:
 
 - `A16_Optimized`: Clang targets Apple A16 explicitly.
 - `Universal_ARM64`: Clang uses its generic arm64 device target without the shell's default A18 CPU override.
@@ -99,11 +99,42 @@ Run **Build unsigned iOS shell IPA** in the Actions tab and select a Release CPU
 Both produce an unsigned `DmShell.app` in a `Payload/` IPA, with the requested signing entitlements
 as a separate plist. Before archiving, the workflow also compiles and links the real `DmShellGame`
 host target with synthetic modules, verifying the selected profile's resolved flags and exported
-glue. It does not package the fixture or any user game. The hosted artifact is explicitly shell-only.
+glue. The fixture is never packaged. Without `GAME_URL` the artifact is explicitly shell-only.
 
 The game's own rewritten modules, profile, and runtime host are compiled together into its
 `DmGame<title ID>.framework`. There is no game-independent drop-in core binary in this architecture.
-For device packaging with real game frameworks, use the local path below.
+For device packaging with real game frameworks, use the local path below or the private
+repository workflow.
+
+### Optional private game build
+
+For your own game dumps on a **private** repository, set the following repository Actions secrets
+under **Settings → Secrets and variables → Actions**. Use direct HTTPS download URLs for files you
+own and have the right to process, not sharing pages. The workflow is manual-only.
+
+| Secret | Input |
+| --- | --- |
+| `GAME_URL` | One base game NSP, XCI, or NUP file. NSZ/XCZ are supported when the URL path ends with the corresponding compressed extension. |
+| `KEYS_URL` | Your own `prod.keys`. Required for NSP/XCI/NSZ/XCZ, optional for NUP. |
+| `UPDATE_URL` | Optional update NSP/XCI/NSZ/XCZ for the same base title. A NUP must already contain its updates. |
+
+The private path runs the pinned engine's existing `--shell-framework` and build-seed pipeline,
+using the selected Release profile. It checks the framework's RomFS identity, adds the shader
+trailer to the matching image, and packs the framework into the unsigned shell. Download two
+distinct artifacts from the run:
+
+- `NX2Apple-<profile>-standalone-slim-unsigned`: the IPA and `Runtime.entitlements`, without RomFS.
+- `NX2Apple-<profile>-romfs`: `games/<title ID>/romfs.img`, for the corresponding path under the
+  installed shell's Documents directory.
+
+The workflow does not echo the URLs, expose them to the build tools, or upload downloaded
+packages, keys, seeds or logs. Temporary inputs, work directories and the generated engine
+checkout are deleted after packaging, and staged outputs are deleted after upload, with a final
+cleanup step on failure or cancellation. Artifacts have a three-day retention and are accessible
+to repository users with read access. Keep the repository and the input URLs private, never publish
+these files to releases, and download them only for personal use. The workflow handles one game
+framework and one RomFS image, not multi-program games or add-on content. Large games may exceed
+the runner's disk or time limits. If `GAME_URL` is unset, the workflow still builds the original shell.
 
 ## Local IPA with a game framework and runtime host
 
@@ -124,7 +155,7 @@ entitlements are in `artifacts/`. The matching copy of the game image, with the 
 is under `DeviceData/games/<title ID>/romfs.img`; copy it to the same path under the installed shell's
 Documents directory. The original image is not modified. This helper handles one game framework
 and one RomFS image; use the launcher for multi-program games and add-on content. The helper will
-not run in GitHub Actions with real game inputs. Do not upload your build seeds, keys, game code,
+not run in GitHub Actions with real game inputs (use the explicitly private workflow above). Do not upload your build seeds, keys, game code,
 or game images to public CI artifacts or commit them.
 
 For the core, A16 uses `-mcpu=apple-a16 -O3 -DNDEBUG`. The generic profile uses
