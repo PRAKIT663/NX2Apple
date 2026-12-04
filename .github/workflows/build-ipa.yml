@@ -35,17 +35,19 @@ jobs:
         id: mode
         env:
           HAS_GAME: ${{ secrets.GAME_URL != '' }}
-          REPOSITORY_PRIVATE: ${{ github.event.repository.private }}
         run: |
           set -euo pipefail
           if [[ "$HAS_GAME" != true ]]; then
             echo 'game=false' >> "$GITHUB_OUTPUT"
-          elif [[ "$REPOSITORY_PRIVATE" != true ]]; then
-            echo '::error::Real game builds require a private repository.'
-            exit 1
           else
             echo 'game=true' >> "$GITHUB_OUTPUT"
           fi
+
+      - name: Validate game artifact password
+        if: steps.mode.outputs.game == 'true'
+        env:
+          ARTIFACT_PASSWORD: ${{ secrets.ARTIFACT_PASSWORD }}
+        run: python3 -m tools.build_private_game_ipa --check-artifact-password
 
       - name: Install tools and sync pinned engine
         run: |
@@ -73,7 +75,7 @@ jobs:
             echo '### IPA contents'
             echo 'The core framework compile/link check used synthetic data.'
             echo 'The uploaded IPA contains the shell only. See BUILDING.md for'
-            echo 'private or local game packaging. The current minimum iOS version is 26.'
+            echo 'password-protected or local game packaging. The current minimum iOS version is 26.'
           } >> "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-artifact@v4
@@ -84,18 +86,20 @@ jobs:
           if-no-files-found: error
 
       - name: Install game build dependencies
-        if: steps.mode.outputs.game == 'true' && github.event.repository.private
+        if: steps.mode.outputs.game == 'true'
         run: |
           set -euo pipefail
           brew bundle --file=Brewfile --no-upgrade
           python3 -m pip install lz4 capstone fonttools zbic nsz
+          python3 -m pip install -r tools/requirements-ipa.txt
 
-      - name: Build the private standalone slim IPA and RomFS
-        if: steps.mode.outputs.game == 'true' && github.event.repository.private
+      - name: Build and encrypt the standalone slim IPA and RomFS
+        if: steps.mode.outputs.game == 'true'
         env:
           GAME_URL: ${{ secrets.GAME_URL }}
           KEYS_URL: ${{ secrets.KEYS_URL }}
           UPDATE_URL: ${{ secrets.UPDATE_URL }}
+          ARTIFACT_PASSWORD: ${{ secrets.ARTIFACT_PASSWORD }}
         shell: bash
         run: |
           set -euo pipefail
@@ -115,27 +119,28 @@ jobs:
           {
             echo '### IPA contents'
             echo 'Unsigned shell with one embedded game framework, no RomFS inside.'
-            echo 'The matching RomFS image is a separate private artifact.'
+            echo 'Both game artifacts contain separate AES-256 password-protected ZIPs.'
+            echo 'Extract the inner ZIPs using the configured artifact password.'
             echo 'Copy games/<title ID>/romfs.img to the installed shell Documents directory.'
             echo 'The current minimum iOS version is 26.'
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Upload the standalone slim IPA
-        if: steps.mode.outputs.game == 'true' && github.event.repository.private
+      - name: Upload the encrypted standalone slim IPA ZIP
+        if: steps.mode.outputs.game == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: NX2Apple-${{ inputs.build_profile }}-standalone-slim-unsigned
-          path: ${{ runner.temp }}/nx2apple-private-game-output/artifacts/
+          path: ${{ runner.temp }}/nx2apple-private-game-output/artifacts/NX2Apple-${{ inputs.build_profile }}-standalone-slim-unsigned-encrypted.zip
           if-no-files-found: error
           retention-days: 3
           compression-level: 0
 
-      - name: Upload the matching RomFS separately
-        if: steps.mode.outputs.game == 'true' && github.event.repository.private
+      - name: Upload the encrypted RomFS ZIP separately
+        if: steps.mode.outputs.game == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: NX2Apple-${{ inputs.build_profile }}-romfs
-          path: ${{ runner.temp }}/nx2apple-private-game-output/DeviceData/
+          path: ${{ runner.temp }}/nx2apple-private-game-output/DeviceData/NX2Apple-${{ inputs.build_profile }}-romfs-encrypted.zip
           if-no-files-found: error
           retention-days: 3
           compression-level: 0
