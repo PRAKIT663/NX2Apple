@@ -26,6 +26,8 @@ except ImportError:
 
 PIN = 'ee6648cb2bb46c19255c1d04f88e9c40d36ef6b4'
 EID = PIN + '-d4abe1fa2485'
+# Exercise a fork independently of the caller's GitHub Actions environment.
+TEST_REPO = 'PRAKIT663/NX2Apple'
 
 
 def new_key():
@@ -46,6 +48,7 @@ class Manifest(unittest.TestCase):
         self.app = self.tmp / 'NX2Apple-macOS-arm64.zip'; self.app.write_bytes(b'app bytes')
         self.env = dict(os.environ, **{R.KEY_ENV: self.secret})
         self.old_env = dict(os.environ)
+        os.environ['GITHUB_REPOSITORY'] = TEST_REPO
         os.environ[R.KEY_ENV] = self.secret
         self.addCleanup(self.restore)
 
@@ -71,7 +74,7 @@ class Manifest(unittest.TestCase):
         m = json.loads((out / 'latest.json').read_text())
         self.assertEqual(m['version'], '0.8.0'); self.assertEqual(m['pin'], PIN); self.assertEqual(m['engine_id'], EID)
         self.assertEqual(m['channel'], 'stable'); self.assertEqual(m['built'], '2026-10-31T02:00:00Z')
-        self.assertEqual(m['sources'], ['https://github.com/LNPANDY/NX2Apple/releases/download/v0.8.0/'])
+        self.assertEqual(m['sources'], [f'https://github.com/{TEST_REPO}/releases/download/v0.8.0/'])
         self.assertEqual(set(m['engine']), {'asset', 'sha256', 'size'})
         self.assertEqual(m['engine']['asset'], 'NX2Apple-engine.zip')
         self.assertEqual(m['engine']['sha256'], hashlib.sha256(self.engine.read_bytes()).hexdigest())
@@ -84,7 +87,7 @@ class Manifest(unittest.TestCase):
         out = self.publish(channel='experimental', tag='engine-experimental')
         m = json.loads((out / 'latest.json').read_text())
         self.assertEqual(m['channel'], 'experimental'); self.assertNotIn('app', m)
-        self.assertEqual(m['sources'], ['https://github.com/LNPANDY/NX2Apple/releases/download/engine-experimental/'])
+        self.assertEqual(m['sources'], [f'https://github.com/{TEST_REPO}/releases/download/engine-experimental/'])
 
     def test_the_manifest_bytes_are_the_same_for_the_same_input(self):
         a = (self.publish(out='a') / 'latest.json').read_bytes(); b = (self.publish(out='b') / 'latest.json').read_bytes()
@@ -201,7 +204,9 @@ class Manifest(unittest.TestCase):
 
     def test_the_stable_release_uploads_the_zip_first_and_the_signature_last(self):
         log = self.fake_gh(exists=True)
-        self.publish('--app-zip', str(self.app), '--upload', '--repo', 'LNPANDY/NX2Apple')
+        out = self.publish('--app-zip', str(self.app), '--upload', '--repo', 'LNPANDY/NX2Apple')
+        self.assertEqual(json.loads((out / 'latest.json').read_text())['sources'],
+                         ['https://github.com/LNPANDY/NX2Apple/releases/download/v0.8.0/'])
         ups = [c for c in self.calls(log) if c[:2] == ['release', 'upload']]
         self.assertEqual([Path(c[3]).name for c in ups], ['NX2Apple-engine.zip', 'latest.json', 'latest.json.sig'])
         self.assertTrue(all(c[2] == 'v0.8.0' and '--clobber' in c and c[4:6] == ['-R', 'LNPANDY/NX2Apple'] for c in ups))
@@ -323,6 +328,7 @@ class Unsigned(unittest.TestCase):
         with zipfile.ZipFile(self.engine, 'w') as z:
             z.writestr('.engine-id', EID + '\n'); z.writestr('.upstream-ref', PIN + '\n'); z.writestr('dm/a.c', 'x')
         self.old_env = dict(os.environ)
+        os.environ['GITHUB_REPOSITORY'] = TEST_REPO
         os.environ.pop(R.KEY_ENV, None); os.environ.pop('GITHUB_ACTIONS', None)
         self.addCleanup(self.restore)
 
@@ -352,6 +358,17 @@ class Unsigned(unittest.TestCase):
         self.assertEqual(json.loads((out / 'latest.json').read_text())['engine_id'], EID)
         self.assertIn('not signed', text); self.assertIn('WARNING: ENGINE_SIGNING_KEY is not set', text)
         self.assertIn('LNPANDY/NX2Apple#268', text)
+
+    def test_repository_defaults_to_upstream_without_a_github_repository(self):
+        for value in (None, ''):
+            with self.subTest(repository=value):
+                if value is None:
+                    os.environ.pop('GITHUB_REPOSITORY', None)
+                else:
+                    os.environ['GITHUB_REPOSITORY'] = value
+                out, _ = self.publish()
+                self.assertEqual(json.loads((out / 'latest.json').read_text())['sources'],
+                                 ['https://github.com/LNPANDY/NX2Apple/releases/download/v0.8.0/'])
 
     def test_in_ci_the_warning_is_a_workflow_annotation(self):
         os.environ['GITHUB_ACTIONS'] = 'true'
@@ -392,6 +409,7 @@ class ReleaseCandidate(unittest.TestCase):
         self.engine = self.zip('NX2Apple-engine.zip', EID)
         self.app = self.tmp / 'NX2Apple-macOS-arm64.zip'; self.app.write_bytes(b'app bytes')
         self.old_env = dict(os.environ)
+        os.environ['GITHUB_REPOSITORY'] = TEST_REPO
         os.environ.pop(R.KEY_ENV, None); os.environ.pop('GITHUB_ACTIONS', None)
         self.addCleanup(self.restore)
 
@@ -426,11 +444,12 @@ class ReleaseCandidate(unittest.TestCase):
     def test_the_candidate_manifest_is_the_stable_manifest_of_the_release_under_its_own_tag(self):
         m = json.loads(self.publish_rc().read_text())
         self.assertEqual((m['version'], m['channel'], m['pin'], m['engine_id']), ('0.8.0', 'stable', PIN, EID))
-        self.assertEqual(m['sources'], ['https://github.com/LNPANDY/NX2Apple/releases/download/v0.8.0-rc1/'])
+        self.assertEqual(m['sources'], [f'https://github.com/{TEST_REPO}/releases/download/v0.8.0-rc1/'])
         final = self.tmp / 'final'
         self.run_main(['publish', '--engine-zip', str(self.engine), '--app-zip', str(self.app), '--version', '0.8.0', '--channel', 'stable',
                        '--tag', 'v0.8.0', '--out', str(final), '--pub', str(self.pubfile), '--built', '2026-10-31T02:00:00Z'])
         f = json.loads((final / 'latest.json').read_text())
+        self.assertEqual(f['sources'], [f'https://github.com/{TEST_REPO}/releases/download/v0.8.0/'])
         self.assertEqual({k: v for k, v in f.items() if k != 'sources'}, {k: v for k, v in m.items() if k != 'sources'})
 
     def test_the_candidate_uploads_onto_its_prerelease_without_changing_it(self):
