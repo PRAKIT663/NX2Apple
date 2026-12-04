@@ -77,18 +77,24 @@ jobs:
               E.P.report(old, candidate, applied, landed, conflicts)
               remaining = len(patches) - len(applied) - len(landed) - len(conflicts)
               print(f'Not evaluated after first conflict: {remaining}')
-              # Test the runtime profile generator at its exact applied commit,
-              # not the possibly conflicted worktree of a later patch.
+              # Test exact applied commits, never the conflicted worktree.
               profile = next((commit for patch, commit in applied
                               if patch.file == '0009-runtime-profile.patch'), None)
+              bc = next((commit for patch, commit in applied
+                         if patch.file == '0038-bc-cpu-decode.patch'), None)
               if profile and candidate != old:
                   with E.P.Scratch(eng, profile) as profile_tree:
-                      print('Running generic runtime profile metadata tests (no game inputs).')
-                      result = subprocess.run([sys.executable, 'dm/tools/tests/test_game_profile_runtime.py'],
-                                              cwd=profile_tree.dir)
-                      if result.returncode:
-                          print('Runtime profile metadata tests failed.')
-                          raise SystemExit(result.returncode)
+                      print('Running synthetic runtime profile smoke test at patch 0009.')
+                      subprocess.run([sys.executable,
+                                      str(root / '.github/engine-preflight/runtime-profile-smoke.py'),
+                                      str(profile_tree.dir)], check=True)
+                  if bc:
+                      with E.P.Scratch(eng, bc) as complete_profile_tree:
+                          print('Running existing full runtime profile suite after its BC dependency.')
+                          subprocess.run([sys.executable, 'dm/tools/tests/test_game_profile_runtime.py'],
+                                         cwd=complete_profile_tree.dir, check=True)
+                  else:
+                      print('Full runtime profile suite pending patch 0038 (adds tex_bc_cpu).')
               if conflicts:
                   print('Blocked: candidate is not ready for build validation.')
                   raise SystemExit(1)
