@@ -84,3 +84,55 @@ jobs:
           git -C engine apply --check ../.github/engine-preflight/maintained/core-profiles.patch
           git -C engine apply ../.github/engine-preflight/maintained/core-profiles.patch
           python3 -m py_compile engine/dm/ios/tests/test_framework_link.py
+  framework-link:
+    name: iPhone framework link (${{ matrix.profile }})
+    runs-on: xcode-27
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [A16_Optimized, Universal_ARM64]
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+      BUILD_PROFILE: ${{ matrix.profile }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: LNPANDY/NX2Apple
+          ref: b09df589dcdb5219bf11c799183cef38c8ead121
+          path: baseline
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: seedds/nxnative
+          ref: eac92f34fd6ab91d2e989fa174e6095b4db81d56
+          path: engine
+          persist-credentials: false
+      - name: Prepare the maintained runtime and framework fixture
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(cat baseline/.upstream-ref)" = "$(git -C engine rev-parse HEAD)"
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+          command -v xcodegen || brew install xcodegen
+          while read -r patch || test -n "$patch"; do
+            case "$patch" in *.patch) ;; *) continue ;; esac
+            git -C engine apply --allow-empty \
+              --include='dm/ios/Sources/*' --include='dm/ios/framework/*' --include='dm/ios/Shell/*' \
+              --include='dm/ios/project-framework.yml' --include='dm/ios/tests/test_framework_link.py' \
+              --include='dm/ios/tools/gen_*.py' --include='dm/games/*' --include='dm/host/*' \
+              --exclude='dm/gfx/tools/*' --include='dm/gfx/*' ../baseline/patches/"$patch"
+          done < baseline/patches/series
+          git -C engine apply ../.github/engine-preflight/maintained/core-profiles.patch
+          python3 tools/ios-performance-kit/install.py --engine engine
+      - name: Link Release framework and verify architecture settings, module sections and exports
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 tools/build_ios_ipa.py check-core --profile "$BUILD_PROFILE" 2>&1 | tee "$RUNNER_TEMP/link-test.log"
+          grep -Eq '^Ran 1 test in ' "$RUNNER_TEMP/link-test.log"
+          grep -qx 'OK' "$RUNNER_TEMP/link-test.log"
