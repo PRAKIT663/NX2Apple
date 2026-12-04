@@ -455,6 +455,8 @@ class PrivateGame(unittest.TestCase):
 
     @unittest.skipUnless(HAS_AES_ZIP, 'install tools/requirements-ipa.txt for AES ZIP tests')
     def test_success_stages_only_encrypted_ipa_and_romfs_zips_and_removes_work(self):
+        # Initialize the crypto backend before the download-only subprocess mock.
+        private.load_aes_zip()
         work, output = self.root / 'work', self.root / 'output'
         title = '0100000000000000'
         contents = {self.urls['GAME_URL']: b'PFS0fixture', self.urls['KEYS_URL']: b'fixture',

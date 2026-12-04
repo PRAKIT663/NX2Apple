@@ -150,7 +150,8 @@ print(json.dumps([
 '''
             env = dict(os.environ, SETTINGS_PLATFORM='ios', GFXAPI='nvn')
             result = subprocess.run([sys.executable, '-c', script, str(ENGINE / 'dm/games'), str(path), tmp],
-                                    env=env, capture_output=True, text=True, check=True)
+                                    env=env, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
             supported, unsupported = [{r['env']: r for r in game['settings']} for game in json.loads(result.stdout)]
             self.assertEqual(supported['DM_FPS_TARGET']['default'], '30')
             self.assertNotIn('DM_FPS_TARGET', unsupported)
