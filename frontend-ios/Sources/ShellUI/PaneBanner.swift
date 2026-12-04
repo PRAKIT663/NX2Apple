@@ -12,7 +12,9 @@ struct PaneBanner: View {
         if largeArtwork {
             // A standalone has a dedicated hero. Keep the extracted square
             // icon whole and in colour, including before RomFS is imported.
-            let side = min(max(0, width), 224)
+            // Leave room for the Form's horizontal insets and give wide
+            // artwork enough space to remain prominent without cropping.
+            let side = min(max(0, width - 40), 320)
             VStack(alignment: .leading, spacing: 14) {
                 CoverThumbnail(game: game, showsShadow: false, dimUnavailable: false)
                     .frame(width: side, height: side)

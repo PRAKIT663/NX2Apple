@@ -194,7 +194,10 @@ class LocalGame(unittest.TestCase):
                     self.assertEqual(info['CFBundleDisplayName'], 'Fixture & Game')
                     self.assertEqual(info['DMStandaloneTitleID'], self.title)
                     for icon in (gen / 'LegacyIcons').iterdir():
-                        shutil.copyfile(icon, app / icon.name)
+                        # Simulate Xcode emitting a device PNG encoding that
+                        # Pillow cannot read. Only the unsigned staged payload
+                        # should be repaired from the known generated source.
+                        (app / icon.name).write_bytes(b'fixture device-encoded PNG')
                 (app / 'Info.plist').write_bytes(plistlib.dumps(info))
                 if env['DM_SHELL_FRAMEWORKS']:
                     shutil.copytree(self.framework, app / 'Frameworks' / self.framework.name)

@@ -292,11 +292,23 @@ def archive_shell(profile, root, framework=None, *, standalone=False, log=None):
     # Do not claim that the generated binary supports old OSes.
     if minimum != '26.0':
         raise ValueError(f'Shell deployment target changed to {minimum}; review engine/OS compatibility before packaging')
-    if metadata:
-        check_standalone_archive(app, info, metadata, project / 'Gen')
     payload = root / 'staging/Payload'
     payload.mkdir(parents=True)
-    command('ditto', app, payload / 'DmShell.app')
+    staged = payload / 'DmShell.app'
+    command('ditto', app, staged)
+    if metadata:
+        # Xcode can rewrite loose PNGs into its device-specific representation.
+        # The payload is deliberately unsigned; stage the original generated
+        # opaque PNGs before final validation and any later authorized signing.
+        gen = project / 'Gen'
+        icons = list((gen / 'LegacyIcons').glob('AppIcon*.png'))
+        if (not icons or (staged / 'Assets.car').exists()
+                or {path.name for path in staged.glob('AppIcon*.png')} != {path.name for path in icons}
+                or any(not (staged / path.name).is_file() or (staged / path.name).is_symlink() for path in icons)):
+            raise StandaloneIdentityError('The archived app does not contain the generated game icon resources.')
+        for path in icons:
+            shutil.copyfile(path, staged / path.name)
+        check_standalone_archive(staged, plistlib.loads((staged / 'Info.plist').read_bytes()), metadata, gen)
     artifacts = root / 'artifacts'
     artifacts.mkdir()
     kind = 'standalone-slim' if standalone else 'local-game' if framework else 'shell-only'
