@@ -13,10 +13,20 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+      - name: Load the pinned helper for the synthetic data-file test
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: seedds/nxnative
+          ref: eac92f34fd6ab91d2e989fa174e6095b4db81d56
+          path: engine
+          sparse-checkout: dm/tools/romfs_image.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
       - name: Install test dependencies
         run: python3 -m pip install -r tools/requirements-ipa.txt
       - name: CPU and LTO settings, standalone identity and slim encrypted packaging with fixtures
         run: |
+          test -f engine/dm/tools/romfs_image.py
           python3 -c 'import pyzipper'
           python3 -m unittest -v tools.tests.test_build_ios_ipa
   runtime-kit:
