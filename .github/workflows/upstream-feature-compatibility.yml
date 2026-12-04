@@ -1,0 +1,55 @@
+name: Upstream base feature compatibility
+on:
+  push:
+    branches: [experiment/stray-upstream-compat]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  fork-features:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Install test dependencies
+        run: python3 -m pip install -r tools/requirements-ipa.txt
+      - name: CPU and LTO settings, standalone identity and slim encrypted packaging with fixtures
+        run: |
+          python3 -c 'import pyzipper'
+          python3 -m unittest -v tools.tests.test_build_ios_ipa
+  runtime-kit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: LNPANDY/NX2Apple
+          ref: b09df589dcdb5219bf11c799183cef38c8ead121
+          path: baseline
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: seedds/nxnative
+          ref: eac92f34fd6ab91d2e989fa174e6095b4db81d56
+          path: engine
+          persist-credentials: false
+      - name: Prepare only the upstream UI and settings sources exercised by the adapter tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(cat baseline/.upstream-ref)" = "$(git -C engine rev-parse HEAD)"
+          test -f engine/dm/games/010075101EF84000/game.tsv
+          while read -r patch || test -n "$patch"; do
+            case "$patch" in *.patch) ;; *) continue ;; esac
+            git -C engine apply --allow-empty --include='dm/ios/Sources/*' --include='dm/games/settings*' ../baseline/patches/"$patch"
+          done < baseline/patches/series
+          for source in dm/ios/Sources/front_ios.m dm/ios/Sources/DmGamepad.m dm/ios/Sources/GameMenu.swift dm/games/settings.tsv; do
+            test -f "engine/$source"
+          done
+      - name: Test native input, controls and settings with synthetic fixtures
+        run: python3 -m unittest -v tools.tests.test_ios_runtime_kit
