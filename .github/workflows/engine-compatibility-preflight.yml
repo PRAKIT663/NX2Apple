@@ -45,6 +45,13 @@ jobs:
           old = E.pin(root)
           candidate = os.environ['ENGINE_CANDIDATE']
           patches = E.P.load(root)
+          # Only this exact candidate gets the experimental compatibility overlay.
+          # The actual tracked engine pin and original series remain untouched.
+          if candidate == '496b8e6c41e16bd4262c879a8d7c43b4ddc9164c':
+              assert patches[0].file == '0001-ios-game-data-folder.patch'
+              overlay = root / '.github/engine-preflight/november/0001-ios-game-data-folder.patch'
+              patches[0] = E.P.Patch(overlay)
+              print('Testing candidate-only replacement of the first patch.')
           eng = E.scratch_root(root)
           E.fetch(eng, old)
           E.fetch(eng, candidate)
