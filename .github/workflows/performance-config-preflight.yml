@@ -8,6 +8,8 @@ on:
       - '.github/workflows/performance-config-preflight.yml'
       - 'tools/build_ios_ipa.py'
       - 'frontend-ios/Shell/Runtime.entitlements'
+      - 'tools/ios-performance-kit/src/*_policy.h'
+      - 'tools/ios-performance-kit/tests/*.c'
 
 permissions:
   contents: read
@@ -70,3 +72,14 @@ jobs:
           test -s "$tmp/a16.o"
           test -s "$tmp/universal.o"
           echo 'PASS: both compiler flag sets accepted for a synthetic ARM64 object. No linking, signing, packaging or runtime test.'
+      - name: Run existing pure C presentation, camera and sampler policy tests
+        run: |
+          set -eu
+          kit=tools/ios-performance-kit
+          tmp=$(mktemp -d)
+          trap 'rm -rf "$tmp"' EXIT
+          for test in test_presentation test_camera_policy test_texture_policy; do
+            cc -std=c11 -O2 -Wall -Wextra -Werror -I "$kit/src" "$kit/tests/$test.c" -lm -o "$tmp/$test"
+            "$tmp/$test"
+          done
+          echo 'PASS: pure policies only; no device session or rendering involved.'
