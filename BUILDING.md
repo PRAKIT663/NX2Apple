@@ -101,6 +101,35 @@ as a separate plist. Before archiving, the workflow also compiles and links the 
 host target with synthetic modules, verifying the selected profile's resolved flags and exported
 glue. The fixture is never packaged. Without `GAME_URL` the artifact is explicitly shell-only.
 
+The same workflow installs the original generic runtime kit into the disposable synced engine
+before the synthetic framework link check. It has two additional inputs, independent of the
+CPU profile:
+
+| `runtime_performance` | Presentation output | Requested frame-rate default |
+| --- | --- | --- |
+| `automatic` (default) | 540p or 720p by memory class, lower under heat or Low Power Mode | Keep the registered title default |
+| `performance` | 540p | 60 fps |
+| `balanced` | 720p | 60 fps |
+| `balanced_30` | 720p | 30 fps |
+| `quality` | 1080p | 30 fps |
+| `battery` | 540p | 30 fps |
+
+The FPS default is only changed where the existing game profile actually offers the setting. The output cap
+resizes the Metal presentation drawable, not the game's internal rendering or simulation. Frame
+rate is an intended default, not a guarantee. Existing internal render-scale, upscaler, texture,
+frame-generation and pipeline choices remain gated by the game profile.
+
+The `touch_theme` input defaults to `ember` (Ember Energy). It brings the nine original PNG
+artwork packs (including Classic from the earlier performance-controls branch), Minimal and Carbon styles, and the native System fallback into the correct
+game framework. The running game's gear menu offers the theme, opacity, output resolution,
+swipe-to-right-stick area, sensitivity, axis inversion, and per-button PNG import/reset.
+The existing shell touch-layout editor remains the source of geometry, size and stick positions,
+including the 2D, 3D and Tap modes. Physical controller and touchscreen routing are unchanged.
+These settings apply when a real game framework is built. A shell-only IPA has no game overlay.
+
+See [the runtime kit notes](tools/ios-performance-kit/README.md) for the source branches and
+which old demo-only or renderer-specific features were intentionally not transplanted.
+
 The game's own rewritten modules, profile, and runtime host are compiled together into its
 `DmGame<title ID>.framework`. There is no game-independent drop-in core binary in this architecture.
 For device packaging with real game frameworks, use the local path below or the
