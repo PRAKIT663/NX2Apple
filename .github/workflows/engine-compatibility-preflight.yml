@@ -1,0 +1,64 @@
+name: Engine compatibility preflight
+
+on:
+  push:
+    branches: [experiment/engine-compatibility-preflight]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  patch-chain:
+    name: Patch chain (${{ matrix.label }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: current-pin
+            commit: 3f37dd3dce5b2700f5375fba70b8de8ee4193d73
+          - label: november-candidate
+            commit: 496b8e6c41e16bd4262c879a8d7c43b4ddc9164c
+          - label: december-candidate
+            commit: 22b5760687026e6a584695ddca87a40977393acb
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.14'
+      - name: Check sequential patch chain without changing the engine pin
+        env:
+          ENGINE_CANDIDATE: ${{ matrix.commit }}
+        run: |
+          set -euo pipefail
+          git config core.hooksPath .githooks
+          python3 - <<'PY' | tee "$GITHUB_STEP_SUMMARY"
+          import os
+          from pathlib import Path
+          from tools import engine as E
+
+          root = Path.cwd()
+          old = E.pin(root)
+          candidate = os.environ['ENGINE_CANDIDATE']
+          patches = E.P.load(root)
+          eng = E.scratch_root(root)
+          E.fetch(eng, old)
+          E.fetch(eng, candidate)
+          print(f'Engine compatibility: {old} -> {candidate}')
+          with E.P.Scratch(eng, candidate) as scratch:
+              applied, landed, conflicts = E.P.apply_series(scratch.dir, patches, stop=True)
+              E.P.report(old, candidate, applied, landed, conflicts)
+              remaining = len(patches) - len(applied) - len(landed) - len(conflicts)
+              print(f'Not evaluated after first conflict: {remaining}')
+              if conflicts:
+                  print('Blocked: candidate is not ready for build validation.')
+                  raise SystemExit(1)
+              print('Patch chain clean; compiler and runtime validation remain required.')
+          PY
+      - name: Verify tracked baseline remains unchanged
+        if: ${{ always() }}
+        run: git diff --exit-code -- .upstream-ref patches tools/build_ios_ipa.py .github/workflows/build-ipa.yml
