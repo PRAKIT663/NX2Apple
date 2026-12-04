@@ -85,7 +85,7 @@ jobs:
           git -C engine apply ../.github/engine-preflight/maintained/core-profiles.patch
           python3 -m py_compile engine/dm/ios/tests/test_framework_link.py
   framework-link:
-    name: iPhone framework link (${{ matrix.profile }})
+    name: Stray iPhone framework link (${{ matrix.profile }})
     runs-on: xcode-27
     timeout-minutes: 40
     strategy:
@@ -128,6 +128,7 @@ jobs:
               --exclude='dm/gfx/tools/*' --include='dm/gfx/*' --include='dm/third_party/bcdec/*' ../baseline/patches/"$patch"
           done < baseline/patches/series
           git -C engine apply ../.github/engine-preflight/maintained/core-profiles.patch
+          git -C engine apply ../.github/engine-preflight/maintained/stray-framework-test.patch
           python3 tools/ios-performance-kit/install.py --engine engine
       - name: Link Release framework and verify architecture settings, module sections and exports
         shell: bash
