@@ -1,0 +1,63 @@
+name: Original iOS synthetic benchmark
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [experiment/engine-compatibility-preflight]
+    paths:
+      - '.github/workflows/ios-synthetic-benchmark.yml'
+      - 'tools/ios-synthetic-benchmark/Benchmark.m'
+
+permissions:
+  contents: read
+
+jobs:
+  compile:
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Build only original synthetic benchmark apps (unsigned)
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdk=$(xcrun --sdk iphoneos --show-sdk-path)
+          src="$GITHUB_WORKSPACE/tools/ios-synthetic-benchmark/Benchmark.m"
+          out="$GITHUB_WORKSPACE/benchmark-output"
+          mkdir -p "$out"
+          for profile in A16_Optimized Universal_ARM64; do
+            case "$profile" in
+              A16_Optimized) cpu=-mcpu=apple-a16; suffix=a16 ;;
+              Universal_ARM64) cpu=-march=armv8.1-a+lse; suffix=universal ;;
+            esac
+            stage=$(mktemp -d)
+            app="$stage/Payload/SyntheticBench.app"
+            mkdir -p "$app"
+            xcrun --sdk iphoneos clang -target arm64-apple-ios16.0 -isysroot "$sdk" "$cpu" -O3 -DNDEBUG -fobjc-arc "$src" -framework UIKit -framework Foundation -framework QuartzCore -framework CoreGraphics -o "$app/SyntheticBench"
+            python3 - "$app/Info.plist" "$profile" "$suffix" <<'PY'
+          import plistlib, sys
+          from pathlib import Path
+          path, profile, suffix = sys.argv[1:]
+          info = {'CFBundleExecutable': 'SyntheticBench', 'CFBundleIdentifier': 'org.nx2apple.syntheticbench.' + suffix,
+                  'CFBundleName': 'SyntheticBench', 'CFBundleDisplayName': 'Bench ' + suffix.upper(),
+                  'CFBundlePackageType': 'APPL', 'CFBundleVersion': '1', 'CFBundleShortVersionString': '1.0',
+                  'CFBundleInfoDictionaryVersion': '6.0', 'CFBundleSupportedPlatforms': ['iPhoneOS'],
+                  'MinimumOSVersion': '16.0', 'LSRequiresIPhoneOS': True, 'UIDeviceFamily': [1, 2],
+                  'UILaunchScreen': {}, 'BenchmarkProfile': profile}
+          Path(path).write_bytes(plistlib.dumps(info))
+          PY
+            plutil -lint "$app/Info.plist"
+            file "$app/SyntheticBench"
+            xcrun lipo -verify_arch arm64 "$app/SyntheticBench"
+            (cd "$stage" && zip -qr "$out/SyntheticBench-${profile}-unsigned.ipa" Payload)
+            unzip -tq "$out/SyntheticBench-${profile}-unsigned.ipa"
+            rm -rf "$stage"
+          done
+          echo 'Compile and package only. These unsigned original apps require normal signing and installation on a device. No real device metrics are measured here.' >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SyntheticBench-unsigned-IPA
+          path: benchmark-output/*.ipa
+          if-no-files-found: error
