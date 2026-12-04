@@ -1,0 +1,57 @@
+diff --git a/dm/ios/project-framework.yml b/dm/ios/project-framework.yml
+index 0cf6131..6a951a7 100644
+--- a/dm/ios/project-framework.yml
++++ b/dm/ios/project-framework.yml
+@@ -191,7 +191,14 @@ targets:
+       GCC_C_LANGUAGE_STANDARD: gnu11
+       SWIFT_VERSION: "5.0"
+       OTHER_SWIFT_FLAGS: $(inherited) -Xcc -include -Xcc "$(SRCROOT)/Gen/framework/objc_namespace.h" -import-objc-header "$(SRCROOT)/Sources/DmGameMenu.h"
+-      OTHER_CFLAGS: $(inherited) -mcpu=apple-a18 -include "$(SRCROOT)/Gen/framework/objc_namespace.h"
++      # Allow an explicit device profile without replacing gen_build.py's defines or the namespace include.
++      DM_IOS_CORE_FLAGS: -mcpu=apple-a18
++      # HLE_FORCE emits file-local assembly labels that are not globally unique. Full LTO
++      # merges translation units and duplicates them. The host also needs the big-stack
++      # entry and return assembly to stay together (dm/host/Makefile). Do not use LTO here.
++      LLVM_LTO: "NO"
++      OTHER_CFLAGS: $(inherited) $(DM_IOS_CORE_FLAGS) -include "$(SRCROOT)/Gen/framework/objc_namespace.h"
++      OTHER_CPLUSPLUSFLAGS: $(OTHER_CFLAGS)
+       OTHER_LDFLAGS: $(inherited) -framework UIKit -framework UserNotifications -framework Photos -Wl,-exported_symbols_list,"$(SRCROOT)/Gen/framework/exported_symbols.txt"
+       CLANG_ENABLE_OBJC_ARC: YES
+       DEBUG_INFORMATION_FORMAT: dwarf
+diff --git a/dm/ios/tests/test_framework_link.py b/dm/ios/tests/test_framework_link.py
+index a0622ae..67fd3c1 100644
+--- a/dm/ios/tests/test_framework_link.py
++++ b/dm/ios/tests/test_framework_link.py
+@@ -173,6 +173,32 @@ class FrameworkLinkTests(unittest.TestCase):
+ 
+         generated = run('xcodegen', 'generate', cwd=project, env=env)
+         self.assertEqual(generated.returncode, 0, fail_tail(generated))
++        # The host relies on separate translation units for file-local assembly
++        # labels and the big-stack entry/return pair. Check this even for the
++        # default build, so an optimized profile cannot silently enable LTO.
++        settings = run('xcodebuild', '-project', project / 'DmIOS.xcodeproj', '-target', 'DmShellGame',
++                       '-configuration', 'Release', '-sdk', 'iphoneos', '-showBuildSettings', '-json',
++                       cwd=project, env=env)
++        self.assertEqual(settings.returncode, 0, fail_tail(settings))
++        resolved = next(row['buildSettings'] for row in json.loads(settings.stdout)
++                        if row['target'] == 'DmShellGame')
++        self.assertEqual(str(resolved['LLVM_LTO']), 'NO')
++        for key in ('OTHER_CFLAGS', 'OTHER_CPLUSPLUSFLAGS', 'OTHER_LDFLAGS'):
++            self.assertFalse(any(flag == '-flto' or flag.startswith('-flto=')
++                                 for flag in resolved.get(key, '').split()), key)
++        # Verify the fork's selected CPU and optimization settings, and retain
++        # all generated host defines and the Objective-C namespace include.
++        if expected_flags := env.get('NX2APPLE_EXPECT_CORE_FLAGS'):
++            definitions = next(line.split(' = ', 1)[1].split() for line in build_cfg.stdout.splitlines()
++                               if line.startswith('OTHER_CFLAGS = '))
++            for key in ('OTHER_CFLAGS', 'OTHER_CPLUSPLUSFLAGS'):
++                flags = resolved[key].split()
++                for flag in expected_flags.split() + [d for d in definitions if d.startswith('-D')]:
++                    self.assertIn(flag, flags, key)
++                self.assertNotIn('-mcpu=apple-a18', flags)
++                self.assertIn('objc_namespace.h', resolved[key])
++            for key, value in (('GCC_OPTIMIZATION_LEVEL', '3'), ('SWIFT_OPTIMIZATION_LEVEL', '-O')):
++                self.assertEqual(str(resolved[key]), value)
+         derived = root / 'derived'
+         built = run('xcodebuild', '-project', project / 'DmIOS.xcodeproj', '-target', 'DmShellGame', '-configuration', 'Release',
+                     '-sdk', 'iphoneos', f'PRODUCT_NAME={fw_name}', f'PRODUCT_BUNDLE_IDENTIFIER=org.nxnative.fixture.game',

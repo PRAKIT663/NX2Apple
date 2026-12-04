@@ -56,8 +56,6 @@ jobs:
       - name: Check core CPU and LTO overlays against the maintained framework sources
         run: |
           set -euo pipefail
-          for patch in patches/0083-ios-framework-*.patch patches/0084-ios-tests-*.patch patches/0085-ios-framework-*.patch; do
-            git -C engine apply --check "../$patch"
-            git -C engine apply "../$patch"
-          done
+          git -C engine apply --check ../.github/engine-preflight/maintained/core-profiles.patch
+          git -C engine apply ../.github/engine-preflight/maintained/core-profiles.patch
           python3 -m py_compile engine/dm/ios/tests/test_framework_link.py
