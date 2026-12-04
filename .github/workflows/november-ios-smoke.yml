@@ -1,0 +1,30 @@
+name: November engine iOS compile and link (synthetic)
+on:
+  push:
+    branches: [experiment/engine-compatibility-preflight]
+    paths: ['.github/workflows/november-ios-smoke.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  ios-smoke:
+    runs-on: xcode-27
+    timeout-minutes: 40
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+      GAME: '010075101EF84000'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: seedds/nxnative
+          ref: 496b8e6c41e16bd4262c879a8d7c43b4ddc9164c
+          persist-credentials: false
+      - name: Verify candidate and iPhone SDK
+        run: |
+          test "$(git rev-parse HEAD)" = 496b8e6c41e16bd4262c879a8d7c43b4ddc9164c
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+      - name: Install XcodeGen if needed
+        run: command -v xcodegen || brew install xcodegen
+      - name: Compile and link the upstream synthetic iOS fixture
+        run: python3 dm/ios/tools/build_smoke.py --output "$RUNNER_TEMP/november-ios-smoke"
