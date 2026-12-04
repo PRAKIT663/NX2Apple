@@ -1,0 +1,72 @@
+name: Synthetic performance configuration preflight
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [experiment/engine-compatibility-preflight]
+    paths:
+      - '.github/workflows/performance-config-preflight.yml'
+      - 'tools/build_ios_ipa.py'
+      - 'frontend-ios/Shell/Runtime.entitlements'
+
+permissions:
+  contents: read
+
+jobs:
+  profile-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Check existing profile and memory configuration without running the builder
+        run: |
+          python3 - <<'PY'
+          import ast
+          import os
+          from pathlib import Path
+          import plistlib
+          import tempfile
+
+          # Load only the profile constants and pure configuration helpers.
+          tree = ast.parse(Path('tools/build_ios_ipa.py').read_text())
+          functions = {'core_flags', 'shell_flags', 'profile_environment'}
+          nodes = [n for n in tree.body if
+                   (isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id == 'PROFILES' for t in n.targets)) or
+                   (isinstance(n, ast.FunctionDef) and n.name in functions)]
+          ns = {'os': os}
+          exec(compile(ast.Module(body=nodes, type_ignores=[]), '<profile-config>', 'exec'), ns)
+          expected = {'A16_Optimized': '-mcpu=apple-a16', 'Universal_ARM64': '-march=armv8.1-a+lse'}
+          assert ns['PROFILES'] == expected
+          for profile, cpu in expected.items():
+              flags = ns['core_flags'](profile).split()
+              assert flags == [cpu, '-O3', '-DNDEBUG'], (profile, flags)
+              assert ('-mcpu=apple-a16' in ns['shell_flags'](profile).split()) == (profile == 'A16_Optimized')
+              with tempfile.TemporaryDirectory() as tmp:
+                  config = Path(tmp) / 'core.xcconfig'
+                  env = ns['profile_environment'](profile, config)
+                  assert env['NX2APPLE_EXPECT_CORE_FLAGS'] == ' '.join(flags)
+                  assert f'DM_IOS_CORE_FLAGS[sdk=iphoneos*] = {" ".join(flags)}' in config.read_text()
+                  assert 'LLVM_LTO[sdk=iphoneos*] = NO' in config.read_text()
+              print(f'PASS: {profile} flags and LTO configuration')
+          entitlements = plistlib.loads(Path('frontend-ios/Shell/Runtime.entitlements').read_bytes())
+          for key in ('com.apple.developer.kernel.increased-memory-limit', 'com.apple.developer.kernel.extended-virtual-addressing'):
+              assert entitlements.get(key) is True, key
+              print(f'PASS: {key} configured')
+          print('Configuration only: no device grant, performance, or game compatibility claim.')
+          PY
+      - name: Compile a freestanding synthetic function with both ARM64 profiles
+        run: |
+          set -eu
+          clang --version
+          tmp=$(mktemp -d)
+          trap 'rm -rf "$tmp"' EXIT
+          cat > "$tmp/sample.c" <<'C'
+          unsigned long sample(unsigned long x) { return (x ^ 17UL) + 3UL; }
+          C
+          clang -target arm64-apple-ios26.0 -mcpu=apple-a16 -O3 -DNDEBUG -ffreestanding -c "$tmp/sample.c" -o "$tmp/a16.o"
+          clang -target arm64-apple-ios26.0 -march=armv8.1-a+lse -O3 -DNDEBUG -ffreestanding -c "$tmp/sample.c" -o "$tmp/universal.o"
+          test -s "$tmp/a16.o"
+          test -s "$tmp/universal.o"
+          echo 'PASS: both compiler flag sets accepted for a synthetic ARM64 object. No linking, signing, packaging or runtime test.'
