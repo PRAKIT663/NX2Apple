@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Build an unsigned DmShell IPA, or check the real iOS core using synthetic data.
 
-The hosted CI path never reads or packages a game. The local-game path requires
+The shell CI path never reads or packages a game. The local-game path requires
 an existing user-owned build seed and its matching RomFS image and keeps all
-outputs on the Mac. The current renderer and ShellUI still require iOS 26.
+outputs on the Mac. Private repository builds use build_private_game_ipa.py.
+The current renderer and ShellUI still require iOS 26.
 """
 import argparse
 import importlib.util
@@ -28,9 +29,10 @@ PROFILES = {
 }
 
 
-def run(*args, env=None, cwd=None, capture=False):
+def run(*args, env=None, cwd=None, capture=False, log=None):
     return subprocess.run([str(arg) for arg in args], env=env, cwd=cwd,
-                          check=True, text=True, stdout=subprocess.PIPE if capture else None).stdout
+                          check=True, text=True, stdout=subprocess.PIPE if capture else log,
+                          stderr=subprocess.STDOUT if log is not None else None).stdout
 
 
 def core_flags(profile):
@@ -111,13 +113,14 @@ def validate_resolved_flags(settings, profile):
             raise ValueError(f'Unexpected Xcode core setting: {name}')
 
 
-def build_game(profile, root, seed, image):
+def compile_game_framework(profile, root, *inputs, log=None):
+    """Build the game framework and seed using the same core profile for both input routes."""
     env = profile_environment(profile, root / 'core.xcconfig')
     framework_dir = root / 'frameworks'
     run(sys.executable, ENGINE / 'scripts/build_ipa_from_nsp.py',
-        '--platform', 'ios', '--from-seed', seed, '--romfs-from', image,
+        *inputs, '--platform', 'ios', '--romfs', 'separate',
         '--shell-framework', framework_dir, '--work-dir', root / 'work',
-        '--seed-cache-dir', root / 'seed-cache', env=env)
+        '--seed-cache-dir', root / 'seed-cache', env=env, log=log)
     frameworks = list(framework_dir.glob('*.framework'))
     if len(frameworks) != 1:
         raise ValueError('Expected exactly one per-game framework')
@@ -128,7 +131,13 @@ def build_game(profile, root, seed, image):
                              '-showBuildSettings', '-json', env=env, capture=True))
     resolved = next(entry['buildSettings'] for entry in settings if entry['target'] == 'DmShellGame')
     validate_resolved_flags(resolved, profile)
-    prepare_device_data(root, framework_dir, manifest, image)
+    return framework, manifest
+
+
+def build_game(profile, root, seed, image):
+    framework, manifest = compile_game_framework(
+        profile, root, '--from-seed', seed, '--romfs-from', image)
+    prepare_device_data(root, framework.parent, manifest, image)
     return framework
 
 
@@ -139,8 +148,8 @@ def load_romfs_image():
     return module
 
 
-def prepare_device_data(root, framework_dir, manifest, image):
-    """Copy, never mutate, the player's existing image. Add the new shader trailer."""
+def prepare_device_data(root, framework_dir, manifest, image, *, consume_image=False):
+    """Add the shader trailer, preserving the original unless it is a disposable build output."""
     romfs_image = load_romfs_image()
 
     title = manifest['title_id'].upper()
@@ -156,8 +165,12 @@ def prepare_device_data(root, framework_dir, manifest, image):
         raise ValueError('The build did not produce a shader library')
     target = root / 'DeviceData' / 'games' / title / 'romfs.img'
     target.parent.mkdir(parents=True)
-    # A hard link would make the shader-trailer update modify the user's image.
-    shutil.copy2(image, target)
+    if consume_image:
+        # CI owns this extracted image, on the same temporary volume. Avoid a second large copy.
+        Path(image).rename(target)
+    else:
+        # A hard link would make the shader-trailer update modify the user's image.
+        shutil.copy2(image, target)
     edit = romfs_image.replace_msl if romfs_image.inspect_msl(target)['has_trailer'] else romfs_image.append_msl
     edit(target, lib, gfx_api=meta['gfx_api'], chain=meta.get('chain') or None)
     checked = romfs_image.inspect_msl(target)
@@ -180,7 +193,7 @@ def archive_shell(profile, root, framework=None):
     flags = shell_flags(profile)
     run('xcodebuild', '-project', project / 'DmShell.xcodeproj', '-scheme', 'DmShell',
         '-configuration', 'Release', '-sdk', 'iphoneos', '-destination', 'generic/platform=iOS',
-        '-archivePath', archive, 'ARCHS=arm64', 'ONLY_ACTIVE_ARCH=NO', 'SKIP_INSTALL=NO',
+        '-archivePath', archive, '-derivedDataPath', root / 'derived-data', 'ARCHS=arm64', 'ONLY_ACTIVE_ARCH=NO', 'SKIP_INSTALL=NO',
         'GCC_OPTIMIZATION_LEVEL=3', 'SWIFT_OPTIMIZATION_LEVEL=-O', 'LLVM_LTO=YES',
         f'OTHER_CFLAGS={flags}', f'OTHER_CPLUSPLUSFLAGS={flags}',
         'CODE_SIGNING_ALLOWED=NO', 'CODE_SIGNING_REQUIRED=NO', 'CODE_SIGN_IDENTITY=', 'archive', env=env)

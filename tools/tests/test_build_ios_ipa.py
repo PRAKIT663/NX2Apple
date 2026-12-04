@@ -5,12 +5,14 @@ from pathlib import Path
 import plistlib
 import shutil
 import sys
+import subprocess
 import tempfile
 import unittest
 import zipfile
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from tools import build_ios_ipa as ipa
+from tools import build_private_game_ipa as private
 
 
 class Profiles(unittest.TestCase):
@@ -48,8 +50,11 @@ class Profiles(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'LLVM_LTO'):
                     ipa.validate_resolved_flags(dict(settings, LLVM_LTO='YES'), profile)
                 for name in ('OTHER_CFLAGS', 'OTHER_CPLUSPLUSFLAGS', 'OTHER_LDFLAGS'):
-                    with self.assertRaisesRegex(ValueError, 'unsafe core LTO'):
-                        ipa.validate_resolved_flags(dict(settings, **{name: settings.get(name, '') + ' -flto=thin'}), profile)
+                    for flag in ('-flto', '-flto=thin', '-flto=full'):
+                        with self.subTest(name=name, flag=flag):
+                            with self.assertRaisesRegex(ValueError, 'unsafe core LTO'):
+                                ipa.validate_resolved_flags(
+                                    dict(settings, **{name: settings.get(name, '') + ' ' + flag}), profile)
 
 
 class LocalGame(unittest.TestCase):
@@ -82,8 +87,9 @@ class LocalGame(unittest.TestCase):
                 gen.mkdir(parents=True)
                 (gen / 'DmShell.entitlements').touch()
             elif name == 'xcodebuild':
-                # The shell does not contain the problematic HLE assembly.
+                # Keep LTO for the independent shell, not the game framework.
                 self.assertIn('LLVM_LTO=YES', args)
+                self.assertNotIn('XCODE_XCCONFIG_FILE', env)
                 archive = Path(args[args.index('-archivePath') + 1])
                 app = archive / 'Products/Applications/DmShell.app'
                 app.mkdir(parents=True)
@@ -155,6 +161,216 @@ class LocalGame(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'does not match'):
             ipa.prepare_device_data(self.root / 'invalid', self.root,
                                     dict(manifest, romfs_identity=''), image)
+        # The private CI path consumes its temporary extraction instead of
+        # duplicating a large image. The published image keeps the identity.
+        target = ipa.prepare_device_data(self.root / 'consume', self.root, manifest, image,
+                                         consume_image=True)
+        self.assertFalse(image.exists())
+        self.assertTrue(romfs_image.inspect_msl(target)['has_trailer'])
+        self.assertTrue(romfs_image.same_identity(romfs_image.identity(target), identity))
+
+
+class PrivateGame(unittest.TestCase):
+    """Exercise downloads, gating and staging with synthetic files, no game or key material."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.urls = dict(GAME_URL='https://example.invalid/download?token=fixture',
+                         KEYS_URL='https://example.invalid/keys?token=fixture',
+                         UPDATE_URL='https://example.invalid/update.nsz?token=fixture')
+
+    def fake_downloads(self, contents):
+        def curl(args, **kwargs):
+            self.assertEqual(args[:2], ['curl', '-q'])
+            self.assertIn('--silent', args)
+            self.assertIn('--fail', args)
+            for option in ('--proto', '--proto-redir'):
+                self.assertEqual(args[args.index(option) + 1], '=https')
+            self.assertEqual(kwargs['stdout'], subprocess.DEVNULL)
+            self.assertEqual(kwargs['stderr'], subprocess.DEVNULL)
+            Path(args[args.index('--output') + 1]).write_bytes(contents[args[-1]])
+            return subprocess.CompletedProcess(args, 0)
+        return curl
+
+    def test_base_update_and_keys_keep_fixed_filenames(self):
+        contents = {self.urls['GAME_URL']: b'PFS0fixture',
+                    self.urls['KEYS_URL']: b'synthetic fixture, not keys',
+                    self.urls['UPDATE_URL']: b'PFS0update fixture'}
+        with patch.object(private.subprocess, 'run', side_effect=self.fake_downloads(contents)):
+            folder = self.root / 'inputs'
+            args = private.download_inputs(folder, self.urls)
+        self.assertEqual(args, [folder, '--keys', folder / 'prod.keys'])
+        self.assertEqual(sorted(p.name for p in folder.iterdir()), ['game.nsp', 'prod.keys', 'update.nsz'])
+
+    def test_optional_keys_and_update(self):
+        url = self.urls['GAME_URL']
+        with patch.object(private.subprocess, 'run', side_effect=self.fake_downloads({url: b'NUP\x01fixture'})) as curl:
+            folder = self.root / 'nup'
+            self.assertEqual(private.download_inputs(folder, {'GAME_URL': url}), [folder / 'game.nup'])
+            self.assertEqual(curl.call_count, 1)
+        with patch.object(private.subprocess, 'run', side_effect=self.fake_downloads({url: b'PFS0fixture'})):
+            with self.assertRaisesRegex(private.PrivateBuildError, 'KEYS_URL is required'):
+                private.download_inputs(self.root / 'nsp', {'GAME_URL': url})
+        contents = {url: b'\0' * 0x100 + b'HEAD', self.urls['KEYS_URL']: b'synthetic fixture'}
+        with patch.object(private.subprocess, 'run', side_effect=self.fake_downloads(contents)) as curl:
+            folder = self.root / 'xci'
+            private.download_inputs(folder, {k: self.urls[k] for k in ('GAME_URL', 'KEYS_URL')})
+            self.assertEqual(curl.call_count, 2)
+            self.assertTrue((folder / 'game.xci').is_file())
+
+    def test_invalid_or_failed_download_does_not_report_url(self):
+        target = self.root / 'game.download'
+        url = self.urls['GAME_URL']
+        with patch.object(private.subprocess, 'run', return_value=Mock(returncode=22)) as curl:
+            with self.assertRaises(private.PrivateBuildError) as cm:
+                private.download('GAME_URL', url, target)
+            self.assertNotIn(url, str(cm.exception))
+            self.assertNotIn('token=', str(cm.exception))
+            self.assertFalse(target.exists())
+            self.assertEqual(curl.call_args.kwargs['stderr'], subprocess.DEVNULL)
+        with patch.object(private.subprocess, 'run') as curl:
+            with self.assertRaises(private.PrivateBuildError):
+                private.download('GAME_URL', 'http://example.invalid/file', target)
+            curl.assert_not_called()
+        with patch.object(private.subprocess, 'run', side_effect=self.fake_downloads({url: b'<html>not a file</html>'})):
+            with self.assertRaisesRegex(private.PrivateBuildError, 'not a download page'):
+                private.download_package('GAME_URL', url, self.root, 'game')
+
+    def test_private_dispatch_is_required(self):
+        event = self.root / 'event.json'
+        env = dict(GITHUB_ACTIONS='true', GITHUB_EVENT_NAME='workflow_dispatch',
+                   GITHUB_EVENT_PATH=str(event), **self.urls)
+        with patch.dict(os.environ, env):
+            event.write_text(json.dumps({'repository': {'private': True}}))
+            private.require_private_dispatch()
+            event.write_text(json.dumps({'repository': {'private': False}}))
+            with self.assertRaisesRegex(private.PrivateBuildError, 'private repository'):
+                private.require_private_dispatch()
+            with patch.object(sys, 'argv', ['private', '--profile', 'Universal_ARM64',
+                                           '--work', str(self.root / 'work'),
+                                           '--output', str(self.root / 'output')]), \
+                    patch.object(ipa, 'require_tools') as require, patch.object(private, 'build') as build:
+                self.assertEqual(private.main(), 1)
+                require.assert_not_called()
+                build.assert_not_called()
+                self.assertTrue(all(name not in os.environ for name in private.SECRET_NAMES))
+            os.environ['GITHUB_EVENT_NAME'] = 'pull_request'
+            with self.assertRaisesRegex(private.PrivateBuildError, 'manual'):
+                private.require_private_dispatch()
+
+    def test_romfs_selection_uses_framework_identity_not_version_or_filename(self):
+        work = self.root / 'work'
+        for version, name, content in [('v0', 'RomFS.img', b'old'), ('v99', 'RomFS.img', b'other'),
+                                       ('v77', 'RomFS.defaults.img', b'correct')]:
+            path = work / 'extract' / version / name
+            path.parent.mkdir(parents=True)
+            path.write_bytes(content)
+        romfs = Mock(identity=lambda path: Path(path).read_bytes(), same_identity=lambda a, b: a == b)
+        with patch.object(ipa, 'load_romfs_image', return_value=romfs):
+            self.assertEqual(private.matching_image(work, {'romfs_identity': b'correct'}),
+                             work / 'extract/v77/RomFS.defaults.img')
+            with self.assertRaisesRegex(private.PrivateBuildError, 'No extracted RomFS'):
+                private.matching_image(work, {'romfs_identity': b'missing'})
+
+    def test_framework_build_uses_profile_and_scoped_seed_cache(self):
+        for profile in ipa.PROFILES:
+            with self.subTest(profile=profile):
+                root = self.root / profile
+                framework = root / 'frameworks/DmGame0100000000000000.framework'
+                framework.mkdir(parents=True)
+                flags = f'{ipa.core_flags(profile)} -include Gen/framework/objc_namespace.h'
+                settings = [{'target': 'DmShellGame', 'buildSettings': dict(
+                    OTHER_CFLAGS=flags, OTHER_CPLUSPLUSFLAGS=flags, GCC_OPTIMIZATION_LEVEL='3',
+                    SWIFT_OPTIMIZATION_LEVEL='-O', LLVM_LTO='NO')}]
+                with patch.object(ipa, 'run', side_effect=[None, json.dumps(settings)]) as run, \
+                        patch.object(ipa, 'manifest_for', return_value={'romfs_identity': 'fixture'}):
+                    result, _ = ipa.compile_game_framework(
+                        profile, root, root / 'inputs', '--keys', root / 'prod.keys')
+                self.assertEqual(result, framework)
+                args = run.call_args_list[0].args
+                for flag, expected in [('--shell-framework', root / 'frameworks'), ('--romfs', 'separate'),
+                                       ('--work-dir', root / 'work'), ('--seed-cache-dir', root / 'seed-cache'),
+                                       ('--keys', root / 'prod.keys')]:
+                    self.assertEqual(args[args.index(flag) + 1], expected)
+                for call in run.call_args_list:
+                    env = call.kwargs['env']
+                    self.assertEqual(env['NX2APPLE_EXPECT_CORE_FLAGS'], ipa.core_flags(profile))
+                    config = Path(env['XCODE_XCCONFIG_FILE']).read_text()
+                    self.assertIn('LLVM_LTO[sdk=iphoneos*] = NO', config)
+                    self.assertNotIn('LLVM_LTO[sdk=iphoneos*] = YES', config)
+
+    def test_success_stages_only_ipa_entitlements_and_romfs_and_removes_work(self):
+        work, output = self.root / 'work', self.root / 'output'
+        title = '0100000000000000'
+        contents = {self.urls['GAME_URL']: b'PFS0fixture', self.urls['KEYS_URL']: b'fixture',
+                    self.urls['UPDATE_URL']: b'PFS0fixture'}
+
+        def compile_framework(profile, root, *inputs, log=None):
+            self.assertTrue(inputs[-1].is_file())
+            self.assertIsNotNone(log)
+            image = root / 'work/extract/v1/RomFS.img'
+            image.parent.mkdir(parents=True)
+            image.write_bytes(b'fixture romfs')
+            framework = root / 'frameworks' / f'DmGame{title}.framework'
+            framework.mkdir(parents=True)
+            (root / 'seed-cache').mkdir()
+            return framework, {'title_id': title, 'romfs_identity': 'fixture'}
+
+        def prepare(root, framework_dir, manifest, image, *, consume_image):
+            self.assertTrue(consume_image)
+            target = root / 'DeviceData/games' / title / 'romfs.img'
+            target.parent.mkdir(parents=True)
+            image.rename(target)
+            return target
+
+        def archive(profile, root, framework):
+            self.assertFalse((work / 'inputs').exists(), 'delete downloaded inputs before archiving')
+            artifacts = root / 'artifacts'
+            artifacts.mkdir()
+            path = artifacts / 'fixture.ipa'
+            with zipfile.ZipFile(path, 'w') as zip:
+                zip.writestr(f'Payload/DmShell.app/Frameworks/{framework.name}/{framework.stem}', b'fixture')
+            (artifacts / 'Runtime.entitlements').touch()
+            return path
+
+        romfs = Mock(identity=lambda path: 'fixture', same_identity=lambda a, b: a == b)
+        with patch.dict(os.environ), \
+                patch.object(private.subprocess, 'run', side_effect=self.fake_downloads(contents)), \
+                patch.object(ipa, 'compile_game_framework', side_effect=compile_framework), \
+                patch.object(ipa, 'load_romfs_image', return_value=romfs), \
+                patch.object(ipa, 'prepare_device_data', side_effect=prepare), \
+                patch.object(ipa, 'archive_shell', side_effect=archive):
+            private.build('Universal_ARM64', work, output, self.urls)
+        self.assertFalse(work.exists())
+        self.assertEqual(sorted(str(p.relative_to(output)) for p in output.rglob('*') if p.is_file()), [
+            f'DeviceData/games/{title}/romfs.img',
+            'artifacts/NX2Apple-Universal_ARM64-standalone-slim-unsigned.ipa',
+            'artifacts/Runtime.entitlements'])
+
+    def test_failure_removes_inputs_logs_and_work(self):
+        work, output = self.root / 'work', self.root / 'output'
+        contents = {self.urls['GAME_URL']: b'PFS0fixture', self.urls['KEYS_URL']: b'fixture',
+                    self.urls['UPDATE_URL']: b'PFS0fixture'}
+        with patch.dict(os.environ), \
+                patch.object(private.subprocess, 'run', side_effect=self.fake_downloads(contents)), \
+                patch.object(ipa, 'compile_game_framework', side_effect=subprocess.CalledProcessError(1, ['fixture'])):
+            with self.assertRaises(subprocess.CalledProcessError):
+                private.build('Universal_ARM64', work, output, self.urls)
+        self.assertFalse(work.exists())
+        self.assertFalse(output.exists())
+
+    def test_slim_ipa_rejects_romfs_and_downloaded_inputs(self):
+        framework = self.root / 'DmGame0100000000000000.framework'
+        path = self.root / 'fixture.ipa'
+        for leaked in ('romfs.img', 'RomFS.defaults.img', 'prod.keys', 'game.nsp', 'aoc/1.img'):
+            with self.subTest(leaked=leaked):
+                with zipfile.ZipFile(path, 'w') as zip:
+                    zip.writestr(f'Payload/DmShell.app/Frameworks/{framework.name}/{framework.stem}', b'fixture')
+                    zip.writestr(f'Payload/DmShell.app/{leaked}', b'fixture')
+                with self.assertRaisesRegex(private.PrivateBuildError, 'Unexpected game data'):
+                    private.check_slim_ipa(path, framework)
 
 
 if __name__ == '__main__':
