@@ -150,8 +150,18 @@ own and have the right to process, not sharing pages. The workflow is manual-onl
 
 The game path runs the pinned engine's existing `--shell-framework` and build-seed pipeline,
 using the selected Release profile. It checks the framework's RomFS identity, adds the shader
-trailer to the matching image, and packs the framework into the unsigned shell. Download two
-distinct artifacts from the run:
+trailer to the matching image, and packs the framework into an unsigned standalone app.
+The game name, Title ID and icon come from that same framework's extracted control or seed
+metadata. The icon is rendered into an opaque 1024-pixel asset and device-sized PNGs before
+archiving. The app opens directly on the game detail screen and uses a stable
+`com.nx2apple.game.<lowercase title ID>` bundle identifier, independent of the CPU profile.
+Missing game artwork or name stops the game build instead of publishing an NX2Apple-branded IPA.
+The app is still unsigned and requires the matching RomFS to play.
+
+The per-game bundle ID is different from the earlier shared shell ID: the first install
+of this version uses a separate app container. Copy the matching RomFS and any saves you
+want to keep to the new app's Documents directory. Sign with the same per-game bundle ID
+on later installs to retain its container. Download two distinct artifacts from the run:
 
 - `NX2Apple-<profile>-standalone-slim-unsigned`: an inner AES-256 encrypted
   `NX2Apple-<profile>-standalone-slim-unsigned-encrypted.zip`, containing the IPA and

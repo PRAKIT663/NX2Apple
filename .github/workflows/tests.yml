@@ -456,7 +456,8 @@ jobs:
         working-directory: .
         run: python3 tools/engine.py sync
       # The views, the host layer (catalogue from embedded frameworks, the engine launch plan, settings, bookmarks) and the
-      # controller mapping, on the Mac. The language-row contract test reads the synced engine. The UI tests need a Simulator and stay local.
+      # controller mapping, on the Mac. The language-row contract test reads the synced engine.
+      # The focused standalone startup UI test below runs when an iOS Simulator is installed.
       - name: iOS shell package (frontend-ios, swift test)
         if: ${{ !cancelled() && steps.sync.outcome == 'success' }}
         working-directory: frontend-ios
@@ -526,8 +527,56 @@ jobs:
         if: ${{ !cancelled() && steps.sync.outcome == 'success' }}
         run: |
           mkdir -p logs
-          python3 -m pip install --user --break-system-packages fonttools > /dev/null
-          python3 -m unittest -v tools/tests/test_shell_build.py tools/tests/test_seg_snap.py 2>&1 | tee logs/shell-build.log
+          set -o pipefail
+          python3 -m venv "$RUNNER_TEMP/nx-shell-test-venv"
+          python="$RUNNER_TEMP/nx-shell-test-venv/bin/python"
+          "$python" -m pip install fonttools -r tools/requirements-ipa.txt > /dev/null
+          "$python" -m unittest -v tools/tests/test_shell_build.py tools/tests/test_shell_icons.py tools/tests/test_seg_snap.py 2>&1 | tee logs/shell-build.log
+      - name: Verify standalone game startup on an available iPhone Simulator
+        if: ${{ !cancelled() && steps.sync.outcome == 'success' }}
+        timeout-minutes: 35
+        working-directory: .
+        run: |
+          set -euo pipefail
+          mkdir -p logs
+          if ! xcrun simctl list devices available --json > "$RUNNER_TEMP/nx-standalone-simulators.json"; then
+            echo 'Skipped: iOS Simulator is not available on this runner.'
+            exit 0
+          fi
+          device=$(python3 - "$RUNNER_TEMP/nx-standalone-simulators.json" <<'PY'
+          import json, re, sys
+          devices = json.load(open(sys.argv[1]))['devices']
+          iphones = []
+          for runtime, entries in devices.items():
+              version = re.search(r'SimRuntime\.iOS-(\d+)(?:-(\d+))?', runtime)
+              if version and int(version[1]) >= 26:
+                  iphones.extend((int(version[1]), int(version[2] or 0), entry['udid'])
+                                 for entry in entries if entry.get('isAvailable') and entry['name'].startswith('iPhone'))
+          print(max(iphones)[2] if iphones else '')
+          PY
+          )
+          if [ -z "$device" ]; then
+            echo 'Skipped: no available iPhone simulator running iOS 26 or later.'
+            exit 0
+          fi
+          # Start and wait for iOS services before XCTest tries to attach to the app.
+          xcrun simctl bootstatus "$device" -b
+          run_ui_test() {
+            xcodebuild -project frontend-ios/Demo/ShellDemo.xcodeproj -scheme ShellDemo \
+              -destination "platform=iOS Simulator,id=$device" -derivedDataPath "$RUNNER_TEMP/nx-standalone-ui" \
+              -only-testing:ShellDemoUITests/ShellHostUITests/testStandaloneStartsOnTheNamedGameDetailWithPlay \
+              -parallel-testing-enabled NO test 2>&1 | tee "$1"
+          }
+          if ! run_ui_test logs/standalone-ui.log; then
+            # Retry only the observed Simulator infrastructure initialization error.
+            # Assertion failures and other failures remain red.
+            if ! grep -Fq 'Timed out waiting for AX loaded notification' logs/standalone-ui.log; then
+              exit 1
+            fi
+            xcrun simctl shutdown "$device"
+            xcrun simctl bootstatus "$device" -b
+            run_ui_test logs/standalone-ui-retry.log
+          fi
       - name: Compile and link the integrated generic iOS runtime kit
         if: ${{ !cancelled() && steps.sync.outcome == 'success' }}
         working-directory: .

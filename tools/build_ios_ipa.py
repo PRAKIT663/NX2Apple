@@ -96,6 +96,67 @@ def manifest_for(framework):
     return manifest
 
 
+class StandaloneIdentityError(ValueError):
+    """A safe diagnostic that does not include private game metadata."""
+
+
+def standalone_identity(framework):
+    """Reuse the exact control metadata extracted by the engine into the built framework."""
+    manifest = manifest_for(framework)
+    title = manifest['title_id'].upper()
+    name = manifest.get('name')
+    # Xcode expands build settings in Info.plist. Keep names as data, not
+    # build-setting expressions, and preserve Unicode and punctuation.
+    if (not isinstance(name, str) or not name.strip() or len(name) > 512
+            or any(ord(c) < 32 or 127 <= ord(c) <= 159 for c in name)
+            or '$(' in name or '${' in name):
+        raise StandaloneIdentityError('Missing or invalid game name in the extracted framework manifest.')
+    icon = next((framework / file for file in ('icon.png', 'icon.jpg')
+                 if (framework / file).is_file() and not (framework / file).is_symlink()), None)
+    if icon is None:
+        raise StandaloneIdentityError('No game icon was extracted from the game control data or seed.')
+    return {
+        'CFBundleDisplayName': name,
+        'CFBundleName': name,
+        'CFBundleIdentifier': f'com.nx2apple.game.{title.lower()}',
+        'DMStandaloneTitleID': title,
+    }, icon
+
+
+def check_standalone_archive(app, info, metadata, gen):
+    """Refuse an IPA with the stock shell identity or any missing/replaced game icons."""
+    if any(info.get(key) != value for key, value in metadata.items()):
+        raise StandaloneIdentityError('The archived app does not have the requested game identity.')
+    # The generated static icon resources are used even when actool/Simulator
+    # is unavailable. Verify the primary declarations and the actual PNGs.
+    expected = plistlib.loads((gen / 'Info.plist').read_bytes())
+    for key in ('CFBundleIcons', 'CFBundleIcons~ipad'):
+        primary = info.get(key, {}).get('CFBundlePrimaryIcon', {})
+        expected_files = expected.get(key, {}).get('CFBundlePrimaryIcon', {}).get('CFBundleIconFiles')
+        if (not expected_files or primary.get('CFBundleIconFiles') != expected_files
+                or primary.get('CFBundleIconName')):
+            raise StandaloneIdentityError('The archived app does not declare the game icons.')
+    icons = list((gen / 'LegacyIcons').glob('AppIcon*.png'))
+    if (not icons or (app / 'Assets.car').exists()
+            or {path.name for path in app.glob('AppIcon*.png')} != {path.name for path in icons}):
+        raise StandaloneIdentityError('The archived app does not contain the generated game icon resources.')
+    # Xcode's copypng may strip text chunks or rewrite lossless PNG encoding
+    # even with COMPRESS_PNG_FILES=NO. Compare the actual opaque pixels, not
+    # the container bytes, while still rejecting substitutions and bad files.
+    from PIL import Image
+    for path in icons:
+        try:
+            with Image.open(path, formats=('PNG',)) as source, Image.open(app / path.name, formats=('PNG',)) as actual:
+                if (source.size != actual.size
+                        or source.mode != 'RGB'
+                        or actual.mode not in ('RGB', 'RGBA')
+                        or getattr(actual, 'n_frames', 1) != 1
+                        or source.convert('RGBA').tobytes() != actual.convert('RGBA').tobytes()):
+                    raise ValueError('icon pixels or format differ')
+        except (OSError, ValueError) as exc:
+            raise StandaloneIdentityError(f'The archived app does not contain the generated game icon resources: {path.name}.') from exc
+
+
 def validate_resolved_flags(settings, profile):
     expected = core_flags(profile).split()
     for name in ('OTHER_CFLAGS', 'OTHER_CPLUSPLUSFLAGS'):
@@ -179,7 +240,7 @@ def prepare_device_data(root, framework_dir, manifest, image, *, consume_image=F
     return target
 
 
-def archive_shell(profile, root, framework=None, *, log=None):
+def archive_shell(profile, root, framework=None, *, standalone=False, log=None):
     def command(*args, **kwargs):
         if log is not None:
             kwargs['log'] = log
@@ -188,9 +249,26 @@ def archive_shell(profile, root, framework=None, *, log=None):
     project = root / 'shell'
     env = dict(os.environ, SHELL_DIR=str(project), DM_SHELL_ALLOW_EMPTY='0' if framework else '1',
                DM_SHELL_FRAMEWORKS=str(framework) if framework else '', FONT_PY=sys.executable)
+    # Never inherit a game icon from an unrelated caller/build.
+    env.pop('DM_SHELL_ICON', None)
+    metadata = None
+    if standalone:
+        if framework is None:
+            raise StandaloneIdentityError('A standalone IPA requires one game framework.')
+        metadata, icon = standalone_identity(framework)
+        env.update(DM_SHELL_ICON=str(icon), DM_BUNDLE_ID=metadata['CFBundleIdentifier'],
+                   DM_SHELL_NAME='NX2Apple')
     # The core override applies only to the framework subprocess, not the shell.
     env.pop('XCODE_XCCONFIG_FILE', None)
     command('bash', SHELL / 'build_shell.sh', '--prepare-xcode', env=env)
+    if metadata:
+        # XcodeGen's YAML template uses a fixed placeholder. Write the real
+        # Unicode game title as a plist value rather than interpolating YAML.
+        info_path = project / 'Gen/Info.plist'
+        info = plistlib.loads(info_path.read_bytes())
+        info.update(metadata)
+        info_path.write_bytes(plistlib.dumps(info))
+        command('plutil', '-lint', info_path)
     entitlements = project / 'Gen/DmShell.entitlements'
     shutil.copyfile(SHELL / 'Runtime.entitlements', entitlements)
     command('plutil', '-lint', entitlements)
@@ -208,17 +286,32 @@ def archive_shell(profile, root, framework=None, *, log=None):
     if framework:
         manifest_for(app / 'Frameworks' / framework.name)
     with (app / 'Info.plist').open('rb') as fp:
-        minimum = plistlib.load(fp)['MinimumOSVersion']
+        info = plistlib.load(fp)
+    minimum = info['MinimumOSVersion']
     print(f'Actual shell minimum iOS: {minimum}')
     # Do not claim that the generated binary supports old OSes.
     if minimum != '26.0':
         raise ValueError(f'Shell deployment target changed to {minimum}; review engine/OS compatibility before packaging')
     payload = root / 'staging/Payload'
     payload.mkdir(parents=True)
-    command('ditto', app, payload / 'DmShell.app')
+    staged = payload / 'DmShell.app'
+    command('ditto', app, staged)
+    if metadata:
+        # Xcode can rewrite loose PNGs into its device-specific representation.
+        # The payload is deliberately unsigned; stage the original generated
+        # opaque PNGs before final validation and any later authorized signing.
+        gen = project / 'Gen'
+        icons = list((gen / 'LegacyIcons').glob('AppIcon*.png'))
+        if (not icons or (staged / 'Assets.car').exists()
+                or {path.name for path in staged.glob('AppIcon*.png')} != {path.name for path in icons}
+                or any(not (staged / path.name).is_file() or (staged / path.name).is_symlink() for path in icons)):
+            raise StandaloneIdentityError('The archived app does not contain the generated game icon resources.')
+        for path in icons:
+            shutil.copyfile(path, staged / path.name)
+        check_standalone_archive(staged, plistlib.loads((staged / 'Info.plist').read_bytes()), metadata, gen)
     artifacts = root / 'artifacts'
     artifacts.mkdir()
-    kind = 'local-game' if framework else 'shell-only'
+    kind = 'standalone-slim' if standalone else 'local-game' if framework else 'shell-only'
     ipa = artifacts / f'NX2Apple-{profile}-{kind}-unsigned.ipa'
     command('zip', '-qry', ipa, 'Payload', cwd=payload.parent)
     command('unzip', '-tq', ipa)

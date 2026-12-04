@@ -37,6 +37,7 @@ enum ShellLayout: Equatable {
 /// All game effects are supplied by the host through actions.
 public struct LibraryView: View {
     public let games: [GameDetail]
+    private let standaloneGameID: String?
     public let activityLog: ActivityLogSnapshot
     public let controllers: [ControllerInfo]
     public let globalPadMap: PadMap
@@ -128,9 +129,10 @@ public struct LibraryView: View {
                 notice: String? = nil, noticeTitle: String = "NX2Apple", noticeDismissTitle: String = "OK",
                 onDismissNotice: @escaping () -> Void = {},
                 onModalPresentedChange: ((Bool) -> Void)? = nil,
-                activityLog: ActivityLogSnapshot = .empty, initialActivityLogOpen: Bool = false) {
+                activityLog: ActivityLogSnapshot = .empty, initialActivityLogOpen: Bool = false, standaloneGameID: String? = nil) {
         ShellPalette.configureNativeAppearance()
         self.games = games
+        self.standaloneGameID = standaloneGameID
         self.activityLog = activityLog
         self.controllers = controllers
         self.globalPadMap = globalPadMap
@@ -451,7 +453,7 @@ public struct LibraryView: View {
                 Form {
                     if !horizontalDivision {
                         Section {
-                            PaneBanner(game: selected.game, width: width)
+                            PaneBanner(game: selected.game, width: width, largeArtwork: selected.id == standaloneGameID)
                                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { settingsHeroHeight = $0 }
                                 .listRowBackground(Color.clear)
                                 .listRowSeparator(.hidden)

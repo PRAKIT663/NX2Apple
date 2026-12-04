@@ -65,6 +65,55 @@ class ShellIconsTests(unittest.TestCase):
             self.assertIn('CFBundleIconFiles: [AppIcon60x60, AppIcon76x76, AppIcon83.5x83.5]', text)
             self.assertIn('UIApplicationSceneManifest:', text)
 
+    def test_standalone_replaces_composer_with_the_extracted_game_image_on_every_runner(self):
+        try:
+            from PIL import Image
+        except ImportError:
+            self.skipTest('install tools/requirements-ipa.txt for game icon tests')
+        for suffix, mode in (('jpg', 'RGB'), ('png', 'RGBA')):
+            with self.subTest(suffix=suffix), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                source = root / f'icon.{suffix}'
+                color = (220, 32, 70) if mode == 'RGB' else (220, 32, 70, 255)
+                Image.new(mode, (256, 192), color).save(source)
+                spec = root / 'project.yml'
+                spec.write_text((ROOT / 'frontend-ios/Shell/project-shell.yml').read_text())
+                with mock.patch.object(icons, 'has_ios_runtime', return_value=True) as runtime:
+                    self.assertTrue(icons.prepare_icons(spec, root / 'unused-stock-package', source))
+                    runtime.assert_not_called()
+                text = spec.read_text()
+                self.assertNotIn('AppIcon.icon', text)
+                self.assertNotIn('ASSETCATALOG_COMPILER_APPICON_NAME:', text)
+                self.assertIn('COMPRESS_PNG_FILES: NO', text)
+                self.assertIn('CFBundleIconFiles: [' + ', '.join(icons.IPAD_ICON_NAMES) + ']', text)
+                asset = root / 'Gen/Assets.xcassets/AppIcon.appiconset'
+                info = json.loads((asset / 'Contents.json').read_text())
+                self.assertEqual(info['images'][0]['size'], '1024x1024')
+                files = {asset / info['images'][0]['filename']: 1024}
+                files.update({root / 'Gen/LegacyIcons' / name: size for name, size in icons.GAME_ICONS.items()})
+                for path, size in files.items():
+                    with Image.open(path) as rendered:
+                        self.assertEqual((rendered.format, rendered.mode, rendered.size), ('PNG', 'RGB', (size, size)))
+                        for a, b in zip(rendered.getpixel((size // 2, size // 2)), color[:3]):
+                            self.assertLessEqual(abs(a - b), 3)
+
+    def test_invalid_standalone_icon_is_not_replaced_by_the_stock_icon(self):
+        try:
+            import PIL
+        except ImportError:
+            self.skipTest('install tools/requirements-ipa.txt for game icon tests')
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            spec = root / 'project.yml'
+            spec.write_text((ROOT / 'frontend-ios/Shell/project-shell.yml').read_text())
+            original = spec.read_text()
+            bad = root / 'icon.png'
+            bad.write_bytes(b'not an image')
+            with self.assertRaises(OSError):
+                icons.prepare_icons(spec, ROOT / 'frontend-ios', bad)
+            self.assertEqual(spec.read_text(), original)
+            self.assertFalse((root / 'Gen/LegacyIcons').exists())
+
     @unittest.skipUnless(sys.platform == 'darwin', 'PNG resizing uses macOS sips')
     def test_static_icons_are_real_pngs_at_device_icon_sizes(self):
         with tempfile.TemporaryDirectory() as temp:

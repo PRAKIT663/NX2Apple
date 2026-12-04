@@ -208,14 +208,13 @@ def build(profile, work, output, urls, password):
         if any((root / 'work' / 'aoc').glob('*.img')):
             raise PrivateBuildError('This single-image IPA build does not support add-on content.')
         image = matching_image(root / 'work', manifest)
-        print('Preparing the matching RomFS image and slim IPA...', flush=True)
+        print('Preparing the matching RomFS image and standalone game identity...', flush=True)
         ipa.prepare_device_data(root, framework.parent, manifest, image, consume_image=True)
         # Keep the archive log on the runner too: Actions logs are public on
         # public repositories, and must not expose game or extracted data.
         with (work / 'shell.log').open('w') as log:
-            path = ipa.archive_shell(profile, root, framework, log=log)
+            path = ipa.archive_shell(profile, root, framework, standalone=True, log=log)
         check_slim_ipa(path, framework)
-        path.rename(path.with_name(f'NX2Apple-{profile}-standalone-slim-unsigned.ipa'))
         # Free extracted versions, seeds, Xcode archives and staging copies
         # before encryption needs space for the two final ZIP files.
         for item in root.iterdir():
@@ -260,7 +259,7 @@ def main():
         ipa.require_tools()
         build(args.profile, work, output, urls, password)
         return 0
-    except PrivateBuildError as exc:
+    except (PrivateBuildError, ipa.StandaloneIdentityError) as exc:
         print(f'Game build failed: {exc}', file=sys.stderr)
     except (OSError, ValueError, KeyError, StopIteration, subprocess.CalledProcessError, zipfile.BadZipFile):
         # Do not emit arbitrary errors from tools processing the private inputs.

@@ -5,10 +5,27 @@ import SwiftUI
 struct PaneBanner: View {
     let game: GameTile
     let width: CGFloat
+    var largeArtwork = false
     var body: some View {
         let hasBanner = game.banner != nil && game.icon == nil
         let bannerHeight = hasBanner ? min(max(0, width) * 9 / 16, 176) : 0
-        if hasBanner, let banner = game.banner {
+        if largeArtwork {
+            // A standalone has a dedicated hero. Keep the extracted square
+            // icon whole and in colour, including before RomFS is imported.
+            // Leave room for the Form's horizontal insets and give wide
+            // artwork enough space to remain prominent without cropping.
+            let side = min(max(0, width - 40), 320)
+            VStack(alignment: .leading, spacing: 14) {
+                CoverThumbnail(game: game, showsShadow: false, dimUnavailable: false)
+                    .frame(width: side, height: side)
+                    .frame(maxWidth: .infinity)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(game.title)
+                    .accessibilityIdentifier("detail.standaloneArtwork")
+                words(title: game.title).fixedSize(horizontal: false, vertical: true)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        } else if hasBanner, let banner = game.banner {
             VStack(alignment: .leading, spacing: 10) {
                 ZStack(alignment: .bottom) {
                     Image(decorative: banner.image, scale: 1)
@@ -72,6 +89,7 @@ struct CoverThumbnail: View {
     let game: GameTile
     var showsShadow = true
     var cornerRadius: CGFloat = 18
+    var dimUnavailable = true
     var body: some View {
         Group {
             if let icon = game.icon {
@@ -82,7 +100,7 @@ struct CoverThumbnail: View {
                 PlaceholderArt(title: game.title, seed: game.id)
             }
         }
-        .saturation(game.state == .playable ? 1 : 0)
+        .saturation(!dimUnavailable || game.state == .playable ? 1 : 0)
         .clipShape(RoundedRectangle(cornerRadius: cornerRadius))
         .overlay(RoundedRectangle(cornerRadius: cornerRadius).strokeBorder(.white.opacity(0.14)))
         .shadow(color: showsShadow ? .black.opacity(0.4) : .clear, radius: 16, y: 6)

@@ -82,7 +82,84 @@ class LocalGame(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'own host'):
             ipa.manifest_for(self.framework)
 
+    def test_standalone_identity_uses_the_exact_title_and_icon_not_the_profile(self):
+        fixture_name = 'Fixture: 日本語 & "ไทย"'
+        icon = self.framework / 'icon.png'
+        icon.write_bytes(b'synthetic icon')
+        (self.framework / 'game.manifest.json').write_text(json.dumps(dict(self.manifest, name=fixture_name)))
+        metadata, source = ipa.standalone_identity(self.framework)
+        self.assertEqual(source, icon)
+        self.assertEqual(metadata, {
+            'CFBundleDisplayName': fixture_name,
+            'CFBundleName': fixture_name,
+            'CFBundleIdentifier': 'com.nx2apple.game.' + self.title.lower(),
+            'DMStandaloneTitleID': self.title,
+        })
+        # A different title can coexist with the first app.
+        other = '0100000000000001'
+        other_fw = self.root / f'DmGame{other}.framework'
+        shutil.copytree(self.framework, other_fw)
+        (other_fw / self.framework.stem).rename(other_fw / other_fw.stem)
+        (other_fw / 'Info.plist').write_bytes(plistlib.dumps({
+            'CFBundleExecutable': other_fw.stem, 'MinimumOSVersion': '26.0'}))
+        (other_fw / 'game.manifest.json').write_text(json.dumps(dict(
+            self.manifest, name=fixture_name, title_id=other, framework=other_fw.name,
+            framework_executable=other_fw.stem)))
+        self.assertNotEqual(ipa.standalone_identity(other_fw)[0]['CFBundleIdentifier'],
+                            metadata['CFBundleIdentifier'])
+        icon.rename(self.framework / 'icon.jpg')
+        self.assertEqual(ipa.standalone_identity(self.framework)[1].name, 'icon.jpg')
+
+    def test_standalone_never_falls_back_to_nx_branding(self):
+        for name in ('', '  ', 'game\nother', '$(PRODUCT_NAME)', '${DM_SHELL_NAME}', None):
+            with self.subTest(name=name):
+                (self.framework / 'game.manifest.json').write_text(json.dumps(dict(self.manifest, name=name)))
+                with self.assertRaisesRegex(ipa.StandaloneIdentityError, 'invalid game name'):
+                    ipa.standalone_identity(self.framework)
+        (self.framework / 'game.manifest.json').write_text(json.dumps(dict(self.manifest, name='Valid Fixture')))
+        with self.assertRaisesRegex(ipa.StandaloneIdentityError, 'No game icon'):
+            ipa.standalone_identity(self.framework)
+
+    def test_archive_rejects_missing_or_replaced_game_icons_and_identity(self):
+        from PIL import Image, PngImagePlugin
+
+        gen = self.root / 'Gen'
+        icons = gen / 'LegacyIcons'
+        icons.mkdir(parents=True)
+        app = self.root / 'app'
+        app.mkdir()
+        metadata = {'CFBundleDisplayName': 'Fixture', 'CFBundleIdentifier': 'com.nx2apple.game.' + self.title}
+        primary = {'CFBundlePrimaryIcon': {'CFBundleIconFiles': ['AppIcon60x60']}}
+        info = dict(metadata, CFBundleIcons=primary, **{'CFBundleIcons~ipad': primary})
+        (gen / 'Info.plist').write_bytes(plistlib.dumps(info))
+        resource = 'AppIcon60x60@3x.png'
+        artwork = Image.new('RGB', (180, 180), (30, 180, 90))
+        text = PngImagePlugin.PngInfo()
+        text.add_text('fixture', 'transient PNG metadata')
+        artwork.save(icons / resource, pnginfo=text, compress_level=1)
+        # Model Xcode's copypng stripping text and re-encoding the same image.
+        artwork.save(app / resource, compress_level=9)
+        self.assertNotEqual((icons / resource).read_bytes(), (app / resource).read_bytes())
+        ipa.check_standalone_archive(app, info, metadata, gen)
+        with self.assertRaisesRegex(ipa.StandaloneIdentityError, 'game identity'):
+            ipa.check_standalone_archive(app, dict(info, CFBundleDisplayName='NX2Apple'), metadata, gen)
+        with self.assertRaisesRegex(ipa.StandaloneIdentityError, 'declare the game icons'):
+            ipa.check_standalone_archive(app, dict(info, CFBundleIcons={}), metadata, gen)
+        for image in (Image.new('RGB', (180, 180), (180, 30, 90)),
+                      Image.new('RGB', (120, 120), (30, 180, 90)),
+                      Image.new('RGBA', (180, 180), (30, 180, 90, 0))):
+            image.save(app / resource)
+            with self.assertRaisesRegex(ipa.StandaloneIdentityError, 'icon resources'):
+                ipa.check_standalone_archive(app, info, metadata, gen)
+        (app / resource).write_bytes(b'not a PNG')
+        with self.assertRaisesRegex(ipa.StandaloneIdentityError, 'icon resources'):
+            ipa.check_standalone_archive(app, info, metadata, gen)
+        (app / resource).unlink()
+        with self.assertRaisesRegex(ipa.StandaloneIdentityError, 'icon resources'):
+            ipa.check_standalone_archive(app, info, metadata, gen)
+
     def test_archive_contains_only_the_requested_framework(self):
+        from PIL import Image
         real_run = ipa.run
 
         def commands(*args, env=None, cwd=None, capture=False, log=None):
@@ -93,6 +170,15 @@ class LocalGame(unittest.TestCase):
                 gen = Path(env['SHELL_DIR']) / 'Gen'
                 gen.mkdir(parents=True)
                 (gen / 'DmShell.entitlements').touch()
+                if env.get('DM_SHELL_ICON'):
+                    self.assertEqual(Path(env['DM_SHELL_ICON']), self.framework / 'icon.png')
+                    self.assertEqual(env['DM_BUNDLE_ID'], 'com.nx2apple.game.' + self.title)
+                    self.assertEqual(env['DM_SHELL_NAME'], 'NX2Apple')
+                    primary = {'CFBundlePrimaryIcon': {'CFBundleIconFiles': ['AppIcon60x60']}}
+                    info = {'CFBundleIcons': primary, 'CFBundleIcons~ipad': primary}
+                    (gen / 'Info.plist').write_bytes(plistlib.dumps(info))
+                    (gen / 'LegacyIcons').mkdir()
+                    Image.new('RGB', (180, 180), (30, 180, 90)).save(gen / 'LegacyIcons/AppIcon60x60@3x.png')
             elif name == 'xcodebuild':
                 # Keep LTO for the independent shell, not the game framework.
                 self.assertIn('LLVM_LTO=YES', args)
@@ -101,7 +187,18 @@ class LocalGame(unittest.TestCase):
                 app = archive / 'Products/Applications/DmShell.app'
                 app.mkdir(parents=True)
                 (app / 'DmShell').write_bytes(b'synthetic shell')
-                (app / 'Info.plist').write_bytes(plistlib.dumps({'MinimumOSVersion': '26.0'}))
+                info = {'MinimumOSVersion': '26.0'}
+                if env.get('DM_SHELL_ICON'):
+                    gen = Path(env['SHELL_DIR']) / 'Gen'
+                    info.update(plistlib.loads((gen / 'Info.plist').read_bytes()))
+                    self.assertEqual(info['CFBundleDisplayName'], 'Fixture & Game')
+                    self.assertEqual(info['DMStandaloneTitleID'], self.title)
+                    for icon in (gen / 'LegacyIcons').iterdir():
+                        # Simulate Xcode emitting a device PNG encoding that
+                        # Pillow cannot read. Only the unsigned staged payload
+                        # should be repaired from the known generated source.
+                        (app / icon.name).write_bytes(b'fixture device-encoded PNG')
+                (app / 'Info.plist').write_bytes(plistlib.dumps(info))
                 if env['DM_SHELL_FRAMEWORKS']:
                     shutil.copytree(self.framework, app / 'Frameworks' / self.framework.name)
             elif name == 'ditto':
@@ -112,13 +209,16 @@ class LocalGame(unittest.TestCase):
 
         if not shutil.which('zip') or not shutil.which('unzip'):
             self.skipTest('zip and unzip required')
+        (self.framework / 'game.manifest.json').write_text(json.dumps(dict(self.manifest, name='Fixture & Game')))
+        (self.framework / 'icon.png').write_bytes(b'synthetic game icon')
         with patch.object(ipa, 'run', side_effect=commands):
-            for framework, kind in ((None, 'shell-only'), (self.framework, 'local-game')):
+            for framework, kind in ((None, 'shell-only'), (self.framework, 'local-game'),
+                                    (self.framework, 'standalone-slim')):
                 with self.subTest(kind=kind):
                     log_path = self.root / f'{kind}.log'
                     with log_path.open('w') as log:
                         out = ipa.archive_shell('A16_Optimized', self.root / kind, framework,
-                                                log=log if framework else None)
+                                                standalone=kind == 'standalone-slim', log=log if framework else None)
                     self.assertEqual('synthetic archive stage' in log_path.read_text(), framework is not None)
                     self.assertIn(kind, out.name)
                     with zipfile.ZipFile(out) as archive:
@@ -126,6 +226,14 @@ class LocalGame(unittest.TestCase):
                         self.assertIn('Payload/DmShell.app/DmShell', names)
                         self.assertEqual(any(n.startswith('Payload/DmShell.app/Frameworks/') for n in names),
                                          framework is not None)
+                        info = plistlib.loads(archive.read('Payload/DmShell.app/Info.plist'))
+                        if kind == 'standalone-slim':
+                            self.assertEqual(info['CFBundleDisplayName'], 'Fixture & Game')
+                            self.assertEqual(info['CFBundleIdentifier'], 'com.nx2apple.game.' + self.title)
+                            with Image.open(io.BytesIO(archive.read('Payload/DmShell.app/AppIcon60x60@3x.png'))) as icon:
+                                self.assertEqual((icon.size, icon.getpixel((90, 90))), ((180, 180), (30, 180, 90)))
+                        else:
+                            self.assertNotIn('DMStandaloneTitleID', info)
                     self.assertTrue((out.parent / 'Runtime.entitlements').is_file())
 
     def test_real_game_inputs_refused_in_actions(self):
@@ -370,12 +478,13 @@ class PrivateGame(unittest.TestCase):
             image.rename(target)
             return target
 
-        def archive(profile, root, framework, *, log=None):
+        def archive(profile, root, framework, *, standalone=False, log=None):
+            self.assertTrue(standalone)
             self.assertIsNotNone(log)
             self.assertFalse((work / 'inputs').exists(), 'delete downloaded inputs before archiving')
             artifacts = root / 'artifacts'
             artifacts.mkdir()
-            path = artifacts / 'fixture.ipa'
+            path = artifacts / f'NX2Apple-{profile}-standalone-slim-unsigned.ipa'
             with zipfile.ZipFile(path, 'w') as zip:
                 zip.writestr(f'Payload/DmShell.app/Frameworks/{framework.name}/{framework.stem}', b'fixture')
             (artifacts / 'Runtime.entitlements').touch()

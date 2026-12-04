@@ -4,6 +4,17 @@ import ShellUI
 @testable import ShellHost
 
 @Suite struct CatalogueStateTests {
+    @Test @MainActor func standaloneStartupSelectsOnlyTheNamedTitle() throws {
+        let box = try Sandbox()
+        try box.giveAppData()
+        let model = ShellHostModel(config: box.config())
+        let games = model.details
+        #expect(ShellHostView.standaloneSelection(Fixtures.orbit, in: games) == Fixtures.orbit)
+        #expect(ShellHostView.standaloneSelection(Fixtures.chain, in: games) == Fixtures.chain)
+        #expect(ShellHostView.standaloneSelection("FFFFFFFFFFFFFFFF", in: games) == nil)
+        #expect(ShellHostView.standaloneSelection(nil, in: games) == nil)
+    }
+
     @Test func scansEveryBundleAndKeepsTheBrokenOnes() throws {
         let entries = GameCatalogue.scan(root: Fixtures.gamesURL)
         #expect(entries.count == 8)
