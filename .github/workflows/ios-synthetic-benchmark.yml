@@ -50,7 +50,7 @@ jobs:
           PY
             plutil -lint "$app/Info.plist"
             file "$app/SyntheticBench"
-            xcrun lipo -verify_arch arm64 "$app/SyntheticBench"
+            xcrun lipo "$app/SyntheticBench" -verify_arch arm64
             (cd "$stage" && zip -qr "$out/SyntheticBench-${profile}-unsigned.ipa" Payload)
             unzip -tq "$out/SyntheticBench-${profile}-unsigned.ipa"
             rm -rf "$stage"
