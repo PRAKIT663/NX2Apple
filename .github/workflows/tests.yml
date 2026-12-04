@@ -534,7 +534,7 @@ jobs:
           "$python" -m unittest -v tools/tests/test_shell_build.py tools/tests/test_shell_icons.py tools/tests/test_seg_snap.py 2>&1 | tee logs/shell-build.log
       - name: Verify standalone game startup on an available iPhone Simulator
         if: ${{ !cancelled() && steps.sync.outcome == 'success' }}
-        timeout-minutes: 15
+        timeout-minutes: 35
         working-directory: .
         run: |
           set -euo pipefail
@@ -559,10 +559,24 @@ jobs:
             echo 'Skipped: no available iPhone simulator running iOS 26 or later.'
             exit 0
           fi
-          xcodebuild -project frontend-ios/Demo/ShellDemo.xcodeproj -scheme ShellDemo \
-            -destination "platform=iOS Simulator,id=$device" -derivedDataPath "$RUNNER_TEMP/nx-standalone-ui" \
-            -only-testing:ShellDemoUITests/ShellHostUITests/testStandaloneStartsOnTheNamedGameDetailWithPlay \
-            -parallel-testing-enabled NO test 2>&1 | tee logs/standalone-ui.log
+          # Start and wait for iOS services before XCTest tries to attach to the app.
+          xcrun simctl bootstatus "$device" -b
+          run_ui_test() {
+            xcodebuild -project frontend-ios/Demo/ShellDemo.xcodeproj -scheme ShellDemo \
+              -destination "platform=iOS Simulator,id=$device" -derivedDataPath "$RUNNER_TEMP/nx-standalone-ui" \
+              -only-testing:ShellDemoUITests/ShellHostUITests/testStandaloneStartsOnTheNamedGameDetailWithPlay \
+              -parallel-testing-enabled NO test 2>&1 | tee "$1"
+          }
+          if ! run_ui_test logs/standalone-ui.log; then
+            # Retry only the observed Simulator infrastructure initialization error.
+            # Assertion failures and other failures remain red.
+            if ! grep -Fq 'Timed out waiting for AX loaded notification' logs/standalone-ui.log; then
+              exit 1
+            fi
+            xcrun simctl shutdown "$device"
+            xcrun simctl bootstatus "$device" -b
+            run_ui_test logs/standalone-ui-retry.log
+          fi
       - name: Compile and link the integrated generic iOS runtime kit
         if: ${{ !cancelled() && steps.sync.outcome == 'success' }}
         working-directory: .

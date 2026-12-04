@@ -121,6 +121,8 @@ class LocalGame(unittest.TestCase):
             ipa.standalone_identity(self.framework)
 
     def test_archive_rejects_missing_or_replaced_game_icons_and_identity(self):
+        from PIL import Image, PngImagePlugin
+
         gen = self.root / 'Gen'
         icons = gen / 'LegacyIcons'
         icons.mkdir(parents=True)
@@ -131,14 +133,25 @@ class LocalGame(unittest.TestCase):
         info = dict(metadata, CFBundleIcons=primary, **{'CFBundleIcons~ipad': primary})
         (gen / 'Info.plist').write_bytes(plistlib.dumps(info))
         resource = 'AppIcon60x60@3x.png'
-        (icons / resource).write_bytes(b'fixture pixels')
-        (app / resource).write_bytes(b'fixture pixels')
+        artwork = Image.new('RGB', (180, 180), (30, 180, 90))
+        text = PngImagePlugin.PngInfo()
+        text.add_text('fixture', 'transient PNG metadata')
+        artwork.save(icons / resource, pnginfo=text, compress_level=1)
+        # Model Xcode's copypng stripping text and re-encoding the same image.
+        artwork.save(app / resource, compress_level=9)
+        self.assertNotEqual((icons / resource).read_bytes(), (app / resource).read_bytes())
         ipa.check_standalone_archive(app, info, metadata, gen)
         with self.assertRaisesRegex(ipa.StandaloneIdentityError, 'game identity'):
             ipa.check_standalone_archive(app, dict(info, CFBundleDisplayName='NX2Apple'), metadata, gen)
         with self.assertRaisesRegex(ipa.StandaloneIdentityError, 'declare the game icons'):
             ipa.check_standalone_archive(app, dict(info, CFBundleIcons={}), metadata, gen)
-        (app / resource).write_bytes(b'wrong pixels')
+        for image in (Image.new('RGB', (180, 180), (180, 30, 90)),
+                      Image.new('RGB', (120, 120), (30, 180, 90)),
+                      Image.new('RGBA', (180, 180), (30, 180, 90, 0))):
+            image.save(app / resource)
+            with self.assertRaisesRegex(ipa.StandaloneIdentityError, 'icon resources'):
+                ipa.check_standalone_archive(app, info, metadata, gen)
+        (app / resource).write_bytes(b'not a PNG')
         with self.assertRaisesRegex(ipa.StandaloneIdentityError, 'icon resources'):
             ipa.check_standalone_archive(app, info, metadata, gen)
         (app / resource).unlink()
@@ -146,6 +159,7 @@ class LocalGame(unittest.TestCase):
             ipa.check_standalone_archive(app, info, metadata, gen)
 
     def test_archive_contains_only_the_requested_framework(self):
+        from PIL import Image
         real_run = ipa.run
 
         def commands(*args, env=None, cwd=None, capture=False, log=None):
@@ -164,7 +178,7 @@ class LocalGame(unittest.TestCase):
                     info = {'CFBundleIcons': primary, 'CFBundleIcons~ipad': primary}
                     (gen / 'Info.plist').write_bytes(plistlib.dumps(info))
                     (gen / 'LegacyIcons').mkdir()
-                    (gen / 'LegacyIcons/AppIcon60x60@3x.png').write_bytes(b'synthetic game icon')
+                    Image.new('RGB', (180, 180), (30, 180, 90)).save(gen / 'LegacyIcons/AppIcon60x60@3x.png')
             elif name == 'xcodebuild':
                 # Keep LTO for the independent shell, not the game framework.
                 self.assertIn('LLVM_LTO=YES', args)
@@ -213,7 +227,8 @@ class LocalGame(unittest.TestCase):
                         if kind == 'standalone-slim':
                             self.assertEqual(info['CFBundleDisplayName'], 'Fixture & Game')
                             self.assertEqual(info['CFBundleIdentifier'], 'com.nx2apple.game.' + self.title)
-                            self.assertEqual(archive.read('Payload/DmShell.app/AppIcon60x60@3x.png'), b'synthetic game icon')
+                            with Image.open(io.BytesIO(archive.read('Payload/DmShell.app/AppIcon60x60@3x.png'))) as icon:
+                                self.assertEqual((icon.size, icon.getpixel((90, 90))), ((180, 180), (30, 180, 90)))
                         else:
                             self.assertNotIn('DMStandaloneTitleID', info)
                     self.assertTrue((out.parent / 'Runtime.entitlements').is_file())

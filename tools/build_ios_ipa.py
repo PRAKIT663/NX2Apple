@@ -138,9 +138,23 @@ def check_standalone_archive(app, info, metadata, gen):
             raise StandaloneIdentityError('The archived app does not declare the game icons.')
     icons = list((gen / 'LegacyIcons').glob('AppIcon*.png'))
     if (not icons or (app / 'Assets.car').exists()
-            or {path.name for path in app.glob('AppIcon*.png')} != {path.name for path in icons}
-            or any((app / path.name).read_bytes() != path.read_bytes() for path in icons)):
+            or {path.name for path in app.glob('AppIcon*.png')} != {path.name for path in icons}):
         raise StandaloneIdentityError('The archived app does not contain the generated game icon resources.')
+    # Xcode's copypng may strip text chunks or rewrite lossless PNG encoding
+    # even with COMPRESS_PNG_FILES=NO. Compare the actual opaque pixels, not
+    # the container bytes, while still rejecting substitutions and bad files.
+    from PIL import Image
+    for path in icons:
+        try:
+            with Image.open(path, formats=('PNG',)) as source, Image.open(app / path.name, formats=('PNG',)) as actual:
+                if (source.size != actual.size
+                        or source.mode != 'RGB'
+                        or actual.mode not in ('RGB', 'RGBA')
+                        or getattr(actual, 'n_frames', 1) != 1
+                        or source.convert('RGBA').tobytes() != actual.convert('RGBA').tobytes()):
+                    raise ValueError('icon pixels or format differ')
+        except (OSError, ValueError) as exc:
+            raise StandaloneIdentityError(f'The archived app does not contain the generated game icon resources: {path.name}.') from exc
 
 
 def validate_resolved_flags(settings, profile):
