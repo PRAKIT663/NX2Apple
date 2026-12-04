@@ -46,10 +46,18 @@ jobs:
           test -f engine/dm/games/010075101EF84000/game.tsv
           while read -r patch || test -n "$patch"; do
             case "$patch" in *.patch) ;; *) continue ;; esac
-            git -C engine apply --allow-empty --include='dm/ios/Sources/*' --include='dm/games/*.py' --include='dm/games/*/game.tsv' --include='dm/games/settings.tsv' ../baseline/patches/"$patch"
+            git -C engine apply --allow-empty --include='dm/ios/project-framework.yml' --include='dm/ios/tests/test_framework_link.py' --include='dm/ios/Sources/*' --include='dm/games/*.py' --include='dm/games/*/game.tsv' --include='dm/games/settings.tsv' ../baseline/patches/"$patch"
           done < baseline/patches/series
           for source in dm/ios/Sources/front_ios.m dm/ios/Sources/DmGamepad.m dm/ios/Sources/GameMenu.swift dm/games/settings.tsv; do
             test -f "engine/$source"
           done
       - name: Test native input, controls and settings with synthetic fixtures
         run: python3 -m unittest -v tools.tests.test_ios_runtime_kit
+      - name: Check core CPU and LTO overlays against the maintained framework sources
+        run: |
+          set -euo pipefail
+          for patch in patches/0083-ios-framework-*.patch patches/0084-ios-tests-*.patch patches/0085-ios-framework-*.patch; do
+            git -C engine apply --check "../$patch"
+            git -C engine apply "../$patch"
+          done
+          python3 -m py_compile engine/dm/ios/tests/test_framework_link.py
