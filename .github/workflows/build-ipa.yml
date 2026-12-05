@@ -135,7 +135,7 @@ jobs:
           game=dm/games/010075101EF84000
           mkdir -p "engine/$game"
           cp "stray-profile/$game/"*.tsv "engine/$game/"
-          printf '\nios_texture_mip_skip\t1\n' >> "engine/$game/game.tsv"
+          printf '\nios_texture_mip_skip\t1\npad_layout\tfull\n' >> "engine/$game/game.tsv"
           git -C engine apply --include=dm/games/settings.py ../.github/engine-preflight/maintained/stray-ios-textures.patch
           profile="$RUNNER_TEMP/stray-runtime-profile.tsv"
           python3 engine/dm/games/game.py profile 010075101EF84000 "$profile"
@@ -147,6 +147,9 @@ jobs:
                       if line and not line.startswith('#'))
           if (rows.get('title_id'), rows.get('modules')) != ('010075101EF84000', 'main subsdk0 sdk'):
               raise SystemExit('Stray profile identity or module order failed validation.')
+
+          if rows.get('pad_layout') != '1':
+              raise SystemExit('Stray requires the full iOS touch layout with a right stick.')
           PY
 
       - name: Validate and install the original runtime controls and performance kit

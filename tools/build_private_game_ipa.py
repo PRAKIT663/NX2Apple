@@ -6,6 +6,7 @@ The regular local-game and shell packager entry points retain their existing gua
 """
 import argparse
 import os
+import re
 from pathlib import Path, PurePosixPath
 import shutil
 import subprocess
@@ -203,6 +204,13 @@ def report_framework_failure(log_path, exc):
     }
     category = next((label for label, markers in categories.items()
                      if any(marker in final for marker in markers)), 'unclassified')
+    if b'the split shader tables differ from game profile' in tail:
+        category = 'shader reference mismatch'
+        for line in lines:
+            match = re.fullmatch(rb'(shader_map\.tsv|shader_facts\.tsv|shader_pairs\.tsv): ([0-9,]+) row\(s\) only in the profile, ([0-9,]+) only in the split', line)
+            if match:
+                table, reference, generated = (part.decode('ascii') for part in match.groups())
+                print(f'Shader comparison: {table}, reference-only={reference}, generated-only={generated}', flush=True)
     if category == 'missing file or executable':
         for table in (b'shader_map.tsv', b'shader_facts.tsv', b'shader_pairs.tsv'):
             if final.rstrip(b"'\": ").endswith(b'/' + table):
