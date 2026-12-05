@@ -204,6 +204,8 @@ def build(profile, work, output, urls, password):
         # this log private on the runner and discard it with the work directory.
         with (work / 'framework.log').open('w') as log:
             framework, manifest = ipa.compile_game_framework(profile, root, *inputs, log=log)
+        if manifest['title_id'].upper() != '0100ABF02A89C000':
+            raise PrivateBuildError('The selected package does not match Easy Fishing Simulator.')
         shutil.rmtree(work / 'inputs')
         if any((root / 'work' / 'aoc').glob('*.img')):
             raise PrivateBuildError('This single-image IPA build does not support add-on content.')

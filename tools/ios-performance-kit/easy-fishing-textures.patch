@@ -1,0 +1,10 @@
+diff --git a/dm/games/settings.py b/dm/games/settings.py
+--- a/dm/games/settings.py
++++ b/dm/games/settings.py
+@@ -119,3 +119,6 @@
+         if not shown(cond, n): continue
++        if (platform == 'ios' and g.id.upper() == '0100ABF02A89C000'
++                and var == 'DM_NVN_TEX_MIP_SKIP'):
++            default = '1'
+         s = {'env': var, 'kind': kind, 'section': section, 'label': label, 'note': note, 'default': value(default, n), **m}
+         if var == 'DM_RENDER_SCALE' and base: s['base'] = base   # the render scale in pixels, for the console mode chosen
