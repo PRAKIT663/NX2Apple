@@ -1,0 +1,20 @@
+diff --git a/dm/games/010075101EF84000/game.tsv b/dm/games/010075101EF84000/game.tsv
+--- a/dm/games/010075101EF84000/game.tsv
++++ b/dm/games/010075101EF84000/game.tsv
+@@ -33,6 +33,7 @@
+ 
+ # ---- Graphics ----
+ # The game sets near-zero NVN depth. The pipeline bases use the main0_z entry point.
+ depth_mode	zero
++ios_texture_mip_skip	1
+ # The shared Unreal limiter sets the engine's fixed rate and its NVN present interval.
+ fps_target	60
+diff --git a/dm/games/settings.py b/dm/games/settings.py
+--- a/dm/games/settings.py
++++ b/dm/games/settings.py
+@@ -120,3 +120,5 @@
+         if not shown(cond, n): continue
++        if platform == 'ios' and var == 'DM_NVN_TEX_MIP_SKIP':
++            default = g.get('ios_texture_mip_skip', default)
+         s = {'env': var, 'kind': kind, 'section': section, 'label': label, 'note': note, 'default': value(default, n), **m}
+         if var == 'DM_RENDER_SCALE' and base: s['base'] = base   # the render scale in pixels, for the console mode chosen

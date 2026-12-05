@@ -114,6 +114,7 @@ jobs:
           game=dm/games/010075101EF84000
           mkdir -p "engine/$game"
           cp "stray-profile/$game/game.tsv" "stray-profile/$game/pso_manifest.tsv" "engine/$game/"
+          git -C engine apply ../.github/engine-preflight/maintained/stray-ios-textures.patch
           profile="$RUNNER_TEMP/stray-runtime-profile.tsv"
           python3 engine/dm/games/game.py profile 010075101EF84000 "$profile"
           python3 - "$profile" <<'PY'
@@ -132,6 +133,18 @@ jobs:
           python3 -m unittest -v tools/tests/test_ios_runtime_kit.py
           python3 tools/ios-performance-kit/install.py --engine engine \
             --performance "$RUNTIME_PERFORMANCE" --theme "$TOUCH_THEME"
+
+      - name: Check the Stray iOS texture choices before starting the game build
+        if: steps.mode.outputs.game == 'true' && github.ref == 'refs/heads/experiment/stray-upstream-compat'
+        run: |
+          GFXAPI=nvn SETTINGS_PLATFORM=ios python3 engine/dm/games/settings.py 010075101EF84000 "$RUNNER_TEMP" "$RUNNER_TEMP/absent.nacp" "$RUNNER_TEMP/stray-launcher.json"
+          python3 - "$RUNNER_TEMP/stray-launcher.json" <<'PY'
+          import json, sys
+          from pathlib import Path
+          settings = json.loads(Path(sys.argv[1]).read_text())['settings']
+          quality, = (s for s in settings if s['env'] == 'DM_NVN_TEX_MIP_SKIP')
+          assert quality['default'] == '1' and [v for v, _ in quality['options']] == ['0', '1', '2']
+          PY
 
       - name: Compile and link the core framework with the selected profile
         # The real DmShellGame target with a synthetic module fixture, not game
