@@ -182,6 +182,37 @@ def stage_encrypted_artifacts(profile, root, output, password):
         raise
 
 
+def report_framework_failure(log_path, exc):
+    """Emit fixed labels only. Tool errors, paths and raw log lines stay private."""
+    with log_path.open('rb') as stream:
+        stream.seek(max(0, os.fstat(stream.fileno()).st_size - 131072))
+        tail = stream.read().lower()
+    lines = [line.strip() for line in tail.splitlines() if line.strip()]
+    final = lines[-1] if lines else b''
+    categories = {
+        'disk space': (b'no space left', b'not enough space', b'not enough disk', b'insufficient space',
+                       b'insufficient disk', b'gib free', b'gb free'),
+        'package selection or version': (b'no base game', b'no update', b'title id', b'build id mismatch', b'base game'),
+        'missing build tool': (b'tools not found', b'command not found', b'no such file or directory'),
+        'Metal toolchain': (b'allow-other-metal', b'metal compiler', b'metal toolchain'),
+        'shader processing': (b'shader', b'spir-v', b'metallib'),
+        'module processing': (b'rewrite', b'fixups', b'heap check', b'address regions'),
+        'Xcode build': (b'xcodebuild', b'build failed', b'linker command failed'),
+        'input validation': (b'key generation', b'decrypt', b'invalid nca', b'corrupt', b'extract.log', b'hactool'),
+    }
+    category = next((label for label, markers in categories.items()
+                     if any(marker in final for marker in markers)), 'unclassified')
+    stages = (b'build id lookup', b'decompress nsz', b'survey: code modules', b'heap check',
+              b'address regions', b'shader split', b'ue shader decode', b'ios shaders',
+              b'pipeline prebuild', b'pipeline archive', b'prepare xcode', b'app build', b'ipa pack')
+    stage = max(stages, key=tail.rfind)
+    last_marker = stage.decode('ascii') if stage in tail else 'unavailable'
+    free_mib = shutil.disk_usage(log_path.parent).free // (1024 ** 2)
+    code = exc.returncode if isinstance(exc, subprocess.CalledProcessError) else 'n/a'
+    print(f'Framework diagnostic: category={category}, last recognized marker={last_marker}, '
+          f'exit={code}, runner free MiB={free_mib}', file=sys.stderr, flush=True)
+
+
 def build(profile, work, output, urls, password):
     """Use the existing NSP-to-framework (and seed) pipeline, then archive the slim shell."""
     if not password:
@@ -202,8 +233,16 @@ def build(profile, work, output, urls, password):
         print('Building the game seed and framework...', flush=True)
         # Raw extractor output can contain details of local keys/game files. Keep
         # this log private on the runner and discard it with the work directory.
-        with (work / 'framework.log').open('w') as log:
-            framework, manifest = ipa.compile_game_framework(profile, root, *inputs, log=log)
+        framework_log = work / 'framework.log'
+        try:
+            with framework_log.open('w') as log:
+                framework, manifest = ipa.compile_game_framework(profile, root, *inputs, log=log)
+        except (OSError, ValueError, KeyError, StopIteration, subprocess.CalledProcessError) as exc:
+            try:
+                report_framework_failure(framework_log, exc)
+            except OSError:
+                print('Framework diagnostics unavailable.', file=sys.stderr)
+            raise
         shutil.rmtree(work / 'inputs')
         if any((root / 'work' / 'aoc').glob('*.img')):
             raise PrivateBuildError('This single-image IPA build does not support add-on content.')
