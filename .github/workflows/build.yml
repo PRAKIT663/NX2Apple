@@ -85,6 +85,38 @@ jobs:
           echo "::error::No installed Xcode matches the shader lock (macOS: $expected_mac, iOS: $expected_ios)."
           exit 1
 
+      - name: Reclaim space for the MK11 packages and merged RomFS
+        if: inputs.mode == 'build' && runner.environment == 'github-hosted'
+        shell: bash
+        run: |
+          set -euo pipefail
+          # The base and patch occupied about 32 GiB in run 92. The engine then
+          # required another 38 GiB before extraction. Leave room for shaders too.
+          enough_space() {
+            python -c 'import os, shutil, sys; sys.exit(shutil.disk_usage(os.environ["RUNNER_TEMP"]).free < 80 * 2**30)'
+          }
+          df -h "$RUNNER_TEMP"
+          if enough_space; then exit 0; fi
+          selected="$(cd "${DEVELOPER_DIR:?}" && pwd -P)"
+          [[ "$selected" == /Applications/Xcode*.app/Contents/Developer ]]
+          sudo xcode-select --switch "$selected"
+          shopt -s nullglob
+          for app in /Applications/Xcode*.app; do
+            [[ ! -L "$app" && -d "$app/Contents/Developer" ]] || continue
+            [[ "$(cd "$app/Contents/Developer" && pwd -P)" != "$selected" ]] || continue
+            echo "Reclaiming unused hosted-runner toolchain: $app"
+            sudo rm -rf -- "$app"
+            if enough_space; then break; fi
+          done
+          if ! enough_space; then
+            # Simulator runtimes and Android SDKs are optional on this disposable
+            # machine. The selected Xcode and its device SDKs are needed below.
+            xcrun simctl runtime delete all || true
+            sudo rm -rf -- "$HOME/Library/Android/sdk"
+          fi
+          xcrun --sdk iphoneos metal --version
+          df -h "$RUNNER_TEMP"
+
       - name: Download the base and update for local verification
         if: inputs.mode == 'verify' || inputs.mode == 'build'
         shell: bash
@@ -149,6 +181,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          df -h "$MK11_INPUT_DIR"
           python scripts/build_ipa_from_nsp.py "$MK11_INPUT_DIR/packages" \
             -k "$MK11_INPUT_DIR/prod.keys" --title-id 0100F2200C984000 --package v1703936 \
             --romfs separate --keep-extracted --no-shader-files \
