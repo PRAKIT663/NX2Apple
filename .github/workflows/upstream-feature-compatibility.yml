@@ -37,6 +37,8 @@ jobs:
             case "$patch" in *.patch) ;; *) continue ;; esac
             git -C engine apply --allow-empty --include='dm/tools/romfs_image.py' ../baseline/patches/"$patch"
           done < baseline/patches/series
+      - name: Test online and offline Stray activation decisions
+        run: cc -std=c11 -Wall -Wextra -Werror tools/tests/stray_access.c -o "$RUNNER_TEMP/check-access" && "$RUNNER_TEMP/check-access"
       - name: Install test dependencies
         run: python3 -m pip install -r tools/requirements-ipa.txt
       - name: CPU and LTO settings, standalone identity and slim encrypted packaging with fixtures
@@ -154,6 +156,8 @@ jobs:
           settings = json.loads(Path(sys.argv[1]).read_text())['settings']
           quality, = (s for s in settings if s['env'] == 'DM_NVN_TEX_MIP_SKIP')
           assert quality['default'] == '1' and [v for v, _ in quality['options']] == ['0', '1', '2']
+          theme, = (s for s in settings if s['env'] == 'DM_TOUCH_THEME')
+          assert theme['default'] == 'ember'
           PY
           python3 - <<'PY'
           import os
@@ -181,6 +185,7 @@ jobs:
           with zipfile.ZipFile(archive) as z:
               info = plistlib.loads(z.read('Payload/DmShell.app/Info.plist'))
               assert z.read(f'Payload/DmShell.app/Frameworks/{framework.name}/{manifest["launcher"]}') == launcher.read_bytes()
+              assert b'StrayActivationController' in z.read('Payload/DmShell.app/DmShell')
               assert info['DMStandaloneTitleID'] == title
               assert info['CFBundleIdentifier'] == f'com.nx2apple.game.{title.lower()}'
               assert info['CFBundleDisplayName'] == manifest['name']

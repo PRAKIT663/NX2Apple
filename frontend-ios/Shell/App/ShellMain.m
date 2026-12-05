@@ -31,6 +31,7 @@
 #include "ShellGlue.h"
 #include "ShellSnap.h"
 #import "DmShell-Swift.h"
+#import "StrayActivationController.h"
 
 _Static_assert(DM_SHELL_GLUE_VERSION == DM_GLUE_VERSION, "DM_SHELL_GLUE_VERSION must match DM_GLUE_VERSION");
 
@@ -53,6 +54,12 @@ static const void *g_active_fbase;
 static DmFwSnap g_fw_snaps[64];
 static int g_nfw_snaps;
 static int g_boot_ok;
+static BOOL g_stray_activated;
+
+static BOOL stray_locked(void) {
+    NSString *title = [NSBundle.mainBundle objectForInfoDictionaryKey:@"DMStandaloneTitleID"];
+    return [title isEqualToString:@"010075101EF84000"] && !g_stray_activated;
+}
 
 // Orthogonal foreground/background and Bluetooth controller disconnect auto-pause state (main thread only).
 // g_engine_level tracks the exact focus tier already delivered to front_ios.m: 0 = active, 1 = resigned, 2 = suspended.
@@ -512,6 +519,7 @@ const char *dm_shell_start_game(const char *const *keys, const char *const *valu
                                 const char *executable, const char *marker, const char *log_path, const char *cwd,
                                 const char *game_id) {
     static char err[512];
+    if (stray_locked()) return "Activate Stray on this iPhone before playing.";
     if (g_boot_ok) return "A game is already running.";
     if (argc < 2 || !executable || !marker) return "The game's start arguments are incomplete.";
     char game_key[128];
@@ -634,7 +642,7 @@ static UIInterfaceOrientationMask shell_orientations(UITraitCollection *traits) 
 }
 - (BOOL)application:(UIApplication *)application openURL:(NSURL *)url options:(NSDictionary<UIApplicationOpenURLOptionsKey,id> *)options {
     (void)application; (void)options;
-    return [ShellLibrary handleOpenURL:url];
+    return !stray_locked() && [ShellLibrary handleOpenURL:url];
 }
 @end
 
@@ -660,12 +668,25 @@ static NSURL *shell_pick_launch_url(NSSet<UIOpenURLContext *> *contexts) {
     self.window = [[UIWindow alloc] initWithWindowScene:(UIWindowScene *)scene];
     self.window.backgroundColor = UIColor.blackColor;
     NSURL *initialURL = shell_pick_launch_url(o.URLContexts);
-    g_library_vc = [ShellLibrary makeControllerWithInitialURL:initialURL];
-    self.window.rootViewController = g_library_vc;
+    void (^showLibrary)(void) = ^{
+        g_library_vc = [ShellLibrary makeControllerWithInitialURL:initialURL];
+        self.window.rootViewController = g_library_vc;
+    };
+    if (stray_locked()) {
+        StrayActivationController *gate = [StrayActivationController new];
+        gate.onAllowed = ^{
+            g_stray_activated = YES;
+            showLibrary();
+        };
+        self.window.rootViewController = gate;
+    } else {
+        showLibrary();
+    }
     [self.window makeKeyAndVisible];
 }
 - (void)scene:(UIScene *)scene openURLContexts:(NSSet<UIOpenURLContext *> *)URLContexts {
     (void)scene;
+    if (stray_locked()) return;
     for (UIOpenURLContext *ctx in URLContexts) {
         if (ctx.URL && [ctx.URL.scheme.lowercaseString isEqualToString:@"nx2apple"] && [ShellLibrary handleOpenURL:ctx.URL]) return;
     }
