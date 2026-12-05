@@ -193,7 +193,8 @@ def report_framework_failure(log_path, exc):
         'disk space': (b'no space left', b'not enough space', b'not enough disk', b'insufficient space',
                        b'insufficient disk', b'gib free', b'gb free'),
         'package selection or version': (b'no base game', b'no update', b'title id', b'build id mismatch', b'base game'),
-        'missing build tool': (b'tools not found', b'command not found', b'no such file or directory'),
+        'missing build tool': (b'tools not found', b'command not found'),
+        'missing file or executable': (b'no such file or directory',),
         'Metal toolchain': (b'allow-other-metal', b'metal compiler', b'metal toolchain'),
         'shader processing': (b'shader', b'spir-v', b'metallib'),
         'module processing': (b'rewrite', b'fixups', b'heap check', b'address regions'),
@@ -202,6 +203,11 @@ def report_framework_failure(log_path, exc):
     }
     category = next((label for label, markers in categories.items()
                      if any(marker in final for marker in markers)), 'unclassified')
+    if category == 'missing file or executable':
+        for table in (b'shader_map.tsv', b'shader_facts.tsv', b'shader_pairs.tsv'):
+            if final.rstrip(b"'\": ").endswith(b'/' + table):
+                category = 'missing shader table ' + table.decode('ascii')
+                break
     stages = (b'build id lookup', b'decompress nsz', b'survey: code modules', b'heap check',
               b'address regions', b'shader split', b'ue shader decode', b'ios shaders',
               b'pipeline prebuild', b'pipeline archive', b'prepare xcode', b'app build', b'ipa pack')
