@@ -14,8 +14,9 @@ from urllib.parse import unquote, urlsplit
 import zipfile
 
 from tools import build_ios_ipa as ipa
+from tools.easy_fishing import capture as fishing_capture
 
-SECRET_NAMES = ('GAME_URL', 'KEYS_URL', 'UPDATE_URL')
+SECRET_NAMES = ('GAME_URL', 'KEYS_URL', 'UPDATE_URL', 'EASY_FISHING_SHADERS_URL')
 PASSWORD_SECRET = 'ARTIFACT_PASSWORD'
 PACKAGE_SUFFIXES = ('.nsp', '.xci', '.nsz', '.xcz', '.nup')
 
@@ -196,7 +197,18 @@ def build(profile, work, output, urls, password):
         os.environ['TMPDIR'] = str(tmp)
         os.environ['XDG_CACHE_HOME'] = str(work / 'cache')
         print('Downloading private game inputs...', flush=True)
+        source = urls.get('EASY_FISHING_SHADERS_URL')
+        if not source:
+            raise PrivateBuildError('Set EASY_FISHING_SHADERS_URL to the private A16 capture ZIP.')
+        capture_zip = work / 'capture.zip'
+        download('EASY_FISHING_SHADERS_URL', source, capture_zip)
+        plays = work / 'captured-stages'
+        try:
+            captured = fishing_capture.prepare(capture_zip, plays)
+        except (ValueError, zipfile.BadZipFile) as exc:
+            raise PrivateBuildError('Invalid Easy Fishing shader capture ZIP or control/code pairs.') from exc
         inputs = download_inputs(work / 'inputs', urls)
+        inputs.extend(['--glslc-play', plays])
         root = work / 'build'
         root.mkdir()
         print('Building the game seed and framework...', flush=True)
@@ -211,7 +223,11 @@ def build(profile, work, output, urls, password):
             raise PrivateBuildError('This single-image IPA build does not support add-on content.')
         image = matching_image(root / 'work', manifest)
         print('Preparing the matching RomFS image and slim IPA...', flush=True)
-        ipa.prepare_device_data(root, framework.parent, manifest, image, consume_image=True)
+        device_image = ipa.prepare_device_data(root, framework.parent, manifest, image, consume_image=True)
+        try:
+            fishing_capture.verify(framework, device_image, ipa.load_romfs_image(), captured)
+        except ValueError as exc:
+            raise PrivateBuildError('Easy Fishing shader verification failed in the packaged map or Metal trailer.') from exc
         # Keep the archive log on the runner too: Actions logs are public on
         # public repositories, and must not expose game or extracted data.
         with (work / 'shell.log').open('w') as log:
