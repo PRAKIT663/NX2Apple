@@ -69,9 +69,24 @@ def require_tools():
         raise ValueError('Sync the engine first with python3 tools/engine.py sync')
 
 
+def preparing_stray():
+    return os.environ.get('GITHUB_REF') == 'refs/heads/experiment/stray-100-a16'
+
+
+def prepare_stray_camera():
+    if preparing_stray():
+        run(sys.executable, ROOT / 'tools/stray/prepare_camera.py', ENGINE)
+
+
 def check_core(profile):
     require_tools()
+    prepare_stray_camera()
     with tempfile.TemporaryDirectory(prefix='nx2apple-core-check-') as tmp:
+        if preparing_stray():
+            test = Path(tmp) / 'test_relative_camera'
+            run('cc', '-std=c11', '-Wall', '-Wextra', '-Werror',
+                ROOT / 'tools/stray/test_relative_camera.c', '-o', test)
+            run(test)
         env = profile_environment(profile, Path(tmp) / 'core.xcconfig')
         run(sys.executable, ENGINE / 'dm/ios/tests/test_framework_link.py',
             'FrameworkLinkTests.test_the_shell_framework_carries_its_own_host_and_the_module_sections',
@@ -121,6 +136,35 @@ def standalone_identity(framework):
         'CFBundleIdentifier': f'com.nx2apple.game.{title.lower()}',
         'DMStandaloneTitleID': title,
     }, icon
+
+
+def configure_stray_controls(app, framework_name):
+    info_path = app / 'Info.plist'
+    info = plistlib.loads(info_path.read_bytes())
+    languages = info.setdefault('CFBundleLocalizations', [])
+    if 'th' not in languages:
+        languages.append('th')
+    info_path.write_bytes(plistlib.dumps(info))
+    for target in ('ShellUI', 'ShellHost'):
+        bundle = app / f'ShellUI_{target}.bundle'
+        english = plistlib.loads((bundle / 'en.lproj/Localizable.strings').read_bytes())
+        table = json.loads((ROOT / f'tools/stray/th/{target}.json').read_text())
+        if not english.keys() <= table.keys():
+            raise StandaloneIdentityError('The Thai table is missing launcher strings.')
+        folder = bundle / 'th.lproj'
+        folder.mkdir(exist_ok=True)
+        (folder / 'Localizable.strings').write_bytes(plistlib.dumps(table, fmt=plistlib.FMT_BINARY))
+    path = app / 'Frameworks' / framework_name / 'dm/launcher.json'
+    launcher = json.loads(path.read_text())
+    if launcher.get('game', '').upper() != '010075101EF84000':
+        raise StandaloneIdentityError('Unexpected launcher while packaging Stray.')
+    rows = {row['env']: row for row in launcher['settings']}
+    for key, value in {'DM_CAMERA_MODE': 'relative', 'DM_CAMERA_AREA': '2',
+                       'DM_TOUCH_OPACITY': '0.75'}.items():
+        if value not in dict(rows[key]['options']):
+            raise StandaloneIdentityError('The compiled launcher lacks the requested touch option.')
+        rows[key]['default'] = value
+    path.write_text(json.dumps(launcher, ensure_ascii=False, indent=1) + '\n')
 
 
 def check_standalone_archive(app, info, metadata, gen):
@@ -176,6 +220,7 @@ def validate_resolved_flags(settings, profile):
 
 def compile_game_framework(profile, root, *inputs, log=None):
     """Build the game framework and seed using the same core profile for both input routes."""
+    prepare_stray_camera()
     env = profile_environment(profile, root / 'core.xcconfig')
     framework_dir = root / 'frameworks'
     run(sys.executable, ENGINE / 'scripts/build_ipa_from_nsp.py',
@@ -310,6 +355,8 @@ def archive_shell(profile, root, framework=None, *, standalone=False, log=None):
             raise StandaloneIdentityError('The archived app does not contain the generated game icon resources.')
         for path in icons:
             shutil.copyfile(path, staged / path.name)
+        if preparing_stray() and metadata['DMStandaloneTitleID'] == '010075101EF84000':
+            configure_stray_controls(staged, framework.name)
         check_standalone_archive(staged, plistlib.loads((staged / 'Info.plist').read_bytes()), metadata, gen)
     artifacts = root / 'artifacts'
     artifacts.mkdir()
