@@ -204,7 +204,11 @@ def report_framework_failure(log_path, exc):
     }
     category = next((label for label, markers in categories.items()
                      if any(marker in final for marker in markers)), 'unclassified')
-    if b'the split shader tables differ from game profile' in tail:
+    if b"the profile's tables hold every file's shaders" in final:
+        category = 'unreadable shader inputs'
+    elif b'the shader split found no shaders' in final:
+        category = 'zero shaders found'
+    elif b'the split shader tables differ from game profile' in tail:
         category = 'shader reference mismatch'
         for line in lines:
             match = re.fullmatch(rb'(shader_map\.tsv|shader_facts\.tsv|shader_pairs\.tsv): ([0-9,]+) row\(s\) only in the profile, ([0-9,]+) only in the split', line)
