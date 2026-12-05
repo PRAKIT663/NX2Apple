@@ -242,7 +242,7 @@ def build(profile, work, output, urls, password):
         framework_log = work / 'framework.log'
         try:
             with framework_log.open('w') as log:
-                framework, manifest = ipa.compile_game_framework(profile, root, *inputs, log=log)
+                framework, manifest = ipa.compile_game_framework(profile, root, *inputs, '--package', 'v0', log=log)
         except (OSError, ValueError, KeyError, StopIteration, subprocess.CalledProcessError) as exc:
             try:
                 report_framework_failure(framework_log, exc)

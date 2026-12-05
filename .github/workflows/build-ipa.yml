@@ -7,7 +7,7 @@ on:
         description: Release CPU profile (current engine requires iOS 26)
         type: choice
         required: true
-        default: Universal_ARM64
+        default: A16_Optimized
         options:
           - A16_Optimized
           - Universal_ARM64
@@ -81,23 +81,39 @@ jobs:
           ARTIFACT_PASSWORD: ${{ secrets.ARTIFACT_PASSWORD }}
         run: python3 -m tools.build_private_game_ipa --check-artifact-password
 
-      - name: Check out upstream Stray profile data for the pinned engine
-        if: steps.mode.outputs.game == 'true' && github.ref == 'refs/heads/experiment/stray-upstream-compat'
+      - name: Check out pinned Stray 1.0.0 reference data
+        if: steps.mode.outputs.game == 'true' && github.ref == 'refs/heads/experiment/stray-100-a16'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          repository: seedds/nxnative
-          ref: 496b8e6c41e16bd4262c879a8d7c43b4ddc9164c
+          repository: igawa6/peanuts-native
+          ref: 663e598b3c9381410eae6ba66be1afe7dbf587ce
           path: stray-profile
           sparse-checkout-cone-mode: false
           sparse-checkout: |
-            /dm/games/010075101EF84000/
+            /dm/games/010075101EF84000/bf_want.tsv
+            /dm/games/010075101EF84000/game.tsv
+            /dm/games/010075101EF84000/pso_manifest.tsv
+            /dm/games/010075101EF84000/shader_facts.tsv
+            /dm/games/010075101EF84000/shader_map.tsv
+            /dm/games/010075101EF84000/shader_map.tsv.conflicts.tsv
+            /dm/games/010075101EF84000/shader_pairs.tsv
           persist-credentials: false
 
       - name: Check Stray shader references before installing tools or downloading the game
-        if: steps.mode.outputs.game == 'true' && github.ref == 'refs/heads/experiment/stray-upstream-compat'
+        if: steps.mode.outputs.game == 'true' && github.ref == 'refs/heads/experiment/stray-100-a16'
         run: |
-          python3 tools/check_stray_shader_tables.py stray-profile/dm/games/010075101EF84000 \
-            game-profiles/010075101EF84000/v131072 "$RUNNER_TEMP/stray-shader-tables"
+          python3 - <<'PY'
+          from pathlib import Path
+          from tools.check_stray_shader_tables import TABLES, profile_identity
+          root = Path('stray-profile/dm/games/010075101EF84000')
+          rows = profile_identity(root / 'game.tsv')
+          build = 'v0\t1.0.0\tmain=0dbe0a904fd985953f07063934ebe6a8\tsubsdk0=540b08ec046f39a50014ed6cd9117eb9\tsdk=38873c89d24e5d11020e8d0aafe51cab'
+          if rows['title_id'] != ['010075101EF84000'] or rows['program_id'] != rows['title_id'] or rows['build'] != [build] or rows['package'] != ['v0'] or rows['shader_versions'] != ['v0']:
+              raise SystemExit('The pinned reference does not match the Stray base game.')
+          for name in TABLES:
+              if not (root / name).stat().st_size:
+                  raise SystemExit(f'Empty base-game reference table: {name}')
+          PY
 
       - name: Install tools and sync pinned engine
         run: |
@@ -111,16 +127,16 @@ jobs:
           fi
           xcrun --sdk iphoneos metal --version
 
-      - name: Register Stray 1.6.0 and validate the generated runtime profile
-        if: steps.mode.outputs.game == 'true' && github.ref == 'refs/heads/experiment/stray-upstream-compat'
+      - name: Register Stray 1.0.0 and validate the generated runtime profile
+        if: steps.mode.outputs.game == 'true' && github.ref == 'refs/heads/experiment/stray-100-a16'
         shell: bash
         run: |
           set -euo pipefail
           game=dm/games/010075101EF84000
           mkdir -p "engine/$game"
-          cp "stray-profile/$game/game.tsv" "stray-profile/$game/pso_manifest.tsv" "engine/$game/"
-          cp "$RUNNER_TEMP"/stray-shader-tables/*.tsv "engine/$game/"
-          git -C engine apply ../.github/engine-preflight/maintained/stray-ios-textures.patch
+          cp "stray-profile/$game/"*.tsv "engine/$game/"
+          printf '\nios_texture_mip_skip\t1\n' >> "engine/$game/game.tsv"
+          git -C engine apply --include=dm/games/settings.py ../.github/engine-preflight/maintained/stray-ios-textures.patch
           profile="$RUNNER_TEMP/stray-runtime-profile.tsv"
           python3 engine/dm/games/game.py profile 010075101EF84000 "$profile"
           python3 - "$profile" <<'PY'
@@ -141,7 +157,7 @@ jobs:
             --performance "$RUNTIME_PERFORMANCE" --theme "$TOUCH_THEME"
 
       - name: Check the Stray iOS texture choices before starting the game build
-        if: steps.mode.outputs.game == 'true' && github.ref == 'refs/heads/experiment/stray-upstream-compat'
+        if: steps.mode.outputs.game == 'true' && github.ref == 'refs/heads/experiment/stray-100-a16'
         run: |
           GFXAPI=nvn SETTINGS_PLATFORM=ios python3 engine/dm/games/settings.py 010075101EF84000 "$RUNNER_TEMP" "$RUNNER_TEMP/absent.nacp" "$RUNNER_TEMP/stray-launcher.json"
           python3 - "$RUNNER_TEMP/stray-launcher.json" <<'PY'
@@ -189,7 +205,6 @@ jobs:
         env:
           GAME_URL: ${{ secrets.GAME_URL }}
           KEYS_URL: ${{ secrets.KEYS_URL }}
-          UPDATE_URL: ${{ secrets.UPDATE_URL }}
           ARTIFACT_PASSWORD: ${{ secrets.ARTIFACT_PASSWORD }}
         shell: bash
         run: |
@@ -221,7 +236,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Verify the encrypted data belongs to Stray before uploading either file
-        if: steps.mode.outputs.game == 'true' && github.ref == 'refs/heads/experiment/stray-upstream-compat'
+        if: steps.mode.outputs.game == 'true' && github.ref == 'refs/heads/experiment/stray-100-a16'
         shell: bash
         run: |
           python3 - <<'PY'
