@@ -1,0 +1,147 @@
+--- a/dm/games/0100F2200C984000/game.tsv
++++ b/dm/games/0100F2200C984000/game.tsv
+@@ -23,6 +23,9 @@
+ romfs_marker	Movies/MK11_029_043.mp4
+ zip_store	.chs:.cht:.eng:.esp:.fra:.ger:.ita:.mko:.mp4:.png:.por:.psf:.rus:.spa:.xxx:.metallib
+ 
++pad_layout	full
++op_mode	handheld
++
+ # ---- Memory ----
+ # Switch application pool with 256 MiB each for the alias and stack regions.
+ mem_reserve	0x100000000
+--- a/dm/games/settings.tsv
++++ b/dm/games/settings.tsv
+@@ -25,6 +25,7 @@
+ DM_OPMODE	choice	1=Docked,0=Handheld	DM_GAME_OPMODE	always	Game	Console mode		level=basic
+ DM_FPS	choice	0=Auto,30=30 fps	0	DM_GAME_FPS_CAP==1	Game	Frame rate	Auto follows the game (Dread: 60 in play, 30 in cutscenes); 30 runs the GPU less and keeps the phone cooler.	level=basic
+ DM_DISPLAY_RES	choice	auto=Automatic,720=720p,1080=1080p,1440=1440p,2160=4K	auto	vi-res	Game	TV resolution	Higher renders more pixels: slower and warmer.	needs=DM_OPMODE=1
++DM_MK11_OUTPUT	choice	540=Low End (540p),720=Smooth (720p),0=Native	540	platform:ios	Game	MK11 output resolution	Caps the short edge of the Metal drawable. FPS follows the game.	level=basic
+ DM_PRESENT_UPSCALE	choice	off=Standard,metalfx=MetalFX	off	always	Game	Upscaling	Uses more GPU time and can increase heat.
+ DM_UPSCALER	choice	game=Game's own,metalfx=MetalFX	game	DM_GAME_UPSCALER_N!=0	Game	Game's upscaler
+ DM_HDR	choice	0=Off,1=BT.2446,2=Game's HDR?vi-hdr	0	always	Game	HDR	Brighter picture on an HDR (EDR) screen. A brighter screen uses more power.
+--- a/dm/ios/Sources/DmGamepad.m
++++ b/dm/ios/Sources/DmGamepad.m
+@@ -338,8 +338,10 @@
+         static dispatch_once_t once;
+         dispatch_once(&once, ^{
+             // each colour carries its own low opacity instead of lowering the whole view's alpha (that would add an off-screen pass for the full-screen layer)
+-            k_idle = [UIColor colorWithWhite:1 alpha:0.14]; k_on = [UIColor colorWithWhite:1 alpha:0.45]; k_line = [UIColor colorWithWhite:1 alpha:0.38];
+-            k_ringFill = [UIColor colorWithWhite:1 alpha:0.06]; k_text = [UIColor colorWithWhite:1 alpha:0.6]; k_textOn = [UIColor colorWithWhite:0 alpha:0.7];
++            k_idle = [UIColor colorWithRed:0.12 green:0.08 blue:0.04 alpha:0.58];
++            k_on = [UIColor colorWithRed:1 green:0.68 blue:0.22 alpha:0.92];
++            k_line = [UIColor colorWithRed:1 green:0.73 blue:0.35 alpha:0.78];
++            k_ringFill = [UIColor colorWithWhite:1 alpha:0.06]; k_text = [UIColor colorWithWhite:1 alpha:0.92]; k_textOn = [UIColor colorWithWhite:0 alpha:0.7];
+         });
+         _controls = [CALayer layer]; [self.layer addSublayer:_controls];
+         _ring = shape(_controls); _ring.fillColor = k_ringFill.CGColor;
+@@ -488,6 +490,7 @@
+         return p;
+     }
+     CGRect s = self.corner;
++    if (_full) return side(s, 0, K_LOW_X * self.u, CGRectGetMaxY(s) - K_LOW_Y * self.u);
+     return side(s, 0, K_STICK_X * self.u, CGRectGetMaxY(s) - K_PAD_Y * self.u);
+ }
+ - (CGPoint)dpadCenterBase {
+@@ -497,7 +500,7 @@
+         return p;
+     }
+     CGRect s = self.corner; CGFloat u = self.u;
+-    return side(s, 0, K_LOW_X * u, CGRectGetMaxY(s) - K_LOW_Y * u);
++    return side(s, 0, K_STICK_X * u, CGRectGetMaxY(s) - K_PAD_Y * u);
+ }
+ - (CGPoint)dropCenterBase:(int)b { CGRect s = self.safe; CGFloat u = self.u; BOOL z = b == B_ZL || b == B_ZR;
+     CGFloat edge = _layout.separated ? 22 : 0;
+--- a/dm/ios/Sources/front_ios.m
++++ b/dm/ios/Sources/front_ios.m
+@@ -11,6 +11,8 @@
+ #import <Metal/Metal.h>
+ #import <AVFAudio/AVFAudio.h>
+ #include <errno.h>
++#include <math.h>
++#include <stdlib.h>
+ #include <stdatomic.h>   // g_screen_hz: read on the main thread, used from the render thread (front_screen_max_fps)
+ #include <unistd.h>
+ #include "front.h"
+@@ -70,9 +72,14 @@
+     UIScreen *screen = self.window.windowScene.screen;
+     CGFloat scale = screen ? screen.nativeScale : MAX(self.traitCollection.displayScale, 1);
+     if (self.maxPixelWidth > 0) scale = MIN(scale, self.maxPixelWidth / MAX(self.bounds.size.width, 1));
++    const char *setting = getenv("DM_MK11_OUTPUT");
++    int cap = setting ? atoi(setting) : 540;
++    CGFloat shortSide = MIN(self.bounds.size.width, self.bounds.size.height);
++    if ((cap == 540 || cap == 720) && shortSide > 0) scale = MIN(scale, cap / shortSide);
+     l.contentsScale = scale;
+     screen_refresh();   // an iPad window moved to another display lays out again (the display scale trait above)
+-    CGSize px = CGSizeMake(self.bounds.size.width * l.contentsScale, self.bounds.size.height * l.contentsScale);
++    CGSize px = CGSizeMake(round(self.bounds.size.width * scale), round(self.bounds.size.height * scale));
++    if (px.width < 1 || px.height < 1) return;
+     if (!CGSizeEqualToSize(l.drawableSize, px)) { l.drawableSize = px; dm_fstep_settle(); }
+ }
+ @end
+@@ -352,6 +359,10 @@
+ // dock (the operation mode change notification); while a TV shows the picture the game stays docked, and the choice applies when the TV is unplugged
+ bool dm_setting_live(const char *env, const char *value) {
+     if (!env || !g_root.game) return false;
++    if (!strcmp(env, "DM_MK11_OUTPUT")) {
++        if (value) [g_root.game setNeedsLayout];
++        return true;
++    }
+     if (!strcmp(env, "DM_VIEWPORT_CUSTOM")) {
+         if (value) { g_root.customPicture = atoi(value) != 0; [g_root.view setNeedsLayout]; }
+         return true;
+--- a/dm/ios/Sources/main.m
++++ b/dm/ios/Sources/main.m
+@@ -1,3 +1,4 @@
++#include "../../gfx/nvn/dmsh_chain.h"
+ // iOS App entry: set the environment (game files, saves, shader libraries), write the host log to Documents/log.txt, create the window (front_ios.m), then run the host's dm_main on a big-stack thread.
+ // The game files (RomFS) ship inside the App at <App>/romfs; Documents/romfs.img (one image, scripts/push_romfs.sh; its name in any letter case) or a Documents/romfs folder is also accepted (lets you swap them without reinstalling). The DLC folder aoc/ likewise: Documents/aoc, else <App>/aoc.
+ #import <UIKit/UIKit.h>
+@@ -290,7 +291,21 @@
+     NSString *sib = [(prog ? [NSBundle.mainBundle.resourcePath stringByAppendingPathComponent:prog] : NSBundle.mainBundle.resourcePath) stringByAppendingPathComponent:@"romfs_programs"];
+     if ([fm fileExistsAtPath:sib]) setenv("DM_ROMFS_PROGRAMS", sib.fileSystemRepresentation, 0);
+     setenv("DM_NVN_SHMAP", [dmdir stringByAppendingPathComponent:@"shader_map.tsv"].fileSystemRepresentation, 0);
+-    setenv("DM_MSL_DIR", msl.fileSystemRepresentation, 0);
++    if ([fm fileExistsAtPath:[res stringByAppendingPathComponent:@"ExternalShaders"]]) {
++        msl = [doc stringByAppendingPathComponent:@"msl"];
++        if (prog) msl = [msl stringByAppendingPathComponent:prog];
++        NSString *library = [msl stringByAppendingPathComponent:@("b-" DMSH_CHAIN ".img")];
++        if (!romfs_image_complete(library)) {
++            snprintf(g_boot_message, sizeof g_boot_message,
++                     "Copy the matching msl folder into this game's folder in Files, then reopen the app.");
++            fprintf(stderr, "[RED] boot: %s (%s)\n", g_boot_message, library.fileSystemRepresentation);
++            return nil;
++        }
++        fprintf(stderr, "boot: shader files %s\n", msl.fileSystemRepresentation);
++        setenv("DM_MSL_DIR", msl.fileSystemRepresentation, 1);
++    } else {
++        setenv("DM_MSL_DIR", msl.fileSystemRepresentation, 0);
++    }
+     NSString *control = [dmdir stringByAppendingPathComponent:@"control.nacp"];   // the game's control data (build_ipa.sh program_tables; hle_fs.c control_read)
+     if ([fm fileExistsAtPath:control]) setenv("DM_CONTROL_NACP", control.fileSystemRepresentation, 0);
+     return dmdir;
+@@ -324,13 +339,23 @@
+ @end
+ 
+ // Scene lifecycle: create the window + hand focus events to front_ios.m
++#import "MK11Activation.h"
++
+ @interface SceneDelegate : UIResponder <UIWindowSceneDelegate>
+ @property (strong, nonatomic) UIWindow *window;
+ @end
+ @implementation SceneDelegate
+ - (void)scene:(UIScene *)scene willConnectToSession:(UISceneSession *)session options:(UISceneConnectionOptions *)o {
+     self.window = [[UIWindow alloc] initWithWindowScene:(UIWindowScene *)scene];
+-    self.window.rootViewController = front_ios_root();
++    MK11Activation *activation = [MK11Activation new];
++    __weak SceneDelegate *sceneDelegate = self;
++    activation.onAllowed = ^{
++        SceneDelegate *delegate = sceneDelegate;
++        if (!delegate) return;
++        delegate.window.rootViewController = front_ios_root();
++        front_ios_focus_event(UIApplication.sharedApplication.applicationState == UIApplicationStateActive ? 3 : 0);
++    };
++    self.window.rootViewController = activation;
+     [self.window makeKeyAndVisible];
+ }
+ - (void)sceneWillResignActive:(UIScene *)s { front_ios_focus_event(0); }

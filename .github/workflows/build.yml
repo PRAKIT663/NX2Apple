@@ -2,30 +2,91 @@ name: NxNative - Generic IPA Builder
 
 on:
   workflow_dispatch:
+    inputs:
+      mode:
+        description: Source check (no game inputs), verify downloads, or build encrypted artifacts
+        type: choice
+        required: true
+        default: source
+        options: [source, verify, build]
 
 permissions:
   contents: read
 
 jobs:
-  verify-mk11:
+  mk11:
     if: github.ref == 'refs/heads/experiment/mortal-kombat-11'
     runs-on: xcode-27
-    timeout-minutes: 120
+    timeout-minutes: 360
     steps:
-      - name: Check out the engine with the Mortal Kombat 11 profile
+      - name: Check out the MK11 workflow and packaging tools
         uses: actions/checkout@v4
         with:
-          repository: seedds/nxnative
-          ref: d025c31d157f8786861350c70ebe63bee70cbe21
+          persist-credentials: false
+      - name: Check out the pinned BC fallback engine
+        uses: actions/checkout@v4
+        with:
+          repository: mianmuhammadse/nxnative-nobc
+          ref: ea68c9e1254e11966c40e8ce6fcb263a328ba360
+          path: engine
           persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13'
-      - name: Install package reader dependencies
+      - name: Prepare MK11 controls, display modes and activation
+        shell: bash
         run: |
-          brew install zstd
-          python -m pip install lz4 'capstone>=5,<6' backports.zstd
+          set -euo pipefail
+          git -C engine apply --check "$GITHUB_WORKSPACE/tools/mk11/ios.patch"
+          git -C engine apply "$GITHUB_WORKSPACE/tools/mk11/ios.patch"
+          cp tools/mk11/MK11Activation.h engine/dm/ios/Sources/
+          xcrun --sdk iphoneos clang -target arm64-apple-ios26.0 \
+            -isysroot "$(xcrun --sdk iphoneos --show-sdk-path)" -fobjc-arc \
+            -fsyntax-only -x objective-c -include UIKit/UIKit.h tools/mk11/MK11Activation.h
+          test -s engine/dm/gfx/tex/nvn_bc2astc.c
+          test -s engine/dm/gfx/tex/nvn_bcdec.c
+      - name: Validate artifact password
+        if: github.event_name == 'workflow_dispatch' && inputs.mode == 'build'
+        env:
+          ARTIFACT_PASSWORD: ${{ secrets.ARTIFACT_PASSWORD }}
+        run: python -m tools.build_private_game_ipa --check-artifact-password
+      - name: Install native build dependencies
+        if: inputs.mode == 'verify' || inputs.mode == 'build'
+        run: |
+          brew install xcodegen zstd spirv-cross unar glslang
+          python -m pip install lz4 'capstone>=5,<6' backports.zstd fonttools zbic -r tools/requirements-ipa.txt
+      - name: Select Xcode matching the MK11 shader toolchain
+        if: github.event_name == 'workflow_dispatch' && inputs.mode == 'build'
+        shell: bash
+        run: |
+          set -euo pipefail
+          lock=engine/dm/gfx/tools/dmsh_chain.lock
+          expected_mac="$(awk -F '\t' '$1 == "metal_macosx" {print $2}' "$lock")"
+          expected_ios="$(awk -F '\t' '$1 == "metal_iphoneos" {print $2}' "$lock")"
+          test -n "$expected_mac" && test -n "$expected_ios"
+
+          metal_version() {
+            DEVELOPER_DIR="$1" xcrun -sdk "$2" metal --version | sed -n '1p'
+          }
+
+          shopt -s nullglob
+          for developer in /Applications/Xcode_27.2.app/Contents/Developer /Applications/Xcode*.app/Contents/Developer; do
+            [[ -d "$developer" ]] || continue
+            actual_mac="$(metal_version "$developer" macosx)" || continue
+            actual_ios="$(metal_version "$developer" iphoneos)" || continue
+            echo "$developer: macOS $actual_mac, iOS $actual_ios"
+            if [[ "$actual_mac" == "$expected_mac" && "$actual_ios" == "$expected_ios" ]]; then
+              echo "DEVELOPER_DIR=$developer" >> "$GITHUB_ENV"
+              echo "Metal compiler matches the shader lock for macOS and iOS."
+              exit 0
+            fi
+          done
+
+          echo "::error::No installed Xcode matches the shader lock (macOS: $expected_mac, iOS: $expected_ios)."
+          exit 1
+
       - name: Download the base and update for local verification
+        if: inputs.mode == 'verify' || inputs.mode == 'build'
         shell: bash
         env:
           MK11_GAME_URL: ${{ secrets.MK11_GAME_URL }}
@@ -48,13 +109,14 @@ jobs:
           download "$MK11_GAME_URL" "$folder/packages/base.nsp" MK11_GAME_URL
           download "$MK11_UPDATE_URL" "$folder/packages/update.nsp" MK11_UPDATE_URL
       - name: Verify the MK11 base, patch version and selected engine profile
+        if: inputs.mode == 'verify' || inputs.mode == 'build'
         run: |
           python - <<'PY'
           import os
           from pathlib import Path
           import sys
 
-          engine = Path.cwd()
+          engine = Path('engine').resolve()
           sys.path.insert(0, str(engine / "scripts"))
           import build_ipa_from_nsp as builder
 
@@ -79,8 +141,42 @@ jobs:
                       raise SystemExit(f"Incorrect game, version or unreadable content metadata in {path.name}.")
               reader.check_keys({"base": packages / "base.nsp",
                                  "updates": [(1703936, packages / "update.nsp")], "dlc": []})
-          print("Verified MK11 base v0 and update v1703936 against the 1.0.26 profile. Input verification only.")
+          print("Verified MK11 base v0 and update v1703936 against the 1.0.26 profile.")
           PY
+      - name: Build MK11 for iOS with external RomFS
+        if: github.event_name == 'workflow_dispatch' && inputs.mode == 'build'
+        working-directory: engine
+        shell: bash
+        run: |
+          set -euo pipefail
+          python scripts/build_ipa_from_nsp.py "$MK11_INPUT_DIR/packages" \
+            -k "$MK11_INPUT_DIR/prod.keys" --title-id 0100F2200C984000 --package v1703936 \
+            --romfs separate --keep-extracted --no-shader-files \
+            --work-dir "$MK11_INPUT_DIR/build" -o "$MK11_INPUT_DIR/game.ipa"
+          rm -f "$MK11_INPUT_DIR/packages/base.nsp" "$MK11_INPUT_DIR/packages/update.nsp" "$MK11_INPUT_DIR/prod.keys"
+      - name: Separate and encrypt the matching IPA, game and shader data
+        if: github.event_name == 'workflow_dispatch' && inputs.mode == 'build'
+        env:
+          ARTIFACT_PASSWORD: ${{ secrets.ARTIFACT_PASSWORD }}
+        run: python -m tools.mk11.package
+      - name: Upload the encrypted signing IPA
+        if: github.event_name == 'workflow_dispatch' && inputs.mode == 'build'
+        uses: actions/upload-artifact@v4
+        with:
+          name: MK11-Slim-IPA
+          path: ${{ env.MK11_INPUT_DIR }}/encrypted/MK11-Slim-IPA.zip
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 3
+      - name: Upload the encrypted game and shader data
+        if: github.event_name == 'workflow_dispatch' && inputs.mode == 'build'
+        uses: actions/upload-artifact@v4
+        with:
+          name: MK11-Game-Data
+          path: ${{ env.MK11_INPUT_DIR }}/encrypted/MK11-Game-Data.zip
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 3
       - name: Remove temporary inputs
         if: always()
         shell: bash
@@ -88,3 +184,4 @@ jobs:
           if [[ -n "${MK11_INPUT_DIR:-}" && "$MK11_INPUT_DIR" == "$RUNNER_TEMP"/mk11.* ]]; then
             rm -rf -- "$MK11_INPUT_DIR"
           fi
+
