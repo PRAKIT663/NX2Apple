@@ -9,7 +9,7 @@
  HAS_TOOLS = (sys.platform == 'darwin' and shutil.which('xcodegen') and shutil.which('xcodebuild')
               and subprocess.run(['xcrun', '--sdk', 'iphoneos', '--show-sdk-path'], capture_output=True).returncode == 0)
  
-@@ -208,7 +208,18 @@
+@@ -208,7 +208,20 @@
          framework = derived / f'Build/Products/Release-iphoneos/{fw_name}.framework'
          binary = framework / fw_name
          self.assertTrue(binary.is_file(), f'no {binary}')
@@ -26,6 +26,8 @@
 +                              'fps_target': '60'}.items():
 +            self.assertEqual(profile_rows[key], expected, key)
 +        print(f"Verified linked {fw_name}.framework with {profile_rows['name']} profile {GAME}", flush=True)
++        if fixture_output := os.environ.get('NX2APPLE_FRAMEWORK_FIXTURE_DIR'):
++            shutil.copytree(framework, Path(fixture_output) / framework.name, symlinks=True)
          got = sections(binary)
          for pair in [('__TEXT', '__dmmainx0'), ('__DMmainW', '__img'), ('__TEXT', '__dmmainx1'),
                       ('__DATA', '__dm_nro_tab'), ('__DATA', 'swhle'), ('__DATA', 'swforce'), ('__DATA', 'swnvn')]:
