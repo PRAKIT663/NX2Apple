@@ -66,14 +66,14 @@ jobs:
       - name: Select the build mode
         id: mode
         env:
-          HAS_GAME: ${{ secrets.GAME_URL != '' }}
+          HAS_GAME: ${{ secrets.EASY_FISHING_GAME_URL != '' }}
         run: |
           set -euo pipefail
           if [[ "$HAS_GAME" != true ]]; then
-            echo 'game=false' >> "$GITHUB_OUTPUT"
-          else
-            echo 'game=true' >> "$GITHUB_OUTPUT"
+            echo '::error::Set EASY_FISHING_GAME_URL to the Easy Fishing Simulator base game before running this workflow.'
+            exit 1
           fi
+          echo 'game=true' >> "$GITHUB_OUTPUT"
 
       - name: Validate game artifact password
         if: steps.mode.outputs.game == 'true'
@@ -135,9 +135,8 @@ jobs:
       - name: Build and encrypt the standalone slim IPA and RomFS
         if: steps.mode.outputs.game == 'true'
         env:
-          GAME_URL: ${{ secrets.GAME_URL }}
+          GAME_URL: ${{ secrets.EASY_FISHING_GAME_URL }}
           KEYS_URL: ${{ secrets.KEYS_URL }}
-          UPDATE_URL: ${{ secrets.UPDATE_URL }}
           ARTIFACT_PASSWORD: ${{ secrets.ARTIFACT_PASSWORD }}
         shell: bash
         run: |
