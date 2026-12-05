@@ -234,7 +234,8 @@ class LocalGame(unittest.TestCase):
                                 self.assertEqual((icon.size, icon.getpixel((90, 90))), ((180, 180), (30, 180, 90)))
                         else:
                             self.assertNotIn('DMStandaloneTitleID', info)
-                    self.assertTrue((out.parent / 'Runtime.entitlements').is_file())
+                    signing = plistlib.loads((out.parent / 'Runtime.entitlements').read_bytes())
+                    self.assertIs(signing['com.apple.developer.kernel.increased-memory-limit'], True)
 
     def test_real_game_inputs_refused_in_actions(self):
         seed = self.root / 'seed'

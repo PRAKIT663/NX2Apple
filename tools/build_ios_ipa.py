@@ -272,6 +272,8 @@ def archive_shell(profile, root, framework=None, *, standalone=False, log=None):
     entitlements = project / 'Gen/DmShell.entitlements'
     shutil.copyfile(SHELL / 'Runtime.entitlements', entitlements)
     command('plutil', '-lint', entitlements)
+    if standalone and plistlib.loads(entitlements.read_bytes()).get('com.apple.developer.kernel.increased-memory-limit') is not True:
+        raise ValueError('Standalone signing entitlements must request Increased Memory Limit.')
     archive = root / 'DmShell.xcarchive'
     flags = shell_flags(profile)
     command('xcodebuild', '-project', project / 'DmShell.xcodeproj', '-scheme', 'DmShell',
