@@ -134,6 +134,42 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          export NX2APPLE_FRAMEWORK_FIXTURE_DIR="$RUNNER_TEMP/linked-fixture"
           python3 tools/build_ios_ipa.py check-core --profile "$BUILD_PROFILE" 2>&1 | tee "$RUNNER_TEMP/link-test.log"
           grep -Eq '^Ran 1 test in ' "$RUNNER_TEMP/link-test.log"
           grep -qx 'OK' "$RUNNER_TEMP/link-test.log"
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.14'
+      - name: Archive the synthetic Stray framework through the standalone IPA packager
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m pip install fonttools -r tools/requirements-ipa.txt
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+          import plistlib
+          import zipfile
+          from PIL import Image
+          from tools import build_ios_ipa as ipa
+          from tools.build_private_game_ipa import check_slim_ipa
+
+          root = Path(os.environ['RUNNER_TEMP'])
+          title = '010075101EF84000'
+          framework = root / 'linked-fixture' / f'DmGame{title}.framework'
+          manifest = ipa.manifest_for(framework)
+          assert manifest['title_id'].upper() == title
+          # Control artwork is absent from synthetic modules. Supply an original test image.
+          Image.new('RGB', (256, 256), (32, 91, 140)).save(framework / 'icon.png')
+          output = root / 'standalone-fixture'
+          output.mkdir()
+          archive = ipa.archive_shell(os.environ['BUILD_PROFILE'], output, framework, standalone=True)
+          check_slim_ipa(archive, framework)
+          with zipfile.ZipFile(archive) as z:
+              info = plistlib.loads(z.read('Payload/DmShell.app/Info.plist'))
+              assert info['DMStandaloneTitleID'] == title
+              assert info['CFBundleIdentifier'] == f'com.nx2apple.game.{title.lower()}'
+              assert info['CFBundleDisplayName'] == manifest['name']
+          print('Verified unsigned standalone IPA archive for the Stray profile with synthetic modules.')
+          PY
