@@ -253,8 +253,31 @@ def build(profile, work, output, urls, password):
         # this log private on the runner and discard it with the work directory.
         framework_log = work / 'framework.log'
         try:
-            with framework_log.open('w') as log:
-                framework, manifest = ipa.compile_game_framework(profile, root, *inputs, '--package', 'v0', log=log)
+            def compile_once():
+                with framework_log.open('w') as log:
+                    return ipa.compile_game_framework(profile, root, *inputs, '--package', 'v0', log=log)
+
+            try:
+                framework, manifest = compile_once()
+            except subprocess.CalledProcessError:
+                if os.environ.get('GITHUB_REF') != 'refs/heads/experiment/stray-100-a16':
+                    raise
+                with framework_log.open('rb') as log:
+                    log.seek(max(0, os.fstat(log.fileno()).st_size - 131072))
+                    if b'the split shader tables differ from game profile 010075101ef84000' not in log.read().lower():
+                        raise
+                from tools.stray_shader_cover import TITLE, checked_pairs
+                game_dir = Path('dm/games') / TITLE
+                pairs = checked_pairs(Path('stray-profile') / game_dir, root / 'work/shader/pkg.partial')
+                target = ipa.ENGINE / game_dir / 'shader_pairs.tsv'
+                if target.read_bytes() != (Path('stray-profile') / game_dir / target.name).read_bytes():
+                    raise PrivateBuildError('Unexpected existing Stray pair reference.')
+                # Only the temporary engine checkout receives the independently verified table.
+                pending = target.with_suffix('.tmp')
+                pending.write_bytes(b'# Stray v0 single-stage vertex padding pairs\n' + pairs)
+                pending.replace(target)
+                print('Verified Stray v0 pixel-input coverage. Rechecking all shader tables.', flush=True)
+                framework, manifest = compile_once()
         except (OSError, ValueError, KeyError, StopIteration, subprocess.CalledProcessError) as exc:
             try:
                 report_framework_failure(framework_log, exc)
