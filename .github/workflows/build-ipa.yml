@@ -81,6 +81,24 @@ jobs:
           ARTIFACT_PASSWORD: ${{ secrets.ARTIFACT_PASSWORD }}
         run: python3 -m tools.build_private_game_ipa --check-artifact-password
 
+      - name: Check out upstream Stray profile data for the pinned engine
+        if: steps.mode.outputs.game == 'true' && github.ref == 'refs/heads/experiment/stray-upstream-compat'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: seedds/nxnative
+          ref: 496b8e6c41e16bd4262c879a8d7c43b4ddc9164c
+          path: stray-profile
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /dm/games/010075101EF84000/
+          persist-credentials: false
+
+      - name: Check Stray shader references before installing tools or downloading the game
+        if: steps.mode.outputs.game == 'true' && github.ref == 'refs/heads/experiment/stray-upstream-compat'
+        run: |
+          python3 tools/check_stray_shader_tables.py stray-profile/dm/games/010075101EF84000 \
+            game-profiles/010075101EF84000/v131072 "$RUNNER_TEMP/stray-shader-tables"
+
       - name: Install tools and sync pinned engine
         run: |
           set -euo pipefail
@@ -93,19 +111,6 @@ jobs:
           fi
           xcrun --sdk iphoneos metal --version
 
-      - name: Check out upstream Stray profile data for the pinned engine
-        if: steps.mode.outputs.game == 'true' && github.ref == 'refs/heads/experiment/stray-upstream-compat'
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          repository: seedds/nxnative
-          ref: 496b8e6c41e16bd4262c879a8d7c43b4ddc9164c
-          path: stray-profile
-          sparse-checkout-cone-mode: false
-          sparse-checkout: |
-            /dm/games/010075101EF84000/game.tsv
-            /dm/games/010075101EF84000/pso_manifest.tsv
-          persist-credentials: false
-
       - name: Register Stray 1.6.0 and validate the generated runtime profile
         if: steps.mode.outputs.game == 'true' && github.ref == 'refs/heads/experiment/stray-upstream-compat'
         shell: bash
@@ -114,6 +119,7 @@ jobs:
           game=dm/games/010075101EF84000
           mkdir -p "engine/$game"
           cp "stray-profile/$game/game.tsv" "stray-profile/$game/pso_manifest.tsv" "engine/$game/"
+          cp "$RUNNER_TEMP"/stray-shader-tables/*.tsv "engine/$game/"
           git -C engine apply ../.github/engine-preflight/maintained/stray-ios-textures.patch
           profile="$RUNNER_TEMP/stray-runtime-profile.tsv"
           python3 engine/dm/games/game.py profile 010075101EF84000 "$profile"
