@@ -138,7 +138,7 @@ def standalone_identity(framework):
     }, icon
 
 
-def configure_stray_controls(app, framework_name):
+def configure_stray_controls(app, framework_name, *, reuse_framework=False):
     info_path = app / 'Info.plist'
     info = plistlib.loads(info_path.read_bytes())
     languages = info.setdefault('CFBundleLocalizations', [])
@@ -159,8 +159,14 @@ def configure_stray_controls(app, framework_name):
     if launcher.get('game', '').upper() != '010075101EF84000':
         raise StandaloneIdentityError('Unexpected launcher while packaging Stray.')
     rows = {row['env']: row for row in launcher['settings']}
-    for key, value in {'DM_CAMERA_MODE': 'relative', 'DM_CAMERA_AREA': '2',
-                       'DM_TOUCH_OPACITY': '0.75'}.items():
+    defaults = {'DM_CAMERA_AREA': '2', 'DM_TOUCH_OPACITY': '0.75'}
+    # The older verified framework predates relative-camera support.
+    if not reuse_framework or 'DM_CAMERA_MODE' in rows:
+        defaults['DM_CAMERA_MODE'] = 'relative'
+    if reuse_framework:
+        defaults['DM_OUTPUT_SCALE'] = '540'
+        defaults['DM_TOUCH_THEME'] = 'sandstone'
+    for key, value in defaults.items():
         if value not in dict(rows[key]['options']):
             raise StandaloneIdentityError('The compiled launcher lacks the requested touch option.')
         rows[key]['default'] = value
@@ -285,7 +291,7 @@ def prepare_device_data(root, framework_dir, manifest, image, *, consume_image=F
     return target
 
 
-def archive_shell(profile, root, framework=None, *, standalone=False, log=None):
+def archive_shell(profile, root, framework=None, *, standalone=False, log=None, reuse_framework=False):
     def command(*args, **kwargs):
         if log is not None:
             kwargs['log'] = log
@@ -356,7 +362,7 @@ def archive_shell(profile, root, framework=None, *, standalone=False, log=None):
         for path in icons:
             shutil.copyfile(path, staged / path.name)
         if preparing_stray() and metadata['DMStandaloneTitleID'] == '010075101EF84000':
-            configure_stray_controls(staged, framework.name)
+            configure_stray_controls(staged, framework.name, reuse_framework=reuse_framework)
         check_standalone_archive(staged, plistlib.loads((staged / 'Info.plist').read_bytes()), metadata, gen)
     artifacts = root / 'artifacts'
     artifacts.mkdir()

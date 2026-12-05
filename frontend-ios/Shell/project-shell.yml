@@ -21,6 +21,8 @@ targets:
     platform: iOS
     sources:
       - path: Shell           # the shell's main, its scene, the library and the real GameLauncher (frontend-ios/Shell/App)
+        excludes:
+          - StrayActivationController.m
       - path: Gen/dm          # the host's shared files (dm/font for DM_FONT_DIR); every game's host and tables live in its framework
         type: folder
         buildPhase: resources

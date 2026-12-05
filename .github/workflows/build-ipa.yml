@@ -3,6 +3,10 @@ name: Build unsigned iOS IPA
 on:
   workflow_dispatch:
     inputs:
+      ipa_only:
+        description: Rebuild only the Stray A16 IPA using the verified framework from run 20 (540p, sandstone)
+        type: boolean
+        default: false
       build_profile:
         description: Release CPU profile (current engine requires iOS 26)
         type: choice
@@ -46,7 +50,51 @@ permissions:
   contents: read
 
 jobs:
+  rebuild-stray-ipa:
+    if: inputs.ipa_only && github.ref == 'refs/heads/experiment/stray-100-a16' && inputs.build_profile == 'A16_Optimized'
+    runs-on: xcode-27
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      actions: read
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.14'
+      - name: Download the encrypted A16 slim IPA from the verified Stray run
+        uses: actions/download-artifact@v4
+        with:
+          name: NX2Apple-A16_Optimized-standalone-slim-unsigned
+          run-id: 47482464304
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/stray-source
+      - name: Prepare the iOS shell toolchain
+        run: |
+          brew install xcodegen
+          python3 -m pip install fonttools -r tools/requirements-ipa.txt
+          python3 tools/engine.py sync
+      - name: Rebuild the Stray app and verify activation is absent before encryption
+        env:
+          ARTIFACT_PASSWORD: ${{ secrets.ARTIFACT_PASSWORD }}
+        run: |
+          umask 077
+          python3 -m tools.stray.rebuild_ipa
+      - name: Upload the encrypted slim IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: Stray-A16-Slim-IPA
+          path: ${{ runner.temp }}/Stray-A16-Slim-IPA.zip
+          retention-days: 3
+          compression-level: 0
+          if-no-files-found: error
+
   build:
+    if: ${{ !inputs.ipa_only }}
     runs-on: xcode-27
     timeout-minutes: 180
     env:
@@ -279,3 +327,4 @@ jobs:
         run: |
           rm -rf -- "$RUNNER_TEMP/nx2apple-private-game-work" \
             "$RUNNER_TEMP/nx2apple-private-game-output" "$GITHUB_WORKSPACE/engine"
+
