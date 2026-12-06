@@ -1,0 +1,129 @@
+name: S2Arm - Mortal Kombat 11 A16
+on:
+  push:
+    branches: [experiment/s2arm-mk11-a16]
+    paths: [.github/workflows/s2arm-mk11.yml, tools/mk11/s2arm_trial.py]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: s2arm-mk11-a16
+  cancel-in-progress: false
+jobs:
+  port:
+    if: github.ref == 'refs/heads/experiment/s2arm-mk11-a16'
+    runs-on: xcode-27
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Prepare S2Arm v0.7.2 and Xcode
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          selected="$(xcode-select -p)"
+          echo "DEVELOPER_DIR=$selected" >> "$GITHUB_ENV"
+          dmg="$RUNNER_TEMP/s2arm.dmg"
+          curl -fsSL --retry 4 -o "$dmg" https://github.com/jhaizhou-ops/S2Arm/releases/download/v0.7.2/S2Arm-mac-arm64.dmg
+          echo "7c855d64a1cbab1c2f8d4542a8bf2b814f5f4801cb643987dea781e3c9a05433  $dmg" | shasum -a 256 -c -
+          mkdir "$RUNNER_TEMP/s2arm-volume"
+          hdiutil attach "$dmg" -nobrowse -readonly -mountpoint "$RUNNER_TEMP/s2arm-volume"
+          resources="$(find "$RUNNER_TEMP/s2arm-volume" -path '*.app/Contents/Resources/Engine/engine.json' -print -quit)"
+          test -n "$resources"
+          resources="${resources%/Engine/engine.json}"
+          test -f "$resources/Engine/pack/jobs/main.py"
+          test -x "$resources/Runtime/python/bin/python3"
+          echo "S2ARM_RESOURCES=$resources" >> "$GITHUB_ENV"
+          python -m pip install -r tools/requirements-ipa.txt
+      - name: Validate archive credentials
+        env:
+          ARTIFACT_PASSWORD: ${{ secrets.ARTIFACT_PASSWORD }}
+        run: python -m tools.build_private_game_ipa --check-artifact-password
+      - name: Reclaim space for the MK11 packages and merged RomFS
+        if: runner.environment == 'github-hosted'
+        shell: bash
+        run: |
+          set -euo pipefail
+          # The base and patch occupied about 32 GiB in run 92. The engine then
+          # required another 38 GiB before extraction. Leave room for shaders too.
+          enough_space() {
+            python -c 'import os, shutil, sys; sys.exit(shutil.disk_usage(os.environ["RUNNER_TEMP"]).free < 130 * 2**30)'
+          }
+          df -h "$RUNNER_TEMP"
+          if enough_space; then exit 0; fi
+          selected="$(cd "${DEVELOPER_DIR:?}" && pwd -P)"
+          [[ "$selected" == /Applications/Xcode*.app/Contents/Developer ]]
+          sudo xcode-select --switch "$selected"
+          shopt -s nullglob
+          for app in /Applications/Xcode*.app; do
+            [[ ! -L "$app" && -d "$app/Contents/Developer" ]] || continue
+            [[ "$(cd "$app/Contents/Developer" && pwd -P)" != "$selected" ]] || continue
+            echo "Reclaiming unused hosted-runner toolchain: $app"
+            sudo rm -rf -- "$app"
+            if enough_space; then break; fi
+          done
+          if ! enough_space; then
+            # Simulator runtimes and Android SDKs are optional on this disposable
+            # machine. The selected Xcode and its device SDKs are needed below.
+            xcrun simctl runtime delete all || true
+            sudo rm -rf -- "$HOME/Library/Android/sdk"
+          fi
+          xcrun --sdk iphoneos metal --version
+          df -h "$RUNNER_TEMP"
+
+      - name: Download the base and update for local verification
+        shell: bash
+        env:
+          MK11_GAME_URL: ${{ secrets.MK11_GAME_URL }}
+          MK11_UPDATE_URL: ${{ secrets.MK11_UPDATE_URL }}
+          KEYS_URL: ${{ secrets.KEYS_URL }}
+        run: |
+          set -euo pipefail
+          umask 077
+          : "${MK11_GAME_URL:?Set MK11_GAME_URL}" "${MK11_UPDATE_URL:?Set MK11_UPDATE_URL}" "${KEYS_URL:?Set KEYS_URL}"
+          folder="$(mktemp -d "$RUNNER_TEMP/mk11.XXXXXX")"
+          echo "MK11_INPUT_DIR=$folder" >> "$GITHUB_ENV"
+          mkdir "$folder/packages"
+          download() {
+            if ! curl --fail --location --silent --retry 3 --proto '=https' --proto-redir '=https' --output "$2" --url "$1" || ! test -s "$2"; then
+              echo "::error::Could not download $3. Check the direct download link."
+              exit 1
+            fi
+          }
+          download "$KEYS_URL" "$folder/prod.keys" KEYS_URL
+          download "$MK11_GAME_URL" "$folder/packages/base.nsp" MK11_GAME_URL
+          download "$MK11_UPDATE_URL" "$folder/packages/update.nsp" MK11_UPDATE_URL
+      - name: Build and export the standalone iPhone 15 game
+        run: python -m tools.mk11.s2arm_trial build
+      - name: Encrypt and fully read back both ZIPs
+        env:
+          ARTIFACT_PASSWORD: ${{ secrets.ARTIFACT_PASSWORD }}
+        run: python -m tools.mk11.s2arm_trial encrypt
+      - name: Upload encrypted IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: MK11-S2Arm-IPA
+          path: ${{ env.MK11_INPUT_DIR }}/encrypted/MK11-S2Arm-IPA.zip
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 3
+      - name: Upload encrypted Game-Data
+        uses: actions/upload-artifact@v4
+        with:
+          name: MK11-S2Arm-Game-Data
+          path: ${{ env.MK11_INPUT_DIR }}/encrypted/MK11-S2Arm-Game-Data.zip
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 3
+      - name: Remove private workspace
+        if: always()
+        shell: bash
+        run: |
+          if [[ -n "${MK11_INPUT_DIR:-}" && "$MK11_INPUT_DIR" == "$RUNNER_TEMP"/mk11.* ]]; then
+            rm -rf -- "$MK11_INPUT_DIR"
+          fi
