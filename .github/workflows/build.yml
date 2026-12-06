@@ -14,6 +14,10 @@ on:
         options:
           - "iPhone 15 or older (BC fallback)"
           - "iPhone 15 Pro/Pro Max or newer (standard)"
+      repack_102:
+        description: Split the completed Naruto A16 build 102 into encrypted signing IPA and game data
+        type: boolean
+        default: false
       test_only:
         description: Build and verify privately on the runner without publishing game files or raw logs
         type: boolean
@@ -61,7 +65,7 @@ jobs:
 
   build:
     needs: controls
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' && !inputs.repack_102
     runs-on: xcode-27
     timeout-minutes: 360
 
@@ -601,3 +605,46 @@ jobs:
           rm -rf \
             "$RUNNER_TEMP/nxnative" \
             "$RUNNER_TEMP/GameFiles"
+
+  repack:
+    if: github.event_name == 'workflow_dispatch' && inputs.repack_102
+    runs-on: xcode-27
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: python -m pip install -r tools/requirements-ipa.txt
+      - name: Download verified encrypted A16 build 102
+        uses: actions/download-artifact@v4
+        with:
+          run-id: 47640163911
+          name: Naruto-Storm-4-BC-Fallback-Encrypted
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/naruto-source
+      - name: Split game and DLC, encrypt both downloads and verify both archives
+        env:
+          ARTIFACT_PASSWORD: ${{ secrets.ARTIFACT_PASSWORD }}
+        run: python -m tools.naruto.split_ipa "$RUNNER_TEMP/naruto-source/Naruto-Storm-4.zip" "$RUNNER_TEMP/naruto-split"
+      - name: Upload the encrypted signing IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: Naruto-Slim-IPA
+          path: ${{ runner.temp }}/naruto-split/Naruto-Slim-IPA.zip
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: error
+      - name: Upload the encrypted game data and DLC
+        uses: actions/upload-artifact@v4
+        with:
+          name: Naruto-Game-Data
+          path: ${{ runner.temp }}/naruto-split/Naruto-Game-Data.zip
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: error
