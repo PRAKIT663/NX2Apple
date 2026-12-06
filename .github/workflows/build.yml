@@ -15,7 +15,7 @@ on:
         description: "Optional nxnative profile ID override (leave blank for automatic detection)"
         required: false
         type: string
-        default: "0100AD80208A8000"
+        default: "01006CF00CF60000"
 
 permissions:
   contents: read
@@ -26,6 +26,26 @@ jobs:
     timeout-minutes: 360
 
     steps:
+      - name: Fetch profiles and check the selected game before downloading inputs
+        env:
+          PROFILE_OVERRIDE: ${{ inputs.profile_id }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          profile_dir="$RUNNER_TEMP/peanuts-profile-source"
+          git clone --depth 1 https://github.com/igawa6/peanuts-native.git "$profile_dir"
+          if [[ -n "${PROFILE_OVERRIDE:-}" ]]; then
+            profile="$(printf '%s' "$PROFILE_OVERRIDE" | tr -d '[:space:]' | tr '[:lower:]' '[:upper:]')"
+            if [[ ! "$profile" =~ ^[0-9A-F]{16}$ ]]; then
+              echo "::error::Profile ID must be exactly 16 hexadecimal characters."
+              exit 1
+            fi
+            if [[ ! -d "$profile_dir/dm/games/$profile" ]]; then
+              echo "::error::Game profile folder not found in peanuts-native: dm/games/$profile"
+              exit 1
+            fi
+          fi
+
       - name: Checkout BC fallback version
         if: inputs.device == 'iPhone 15 or older (BC fallback)'
         uses: actions/checkout@v4
@@ -344,16 +364,12 @@ jobs:
           echo "DETECTED_TITLE_ID=$DETECTED_ID" >> "$GITHUB_ENV"
 
       - name: Sync Peanuts game profile, tools, and patches
-        env:
-          PEANUTS_REPO_URL: "https://github.com/igawa6/peanuts-native.git"
         shell: bash
         run: |
           set -euo pipefail
-          PEANUTS_TMP="/tmp/peanuts"
-          rm -rf "$PEANUTS_TMP"
+          PEANUTS_TMP="$RUNNER_TEMP/peanuts-profile-source"
 
           echo "Syncing game profile $DM_GAME and toolchain from peanuts-native..."
-          git clone --depth 1 "$PEANUTS_REPO_URL" "$PEANUTS_TMP"
 
           GAME_SRC="$PEANUTS_TMP/dm/games/$DM_GAME"
           if [[ ! -d "$GAME_SRC" ]]; then
