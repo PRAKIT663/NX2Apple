@@ -66,6 +66,17 @@ jobs:
     timeout-minutes: 360
 
     steps:
+      - name: Validate the artifact password before building
+        if: ${{ !inputs.test_only }}
+        env:
+          ARTIFACT_PASSWORD: ${{ secrets.ARTIFACT_PASSWORD }}
+        shell: python
+        run: |
+          import os
+          password = os.environ["ARTIFACT_PASSWORD"]
+          if len(password) < 16 or not password.strip():
+              raise SystemExit("Configure ARTIFACT_PASSWORD (minimum 16 characters).")
+
       - name: Check DLC configuration
         if: inputs.include_dlc
         env:
@@ -531,31 +542,62 @@ jobs:
           print(f"Verified {len(payloads)} nonempty add-on files in the packaged app.")
           PY
 
-      - name: Upload IPA
+      - name: Check out the encrypted packager
+        if: success() && !inputs.test_only
+        uses: actions/checkout@v4
+        with:
+          path: naruto-packager
+          sparse-checkout: tools
+          persist-credentials: false
+
+      - name: Install the AES ZIP dependencies
+        if: success() && !inputs.test_only
+        working-directory: naruto-packager
+        shell: bash
+        run: |
+          python -m pip install -r tools/requirements-ipa.txt
+
+      - name: Encrypt and verify the Naruto download
+        if: success() && !inputs.test_only
+        working-directory: naruto-packager
+        env:
+          ARTIFACT_PASSWORD: ${{ secrets.ARTIFACT_PASSWORD }}
+        shell: python
+        run: |
+          import os
+          import sys
+          import tempfile
+          from pathlib import Path
+          sys.path.insert(0, os.getcwd())
+          from tools.build_private_game_ipa import read_artifact_password, write_encrypted_zip, load_aes_zip
+
+          password = read_artifact_password()
+          root = Path(os.environ["RUNNER_TEMP"])
+          archive = root / "Naruto-Storm-4.zip"
+          with tempfile.TemporaryDirectory(dir=root) as source:
+              ipa = Path(source) / "Naruto-Storm-4.ipa"
+              (root / "NxNative.ipa").rename(ipa)
+              write_encrypted_zip(Path(source), archive, password)
+              with load_aes_zip().AESZipFile(archive) as check:
+                  check.setpassword(password)
+                  if check.namelist() != [ipa.name] or check.testzip() is not None:
+                      raise ValueError("Encrypted IPA verification failed.")
+
+      - name: Upload the encrypted IPA
         if: success() && !inputs.test_only
         uses: actions/upload-artifact@v4
         with:
-          name: NxNative-IPA-${{ inputs.device == 'iPhone 15 or older (BC fallback)' && 'BC-Fallback' || 'Standard' }}
-          path: ${{ runner.temp }}/NxNative.ipa
+          name: Naruto-Storm-4-${{ inputs.device == 'iPhone 15 or older (BC fallback)' && 'BC-Fallback' || 'Standard' }}-Encrypted
+          path: ${{ runner.temp }}/Naruto-Storm-4.zip
+          compression-level: 0
           if-no-files-found: error
-          retention-days: 7
-
-      - name: Upload build logs if available
-        if: always() && !inputs.test_only
-        uses: actions/upload-artifact@v4
-        with:
-          name: NxNative-Build-Logs
-          path: |
-            ${{ runner.temp }}/GameFiles/*_build/logs/
-            ${{ runner.temp }}/GameFiles/*_survey/
-          if-no-files-found: ignore
           retention-days: 7
 
       - name: Clean up downloaded files and keys
         if: always()
         shell: bash
         run: |
-          rm -f "$RUNNER_TEMP/NxNative.ipa"
+          rm -f "$RUNNER_TEMP/NxNative.ipa" "$RUNNER_TEMP/Naruto-Storm-4.zip"
           rm -rf \
             "$RUNNER_TEMP/nxnative" \
             "$RUNNER_TEMP/GameFiles"
