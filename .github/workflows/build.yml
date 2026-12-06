@@ -14,6 +14,10 @@ on:
         options:
           - "iPhone 15 or older (BC fallback)"
           - "iPhone 15 Pro/Pro Max or newer (standard)"
+      include_dlc:
+        description: Include matching DLC from DLC_URL and verify the packaged content
+        type: boolean
+        default: true
       profile_id:
         description: "Optional nxnative profile ID override (leave blank for automatic detection)"
         required: false
@@ -58,7 +62,18 @@ jobs:
     timeout-minutes: 360
 
     steps:
+      - name: Check DLC configuration
+        if: inputs.include_dlc
+        env:
+          HAS_DLC: ${{ secrets.DLC_URL != '' }}
+        run: |
+          if [[ "$HAS_DLC" != true ]]; then
+            echo "::error::Set DLC_URL before building with DLC enabled."
+            exit 1
+          fi
+
       - name: Fetch profiles and check the selected game before downloading inputs
+        if: inputs.device == 'iPhone 15 Pro/Pro Max or newer (standard)'
         env:
           PROFILE_OVERRIDE: ${{ inputs.profile_id }}
         shell: bash
@@ -103,6 +118,7 @@ jobs:
           ref: main
 
       - name: Free up disk space on macOS runner
+        if: runner.environment == 'github-hosted'
         run: |
           sudo rm -rf \
             /Applications/Xcode.app/Contents/Developer/Platforms/Watch*.platform \
@@ -135,13 +151,13 @@ jobs:
           set -euo pipefail
           brew install xcodegen zstd spirv-cross unar glslang
           python -m pip install --upgrade pip
-          python -m pip install lz4 capstone fonttools backports.zstd gdown zbic
+          python -m pip install lz4 'capstone>=5,<6' fonttools backports.zstd gdown zbic
 
       - name: Download game files and keys
         env:
           GAME_URL: ${{ secrets.Game_URL }}
           UPDATE_URL: ${{ secrets.Update_URL }}
-          DLC_URL: ${{ secrets.DLC_URL }}
+          DLC_URL: ${{ inputs.include_dlc && secrets.DLC_URL || '' }}
           KEYS_URL: ${{ secrets.Keys_URL }}
         shell: bash
         run: |
@@ -330,8 +346,7 @@ jobs:
           GAME_DIR="$RUNNER_TEMP/GameFiles"
           DETECTED_ID=""
 
-          if [[ -z "${PROFILE_OVERRIDE:-}" ]]; then
-            DETECTED_ID="$(python - "$GAME_DIR" <<'PY'
+          DETECTED_ID="$(python - "$GAME_DIR" <<'PY'
           import re
           import struct
           import sys
@@ -392,6 +407,9 @@ jobs:
           print(next(iter(candidates)))
           PY
             )"
+          if [[ "$DETECTED_ID" != 01006CF00CF60000 && "$DETECTED_ID" != 010084D00CF5E000 ]]; then
+            echo "::error::The selected base package is not an expected Naruto title."
+            exit 1
           fi
 
           PROFILE_ID="$(echo "${PROFILE_OVERRIDE:-$DETECTED_ID}" | tr -d '[:space:]' | tr '[:lower:]' '[:upper:]')"
@@ -400,12 +418,17 @@ jobs:
             exit 1
           fi
 
+          if [[ "$PROFILE_ID" != "$DETECTED_ID" ]]; then
+            echo "::error::Selected profile does not match the base title ID."
+            exit 1
+          fi
           echo "Detected base title ID: $DETECTED_ID"
           echo "Shader profile ID: $PROFILE_ID"
           echo "DM_GAME=$PROFILE_ID" >> "$GITHUB_ENV"
           echo "DETECTED_TITLE_ID=$DETECTED_ID" >> "$GITHUB_ENV"
 
       - name: Sync Peanuts game profile, tools, and patches
+        if: inputs.device == 'iPhone 15 Pro/Pro Max or newer (standard)'
         shell: bash
         run: |
           set -euo pipefail
@@ -486,6 +509,23 @@ jobs:
 
           echo "IPA successfully created: $OUTPUT"
           ls -lh "$OUTPUT"
+
+      - name: Verify DLC is included in the built app
+        if: inputs.include_dlc
+        run: |
+          python - <<'PY'
+          import os
+          import zipfile
+          from pathlib import Path, PurePosixPath
+          with zipfile.ZipFile(Path(os.environ["RUNNER_TEMP"]) / "NxNative.ipa") as ipa:
+              payloads = [entry for entry in ipa.infolist()
+                          if entry.file_size and len(parts := PurePosixPath(entry.filename).parts) >= 4
+                          and parts[0] == "Payload" and parts[1].endswith(".app")
+                          and parts[2].lower() == "aoc"]
+          if not payloads:
+              raise SystemExit("DLC was requested but the packaged app contains no add-on data.")
+          print(f"Verified {len(payloads)} nonempty add-on files in the packaged app.")
+          PY
 
       - name: Upload IPA
         if: success()
