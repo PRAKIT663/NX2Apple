@@ -46,7 +46,7 @@ jobs:
           cd engine
           sdk="$(xcrun --sdk iphoneos --show-sdk-path)"
           flags=(-target arm64-apple-ios26.0 -isysroot "$sdk" -fobjc-arc -fmodules
-                 -Idm/ios/tests/duo/Sources/Fixtures -Idm/ios/Sources -Idm/host)
+                 -Idm/host/tests/memory_profile -Idm/ios/Sources -Idm/host)
           for source in DmGamepad front_ios; do
             xcrun --sdk iphoneos clang "${flags[@]}" -c "dm/ios/Sources/$source.m" -o "$RUNNER_TEMP/$source.o"
           done
