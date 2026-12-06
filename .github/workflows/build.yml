@@ -14,6 +14,10 @@ on:
         options:
           - "iPhone 15 or older (BC fallback)"
           - "iPhone 15 Pro/Pro Max or newer (standard)"
+      test_only:
+        description: Build and verify privately on the runner without publishing game files or raw logs
+        type: boolean
+        default: false
       include_dlc:
         description: Include matching DLC from DLC_URL and verify the packaged content
         type: boolean
@@ -528,7 +532,7 @@ jobs:
           PY
 
       - name: Upload IPA
-        if: success()
+        if: success() && !inputs.test_only
         uses: actions/upload-artifact@v4
         with:
           name: NxNative-IPA-${{ inputs.device == 'iPhone 15 or older (BC fallback)' && 'BC-Fallback' || 'Standard' }}
@@ -537,7 +541,7 @@ jobs:
           retention-days: 7
 
       - name: Upload build logs if available
-        if: always()
+        if: always() && !inputs.test_only
         uses: actions/upload-artifact@v4
         with:
           name: NxNative-Build-Logs
@@ -551,6 +555,7 @@ jobs:
         if: always()
         shell: bash
         run: |
+          rm -f "$RUNNER_TEMP/NxNative.ipa"
           rm -rf \
             "$RUNNER_TEMP/nxnative" \
             "$RUNNER_TEMP/GameFiles"
