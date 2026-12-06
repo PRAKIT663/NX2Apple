@@ -1,6 +1,9 @@
 name: NxNative - Generic IPA Builder
 
 on:
+  push:
+    branches: [experiment/naruto-storm-4-a16]
+    paths: ['tools/naruto/**', '.github/workflows/build.yml']
   workflow_dispatch:
     inputs:
       device:
@@ -21,7 +24,36 @@ permissions:
   contents: read
 
 jobs:
+  controls:
+    name: Compile Naruto touch controls and display settings for iPhone
+    runs-on: xcode-27
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: mianmuhammadse/nxnative-nobc
+          ref: 9d12f4ef33edf96728ecefaee80c9db26f5c1e16
+          path: engine
+          persist-credentials: false
+      - name: Apply the native controls and compile both iOS sources with the device SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 tools/naruto/prepare.py engine
+          cd engine
+          sdk="$(xcrun --sdk iphoneos --show-sdk-path)"
+          flags=(-target arm64-apple-ios26.0 -isysroot "$sdk" -fobjc-arc -fmodules
+                 -Idm/ios/tests/duo/Sources/Fixtures -Idm/ios/Sources -Idm/host)
+          for source in DmGamepad front_ios; do
+            xcrun --sdk iphoneos clang "${flags[@]}" -c "dm/ios/Sources/$source.m" -o "$RUNNER_TEMP/$source.o"
+          done
+
   build:
+    needs: controls
+    if: github.event_name == 'workflow_dispatch'
     runs-on: xcode-27
     timeout-minutes: 360
 
@@ -50,9 +82,19 @@ jobs:
         if: inputs.device == 'iPhone 15 or older (BC fallback)'
         uses: actions/checkout@v4
         with:
-          repository: mianmuhammadse/nxnative
-          ref: no-bc
+          repository: mianmuhammadse/nxnative-nobc
+          ref: 9d12f4ef33edf96728ecefaee80c9db26f5c1e16
 
+      - name: Checkout Naruto control resources
+        if: inputs.device == 'iPhone 15 or older (BC fallback)'
+        uses: actions/checkout@v4
+        with:
+          path: naruto-config
+          persist-credentials: false
+          sparse-checkout: tools/naruto
+      - name: Apply the tested controls and adaptive output to the game engine
+        if: inputs.device == 'iPhone 15 or older (BC fallback)'
+        run: python3 naruto-config/tools/naruto/prepare.py .
       - name: Checkout standard nxnative version
         if: inputs.device == 'iPhone 15 Pro/Pro Max or newer (standard)'
         uses: actions/checkout@v4
