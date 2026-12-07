@@ -1,0 +1,152 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 8916e20..2602bf1 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -6359,6 +6359,23 @@ static int fill_nonfinite(const tex_t *t, const uint8_t *p, id<MTLTexture> mt) {
+     else if (pf == MTLPixelFormatRGBA32Float || pf == MTLPixelFormatRG32Float || pf == MTLPixelFormatR32Float) { n = t->L.size / 4; for (uint64_t i = 0; i < n; i++) { uint32_t v; memcpy(&v, p + i * 4, 4); if (((v >> 23) & 255) == 255) return 1; } }
+     return 0;
+ }
++static int decode_bc_blocks(id<MTLBuffer> blocks, id<MTLTexture> base, NSUInteger level,
++                            NSUInteger slice, NSUInteger w, NSUInteger h, NSUInteger row, uint32_t format) {
++    static id at; static int failed; NSError *err = nil;
++    if (failed) return 0;
++    if (!at) { at = rec_table(tab_new(2, 1, 0, &err)); if (!at) { failed = 1; MLOG("【红】 BC blocks drawn on a GPU without BC: cannot create the decode argument table: %s", err.localizedDescription.UTF8String); return 0; } }
++    MTLPixelFormat vf = base.pixelFormat == MTLPixelFormatRGBA8Unorm_sRGB ? MTLPixelFormatRGBA8Unorm : base.pixelFormat;
++    id<MTLTexture> v = mtl_view(base, vf, MTLTextureType2D, NSMakeRange(level, 1), NSMakeRange(slice, 1));
++    id<MTLBuffer> pb = nil; size_t po = arena_alloc(32, &pb);
++    if (!v || !pb) { if (v) defer_obj_unref(v); RED_ONCE(206, "BC blocks drawn on a GPU without BC: cannot create the decode view / parameters"); return 0; }
++    uint32_t *pp = (uint32_t *)((uint8_t *)pb.contents + po); pp[0] = 0; pp[1] = (uint32_t)row; pp[2] = (uint32_t)w; pp[3] = (uint32_t)h; pp[4] = format; pp[5] = 0;
++    if (g_blit) { enc_b_end(g_blit); g_blit = nil; }
++    id ce = enc_c_begin(NULL); enc_c_table(ce, at);
++    tab_buf(at, blocks, 0, 0); tab_buf(at, pb, po, 1); tab_tex(at, v, 0);
++    enc_c_pso(ce, bcd_ready()); enc_c_dispatch(ce, MTLSizeMake((((w + 3) / 4) + 7) / 8, (((h + 3) / 4) + 7) / 8, 1), MTLSizeMake(8, 8, 1)); enc_c_end(ce);
++    args_dirty_all(); defer_obj_unref(v);
++    return 1;
++}
+ #include "nvn_texture_storage.inc"
+ // #674: write back GPU-written unreferenced shared textures queued by alias_orph_evict (why=2) to their guest pool storage before releasing the Metal texture,
+ //   so rebuilding a texture over the same untouched storage (e.g. cached terrain normal maps) reloads the GPU-computed content instead of all zeros, while still
+@@ -8314,19 +8331,7 @@ static int bcdec_attach(MTLRenderPassAttachmentDescriptor *a, const tex_t *t, id
+ }
+ // 遍结束：影子的块已拷进 e->buf（行距 row），bcd 把它们解进底贴图的那一级那一层（参数同 up_flush 的 up_dec：源偏移、行距、宽、高、格式号）
+ static void bcdec_flush(const bcrt_t *e, NSUInteger row) {
+-    static id at; static int failed; NSError *err = nil;
+-    if (failed) return;
+-    if (!at) { at = rec_table(tab_new(2, 1, 0, &err)); if (!at) { failed = 1; MLOG("【红】 BC blocks drawn on a GPU without BC: cannot create the decode argument table: %s", err.localizedDescription.UTF8String); return; } }
+-    MTLPixelFormat vf = e->base.pixelFormat == MTLPixelFormatRGBA8Unorm_sRGB ? MTLPixelFormatRGBA8Unorm : e->base.pixelFormat;
+-    id<MTLTexture> v = mtl_view(e->base, vf, MTLTextureType2D, NSMakeRange(e->level, 1), NSMakeRange(e->slice, 1));
+-    id<MTLBuffer> pb = nil; size_t po = arena_alloc(32, &pb);
+-    if (!v || !pb) { RED_ONCE(206, "BC blocks drawn on a GPU without BC: cannot create the decode view / parameters"); return; }
+-    uint32_t *pp = (uint32_t *)((uint8_t *)pb.contents + po); pp[0] = 0; pp[1] = (uint32_t)row; pp[2] = (uint32_t)e->w; pp[3] = (uint32_t)e->h; pp[4] = e->dec; pp[5] = 0;
+-    if (g_blit) { enc_b_end(g_blit); g_blit = nil; }
+-    id ce = enc_c_begin(NULL); enc_c_table(ce, at);
+-    tab_buf(at, e->buf, 0, 0); tab_buf(at, pb, po, 1); tab_tex(at, v, 0);
+-    enc_c_pso(ce, bcd_ready()); enc_c_dispatch(ce, MTLSizeMake((e->bw + 7) / 8, (e->bh + 7) / 8, 1), MTLSizeMake(8, 8, 1)); enc_c_end(ce);
+-    args_dirty_all(); defer_obj_unref(v);
++    decode_bc_blocks(e->buf, e->base, e->level, e->slice, e->w, e->h, row, e->dec);
+ }
+ static MTLPixelFormat rt_view_fmt(id<MTLTexture> base, const view_t *v, int has_v) {
+     MTLPixelFormat spf;
+diff --git a/graphics/nvn/gfx/nvn/nvn_texture_storage.inc b/graphics/nvn/gfx/nvn/nvn_texture_storage.inc
+index 446387f..696f813 100644
+--- a/graphics/nvn/gfx/nvn/nvn_texture_storage.inc
++++ b/graphics/nvn/gfx/nvn/nvn_texture_storage.inc
+@@ -90,7 +90,14 @@ static const char *texture_storage_upload(const p_copy_b2t *c, id<MTLBuffer> sou
+ // Read that storage on the same GPU timeline, rather than uploading a CPU snapshot.
+ static int texture_storage_load(const tex_t *t, id<MTLTexture> mt) {
+     uint32_t pf; int expanded;
+-    if (fmt_unpack(t->d.format, &pf, &expanded) || t->d.samples > 1 || (t->d.flags & (NVN_TEXTURE_FLAGS_LINEAR | NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET))) return 0;
++    int unpack = fmt_unpack(t->d.format, &pf, &expanded);
++    // On A16, BC7's Metal storage holds decoded pixels. Decode the current GPU
++    // blocks after storage_move, on this submission, for each mip and array slice.
++    int bc7 = unpack && (t->d.format == 0x4d || t->d.format == 0x4e) &&
++        (t->d.target == NVN_TEXTURE_TARGET_2D || t->d.target == NVN_TEXTURE_TARGET_2D_ARRAY) &&
++        mt.pixelFormat == (MTLPixelFormat)pf && (mt.usage & MTLTextureUsageShaderWrite) &&
++        bc_gpu_dec(t);
++    if ((unpack && !bc7) || t->d.samples > 1 || (t->d.flags & (NVN_TEXTURE_FLAGS_LINEAR | NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET))) return 0;
+     if ((t->d.flags & NVN_TEXTURE_FLAGS_SPARSE) && (!t->pool || (t->pool->flags & NVN_MEMORY_POOL_FLAGS_VIRTUAL))) return 0;   // SPARSE in a physical pool: laid out like any other (texture_storage_upload)
+     void *sb; uint64_t so;
+     if (!nvn_be_addr((uint64_t)t->mem, t->L.size, &sb, &so)) return 0;
+@@ -118,8 +125,16 @@ static int texture_storage_load(const tex_t *t, id<MTLTexture> mt) {
+         NVNcopyRegion r = {0, 0, 0, (int)w, (int)h, (int)dz};
+         for (unsigned layer = 0; layer < t->L.layers; layer++) {
+             if (!storage_move(t, lv, layer, &r, tiled, so, linear, 0, row, image, 1)) return 0;
++            if (bc7) {
++                if (!decode_bc_blocks(linear, mt, lv, layer, w, h, row, bcd_fmt(t->d.format))) return 0;
++                continue;
++            }
+             enc_b_copy_buffer_texture(blit(), linear, 0, row, image, MTLSizeMake(w, h, dz), mt, layer, lv, MTLOriginMake(0, 0, 0));
+         }
+     }
++    if (bc7) {
++        static int noted;
++        if (!noted++) MLOG("MK11 BC7 GPU pool decode completed (serial=%llu)", (unsigned long long)t->serial);
++    }
+     return 1;
+ }
+diff --git a/ios/app.m b/ios/app.m
+index b28baf2..74f7d81 100644
+--- a/ios/app.m
++++ b/ios/app.m
+@@ -1055,7 +1055,11 @@ static void top_alert(UIWindow *w, NSString *title, NSString *body) {
+     [a addAction:[UIAlertAction actionWithTitle:S2AL(@"common.ok") style:UIAlertActionStyleDefault handler:nil]];
+     [top presentViewController:a animated:YES completion:nil];
+ }
++#import "MK11Activation.h"
++
+ @interface S2ASceneDelegate ()
++@property(nonatomic) BOOL mk11Authorized;
++- (void)openAuthorizedScene:(UIWindowScene *)ws options:(UISceneConnectionOptions *)options;
+ - (void)enterGame;
+ - (void)bootFromScene;
+ - (void)bootFromSceneState;
+@@ -1766,6 +1770,7 @@ static void widget_open(NSURL *url, void *ctx) {
+ }
+ @implementation S2ASceneDelegate
+ - (void)scene:(UIScene *)scene openURLContexts:(NSSet<UIOpenURLContext *> *)contexts {
++    if (!self.mk11Authorized) return;
+     (void)scene;
+     if (s2a_cert_handle_url(contexts.anyObject.URL)) return;   // SideStore 交回签名证书（0.6.0，cert_import.m）
+     widget_open(contexts.anyObject.URL, (__bridge void *)self);
+@@ -1840,6 +1845,20 @@ static void widget_open(NSURL *url, void *ctx) {
+     g_brightness = ws.screen.brightness;
+ #endif
+     self.window = [[UIWindow alloc] initWithWindowScene:ws];
++    MK11Activation *gate = [MK11Activation new];
++    __weak S2ASceneDelegate *weakSelf = self;
++    gate.onAllowed = ^{
++        S2ASceneDelegate *owner = weakSelf;
++        if (!owner || owner.mk11Authorized) return;
++        owner.mk11Authorized = YES;
++        [owner openAuthorizedScene:ws options:options];
++        [owner bootFromSceneState];
++    };
++    self.window.rootViewController = gate;
++    [self.window makeKeyAndVisible];
++}
++
++- (void)openAuthorizedScene:(UIWindowScene *)ws options:(UISceneConnectionOptions *)options {
+     if (s2a_launch_ctx_container() && !atomic_load(&g_game_picked)) {   // 多款容器：先出游戏库，不建游戏界面、不挂加载页
+         [self showLibrary];
+ #if TARGET_OS_TV
+@@ -1932,6 +1951,7 @@ static void widget_open(NSURL *url, void *ctx) {
+     [self bootFromScene];
+ }
+ - (void)bootFromScene {
++    if (!self.mk11Authorized) return;
+     if (!s2a_host_boot_pending()) return;
+     if (s2a_launch_ctx_container() && !atomic_load(&g_game_picked)) return;   // 多款容器：等游戏库 Play（预热进程同样只显示库）
+     if (self.managingSaves || self.cloudSyncing) return;
+diff --git a/ios/settings.m b/ios/settings.m
+index 5e53256..4ddbb93 100644
+--- a/ios/settings.m
++++ b/ios/settings.m
+@@ -325,7 +325,7 @@ BOOL s2a_ios_game_default_shown(NSUserDefaults *defaults, NSString *key) {
+ NSArray<NSDictionary *> *s2a_ios_graphics_options(void) {
+     return @[
+         @{@"key": @"S2AResolutionScale", @"title": S2AL(@"gfx.resolution"), @"initial": @"1",
+-          @"values": @[@"0.5", @"0.75", @"1", @"1.5", @"2"], @"labels": @[@"0.5×", @"0.75×", @"1×", @"1.5×", @"2×"]},
++          @"values": @[@"0.5", @"0.75", @"1", @"1.5", @"2"], @"labels": @[@"0.5× (Low)", @"0.75×", @"1× (Native)", @"1.5×", @"2× (High)"]},
+         @{@"key": @"S2AAntiAliasing", @"title": S2AL(@"gfx.antiAliasing"), @"initial": @"None",
+           @"values": @[@"None", @"SmaaMedium", @"SmaaHigh"], @"labels": @[S2AL(@"gfx.antiAliasing.off"), S2AL(@"gfx.antiAliasing.medium"), S2AL(@"gfx.antiAliasing.high")]},
+         @{@"key": @"S2AScalingFilter", @"title": S2AL(@"gfx.filter"), @"initial": @"Bilinear",

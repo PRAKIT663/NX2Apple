@@ -1,5 +1,6 @@
 // MK11 uses the existing per-install activation service and its own game identifier.
 #include <stdlib.h>
+#import <Security/Security.h>
 
 @interface MK11Activation : UIViewController
 @property (nonatomic, copy) void (^onAllowed)(void);
@@ -80,6 +81,35 @@
     return token;
 }
 
+// The server binds the license to this installation. Keep the last approved
+// installation token in a non-migrating Keychain item for offline launches.
+- (NSDictionary *)receiptItem {
+    return @{(__bridge id)kSecClass:(__bridge id)kSecClassGenericPassword,
+             (__bridge id)kSecAttrService:@"MK11-S2Arm/redeemed/v1",
+             (__bridge id)kSecAttrAccount:@"installation"};
+}
+
+- (BOOL)hasOfflineReceipt {
+    NSMutableDictionary *q = [[self receiptItem] mutableCopy];
+    q[(__bridge id)kSecReturnData] = @YES;
+    CFTypeRef raw = NULL;
+    if (SecItemCopyMatching((__bridge CFDictionaryRef)q, &raw) != errSecSuccess) return NO;
+    NSData *data = CFBridgingRelease(raw);
+    return [data isEqual:[_installation dataUsingEncoding:NSUTF8StringEncoding]];
+}
+
+- (BOOL)rememberApproval {
+    NSMutableDictionary *item = [[self receiptItem] mutableCopy];
+    NSDictionary *attrs = @{(__bridge id)kSecValueData:[_installation dataUsingEncoding:NSUTF8StringEncoding],
+                            (__bridge id)kSecAttrAccessible:(__bridge id)kSecAttrAccessibleWhenUnlockedThisDeviceOnly};
+    [item addEntriesFromDictionary:attrs];
+    OSStatus status = SecItemAdd((__bridge CFDictionaryRef)item, NULL);
+    if (status == errSecDuplicateItem) {
+        status = SecItemUpdate((__bridge CFDictionaryRef)[self receiptItem], (__bridge CFDictionaryRef)attrs);
+    }
+    return status == errSecSuccess;
+}
+
 - (void)submit {
     [self.view endEditing:YES];
     NSString *code = _code.hidden ? nil : [[_code.text stringByTrimmingCharactersInSet:
@@ -120,10 +150,23 @@
         id allowed = [payload isKindOfClass:NSDictionary.class] ? payload[@"allowed"] : nil;
         dispatch_async(dispatch_get_main_queue(), ^{
             if (!error && status == 200 && [allowed isEqual:@YES]) {
+                if ([self rememberApproval]) {
+                    if (self.onAllowed) self.onAllowed();
+                } else {
+                    self->_status.text = @"Could not save activation. Unlock the device and retry.";
+                    self->_submit.enabled = YES;
+                    self->_code.enabled = YES;
+                }
+                return;
+            }
+            if (!code && [error.domain isEqualToString:NSURLErrorDomain] &&
+                (error.code == NSURLErrorNotConnectedToInternet || error.code == NSURLErrorNetworkConnectionLost ||
+                 error.code == NSURLErrorTimedOut) && [self hasOfflineReceipt]) {
                 if (self.onAllowed) self.onAllowed();
                 return;
             }
             if (!error && status == (code ? 403 : 200) && [allowed isEqual:@NO]) {
+                SecItemDelete((__bridge CFDictionaryRef)[self receiptItem]);
                 self->_code.hidden = NO;
                 [self->_submit setTitle:@"Activate" forState:UIControlStateNormal];
                 self->_status.text = code ? @"This code could not activate this installation." :

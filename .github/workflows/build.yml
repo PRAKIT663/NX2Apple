@@ -1,5 +1,12 @@
 name: S2Arm - Mortal Kombat 11 A16
 on:
+  push:
+    branches: [experiment/s2arm-mk11-a16]
+    paths:
+      - tools/mk11/s2arm-ios.patch
+      - tools/mk11/s2arm_trial.py
+      - tools/mk11/MK11Activation.h
+      - .github/workflows/build.yml
   workflow_dispatch:
     inputs:
       device:
@@ -82,6 +89,32 @@ jobs:
           xcrun --sdk iphoneos metal --version
           df -h "$RUNNER_TEMP"
 
+      - name: Check out the matching S2Arm engine
+        uses: actions/checkout@v4
+        with:
+          repository: jhaizhou-ops/S2Arm
+          ref: aa9e9494541b3bd716fbf27afa6c5f1f575d2558
+          path: s2arm-engine
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: s2arm-engine/compat/tree/global.json
+      - name: Build the MK11 iOS shell with activation and BC7 pool decoding
+        working-directory: s2arm-engine
+        env:
+          S2A_VPX: '1'
+          S2A_DAV1D: '1'
+        run: |
+          set -euo pipefail
+          brew install bash make meson ninja yasm
+          export PATH="$(brew --prefix)/bin:$PATH"
+          git apply ../tools/mk11/s2arm-ios.patch
+          cp ../tools/mk11/MK11Activation.h ios/
+          git add ios graphics/nvn/gfx/nvn
+          git -c user.name=builder -c user.email=builder@localhost commit -qm 'Build the MK11 standalone shell'
+          bash services/systemdata/make_tzdata.sh --prepare-sources
+          bash pack/shell_build.sh "$RUNNER_TEMP/mk11-shell"
+          echo "MK11_SHELL=$RUNNER_TEMP/mk11-shell" >> "$GITHUB_ENV"
       - name: Download the base and update for local verification
         shell: bash
         env:

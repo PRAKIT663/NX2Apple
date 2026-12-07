@@ -1,6 +1,7 @@
 """Export the MK11 S2Arm standalone trial using the release launcher's job API."""
 import json
 import os
+import plistlib
 import re
 import subprocess
 import sys
@@ -21,7 +22,7 @@ def build():
     library = ROOT / "library"
     common = dict(schema=1, privateRoot=str(ROOT / "private"), library=str(library),
                   resources=str(resources), engineDir=str(engine), engineBundle=str(engine),
-                  developerDir=os.environ["DEVELOPER_DIR"], uiLanguage="en")
+                  shellDir=os.environ["MK11_SHELL"], developerDir=os.environ["DEVELOPER_DIR"], uiLanguage="en")
     def run(operation, **args):
         request = ROOT / "request.json"
         request.write_text(json.dumps(dict(common, operation=operation, jobId=operation, **args)))
@@ -71,8 +72,18 @@ def build():
             raise SystemExit(f"Invalid export for {key}")
         if suffix == ".ipa":
             with zipfile.ZipFile(path) as ipa:
-                if not any(re.fullmatch(r"Payload/[^/]+\.app/Info\.plist", p) for p in ipa.namelist()) or ipa.testzip():
+                infos = [name for name in ipa.namelist() if re.fullmatch(r"Payload/[^/]+\.app/Info\.plist", name)]
+                if len(infos) != 1 or ipa.testzip():
                     raise SystemExit("Invalid IPA contents")
+                info = infos[0]
+                bundle = info.rsplit("/", 1)[0]
+                executable = plistlib.loads(ipa.read(info))["CFBundleExecutable"]
+                binary = ipa.read(f"{bundle}/{executable}")
+                for marker in (b"MK11Activation", b"openAuthorizedScene:options:",
+                               b"MK11 BC7 GPU pool decode completed", b"S2AResolutionScale"):
+                    if marker not in binary:
+                        raise SystemExit(f"Exported IPA is missing {marker.decode()}")
+                print("Verified activation gate, BC7 pool decoder and render-resolution control in the IPA")
         dest = ROOT / "stage" / group
         dest.mkdir(parents=True, exist_ok=True)
         os.link(path, dest / path.name)
