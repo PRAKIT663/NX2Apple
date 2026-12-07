@@ -7,6 +7,7 @@ import subprocess
 import sys
 from urllib.parse import urlsplit
 import libarchive
+import rarfile
 from tools.build_private_game_ipa import download
 
 FORMATS = {".nsp", ".nsz", ".xci", ".xcz"}
@@ -32,6 +33,18 @@ def header_type(header):
     return None
 
 
+def package_suffix(filename):
+    path = Path(filename)
+    suffix = path.suffix.lower()
+    return suffix if suffix in FORMATS and not path.name.startswith("._") else None
+
+
+def output_path(root, label, count, suffix, size):
+    if not size or size < 0 or size > shutil.disk_usage(root).free:
+        raise SystemExit(f"{label}: insufficient space or invalid package size")
+    return root / "packages" / f"{label}-{count}{suffix}"
+
+
 def prepare(root, label):
     source = root / (label + ".download")
     fetch(label.upper() + "_URL", source)
@@ -40,21 +53,37 @@ def prepare(root, label):
     if suffix:
         source.rename(root / "packages" / (label + suffix))
         return
-    count = 0
-    with libarchive.file_reader(str(source)) as archive:
-        for entry in archive:
-            member = Path(os.fsdecode(entry.pathname))
-            if not entry.isfile or entry.islnk or member.name.startswith("._") or member.suffix.lower() not in FORMATS:
-                continue
-            if not entry.size or entry.size > shutil.disk_usage(root).free:
-                raise SystemExit(f"{label}: insufficient space or invalid package size")
-            target = root / "packages" / f"{label}-{count}{member.suffix.lower()}"
-            with target.open("xb") as out:
-                for block in entry.get_blocks():
-                    out.write(block)
-            if target.stat().st_size != entry.size:
-                raise SystemExit(f"{label}: incomplete package")
-            count += 1
+    if rarfile.is_rarfile(source):
+        print(f"{label}: extracting RAR package members", flush=True)
+        rarfile.tool_setup(bsdtar=False)
+        with rarfile.RarFile(source, errors="strict") as archive:
+            members = ((info.filename, info.file_size, info) for info in archive.infolist()
+                       if info.is_file() and not info.file_redir)
+            count = 0
+            for filename, size, info in members:
+                suffix = package_suffix(filename)
+                if not suffix:
+                    continue
+                target = output_path(root, label, count, suffix, size)
+                with archive.open(info) as reader, target.open("xb") as out:
+                    shutil.copyfileobj(reader, out, length=1 << 20)
+                if target.stat().st_size != size:
+                    raise SystemExit(f"{label}: incomplete RAR member")
+                count += 1
+    else:
+        count = 0
+        with libarchive.file_reader(str(source)) as archive:
+            for entry in archive:
+                suffix = package_suffix(os.fsdecode(entry.pathname))
+                if not suffix or not entry.isfile or entry.islnk:
+                    continue
+                target = output_path(root, label, count, suffix, entry.size)
+                with target.open("xb") as out:
+                    for block in entry.get_blocks():
+                        out.write(block)
+                if target.stat().st_size != entry.size:
+                    raise SystemExit(f"{label}: incomplete package")
+                count += 1
     if not count:
         raise SystemExit(f"{label}: no game packages")
     source.unlink()

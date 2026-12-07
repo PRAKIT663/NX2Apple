@@ -107,7 +107,8 @@ jobs:
           umask 077
           folder="$(mktemp -d "$RUNNER_TEMP/naruto.XXXXXX")"
           echo "NARUTO_INPUT_DIR=$folder" >> "$GITHUB_ENV"
-          python -m pip install gdown
+          brew install unar
+          python -m pip install gdown 'rarfile==4.2'
           python -m tools.naruto_s2arm.inputs "$folder"
       - name: Build and export the standalone iPhone 15 game
         run: python -m tools.naruto_s2arm.s2arm_trial build
