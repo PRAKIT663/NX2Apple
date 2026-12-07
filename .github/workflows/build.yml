@@ -40,6 +40,7 @@ jobs:
       expected_update: ${{ inputs.dragon_ball_version }}
       expected_dlc_count: ${{ inputs.dragon_ball_dlc_count }}
     secrets:
+      archive_password: ${{ secrets.ARTIFACT_PASSWORD }}
       game_url: ${{ secrets.DRAGON_BALL_GAME_URL }}
       update_url: ${{ secrets.DRAGON_BALL_UPDATE_URL }}
       dlc_url: ${{ secrets.DRAGON_BALL_DLC_URL }}
