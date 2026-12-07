@@ -103,7 +103,7 @@ jobs:
           export PATH="$(brew --prefix)/bin:$PATH"
           git apply ../tools/mk11/s2arm-ios.patch
           cp ../tools/mk11/MK11Activation.h ios/
-          git add ios graphics/nvn/gfx/nvn
+          git add ios graphics/nvn graphics/metal/gal_ios_layer.m
           git -c user.name=builder -c user.email=builder@localhost commit -qm 'Build the MK11 standalone shell'
           bash services/systemdata/make_tzdata.sh --prepare-sources
           bash pack/shell_build.sh "$RUNNER_TEMP/mk11-shell"

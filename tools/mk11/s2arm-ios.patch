@@ -1,5 +1,63 @@
+diff --git a/graphics/metal/gal_ios_layer.m b/graphics/metal/gal_ios_layer.m
+index bb3acb2..bed4657 100644
+--- a/graphics/metal/gal_ios_layer.m
++++ b/graphics/metal/gal_ios_layer.m
+@@ -3,6 +3,7 @@
+ #include <TargetConditionals.h>
+ #if TARGET_OS_IPHONE
+ #import <UIKit/UIKit.h>
++#include "../nvn/gfx/nvn/mk11_graphics.h"
+ #import <QuartzCore/CAMetalLayer.h>
+ #endif
+ #import "gal_internal.h"
+@@ -20,7 +21,7 @@ static CGFloat out_scale(CGRect b, CGFloat s) {
+     if (cap < 0) { const char *e = getenv("NXGAL_TV_MAX_WIDTH"); cap = e && atof(e) > 0 ? atof(e) : 1920; }
+     if (b.size.width * s > cap && b.size.width > 0) s = cap / b.size.width;
+ #else
+-    (void)b;
++    s = mk11_output_scale(b.size.width, b.size.height, s, getenv("MK11_OUTPUT_HEIGHT"));
+ #endif
+     return s;
+ }
+diff --git a/graphics/nvn/gfx/nvn/mk11_graphics.h b/graphics/nvn/gfx/nvn/mk11_graphics.h
+new file mode 100644
+index 0000000..260edf6
+--- /dev/null
++++ b/graphics/nvn/gfx/nvn/mk11_graphics.h
+@@ -0,0 +1,31 @@
++#ifndef MK11_GRAPHICS_H
++#define MK11_GRAPHICS_H
++#include <string.h>
++
++/* Cap the shorter drawable edge. The game viewport and input stay in points. */
++static inline double mk11_output_scale(double width, double height, double scale, const char *preset) {
++    int cap = 540;
++    if (preset && !strcmp(preset, "480")) cap = 480;
++    else if (preset && !strcmp(preset, "720")) cap = 720;
++    else if (preset && !strcmp(preset, "1080")) cap = 1080;
++    double edge = width < height ? width : height;
++    return edge * scale > cap ? cap / edge : scale;
++}
++
++/* Dragon Ball's surface-only policy: leave atlases, shadows and authored LOD alone. */
++static inline int mk11_surface_sampler(int minf, int magf, int compare, int reduction,
++                                       int ws, int wt, float low, float high, float bias) {
++    return minf == 5 && magf && !compare && !reduction &&
++        (ws == 1 || ws == 6) && (wt == 1 || wt == 6) && low <= 0 && high >= 2 && bias == 0;
++}
++static inline void mk11_texture_profile(const char *preset, float *bias, float *aniso) {
++    if (!preset) return;
++    if (!strcmp(preset, "balanced")) {
++        *bias = 0.5f;
++        if (*aniso > 4) *aniso = 4;
++    } else if (!strcmp(preset, "light")) {
++        *bias = 1.0f;
++        if (*aniso > 2) *aniso = 2;
++    }
++}
++#endif
 diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
-index 8916e20..2602bf1 100644
+index 8916e20..06b2729 100644
 --- a/graphics/nvn/gfx/nvn/nvn_mtl.m
 +++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
 @@ -6359,6 +6359,23 @@ static int fill_nonfinite(const tex_t *t, const uint8_t *p, id<MTLTexture> mt) {
@@ -47,6 +105,23 @@ index 8916e20..2602bf1 100644
  }
  static MTLPixelFormat rt_view_fmt(id<MTLTexture> base, const view_t *v, int has_v) {
      MTLPixelFormat spf;
+@@ -10866,8 +10871,16 @@ void nvn_be_reg_tex(int tid, const tex_t *t, const view_t *v) {
+     }
+ }
+ static void samp_drop(const samp_par *p, int variant);   // sampler descriptions counted live (gap #14, below samp_by_id)
++#include "mk11_graphics.h"
+ void nvn_be_reg_samp(int sid, const samp_par *sp) {
+     int id_ = sid; if (id_ < 0) return;
++    samp_par adjusted;
++    if (mk11_surface_sampler(sp->minf, sp->magf, sp->cmp_mode, sp->reduction,
++                             sp->ws, sp->wt, sp->lod_min, sp->lod_max, sp->lod_bias)) {
++        adjusted = *sp;
++        mk11_texture_profile(getenv("MK11_SURFACE_TEXTURES"), &adjusted.lod_bias, &adjusted.aniso);
++        sp = &adjusted;   /* Both Metal samplers and shader-emulated LOD use this registration. */
++    }
+     rmu_lock();
+     if (id_ >= g_nsreg) { int n = id_ + 256;
+         if (!GROW(g_sreg, (size_t)n * sizeof *g_sreg, "sampler registration table") || !GROW(g_sreg_ok, (size_t)n, "sampler registration table") || !GROW(g_sview, (size_t)n * sizeof *g_sview, "sampler registration table")
 diff --git a/graphics/nvn/gfx/nvn/nvn_texture_storage.inc b/graphics/nvn/gfx/nvn/nvn_texture_storage.inc
 index 446387f..696f813 100644
 --- a/graphics/nvn/gfx/nvn/nvn_texture_storage.inc
@@ -84,6 +159,38 @@ index 446387f..696f813 100644
 +    }
      return 1;
  }
+diff --git a/graphics/nvn/host_adapt.m b/graphics/nvn/host_adapt.m
+index c023ce7..f0ed298 100644
+--- a/graphics/nvn/host_adapt.m
++++ b/graphics/nvn/host_adapt.m
+@@ -5,6 +5,7 @@
+ //   每上屏一帧通知 s2a_frame_presented、模式开关给出的对外入口（s2a_nvn_bootstrap_entry / s2a_direct_frame_count / s2a_direct_suspend）。
+ #include "host/dm.h"
+ #include "host/front.h"
++#include "gfx/nvn/mk11_graphics.h"
+ #include "../../runtime/include/s2a_gfx_mode.h"
+ #include "../../runtime/include/s2a_direct_host.h"
+ #include "../../runtime/include/s2a_docs.h"   // 文档根唯一取法（S2A_DOCS，否则 $HOME/Documents）
+@@ -271,7 +272,8 @@ static void layout_layer(UIView *v, CAMetalLayer *l) {
+     //   设 0.75 时可画尺寸按 0.75 倍、图层框不变，交系统合成器放大。代价可能反过来（尺寸不符时合成器要自己缩放），真机 A/B 定生死前缺省不动；换屏重摆沿用同一倍数
+     static double k = -1; if (k < 0) { const char *e = getenv("S2A_OUT_SCALE"); k = e ? atof(e) : 1.0; if (!(k >= 0.5 && k <= 1.0)) k = 1.0;
+         if (k != 1.0) LOG("直连：出图层可画尺寸按 %.2f 倍（S2A_OUT_SCALE），交系统合成器放大", k); }
+-    l.drawableSize = CGSizeMake(floor(w * s * k), floor(h * s * k));
++    double pixelScale = mk11_output_scale(w, h, s * k, getenv("MK11_OUTPUT_HEIGHT"));
++    l.drawableSize = CGSizeMake(round(w * pixelScale), round(h * pixelScale));
+     [CATransaction commit];
+ }
+ static int g_relayout_due;   // 主线程：后台期间出图层挪回了根视图，欠一次重摆（回前台补，见 front_metal_layer 登记的通知）
+@@ -317,7 +319,8 @@ static void layer_session_check(void) {
+     unsigned g = s2a_session_generation(), o = atomic_load(&g_layer_gen);
+     if (g == o || !atomic_compare_exchange_strong(&g_layer_gen, &o, g)) return;
+     dispatch_async(dispatch_get_main_queue(), ^{
+-        double a0 = g_out_a, a1 = out_aspect(); if (!(a1 > 0) || a1 == a0) return;
++        double a0 = g_out_a, a1 = out_aspect(); if (!(a1 > 0)) return;
++        if (a1 == a0) { s2a_direct_relayout(); return; }
+         g_out_a = a1; CGSize d0 = g_layer.drawableSize; s2a_direct_relayout(); CGSize d1 = g_layer.drawableSize;
+         if (d0.width == d1.width && d0.height == d1.height) { g_relayout_due = 1; return; }   // 没摆（在后台）：回前台补（front_metal_layer 登记的通知）
+         LOG("直连：新一局出图比例 %.3f → %.3f，出图层重摆为 %.0fx%.0f 像素", a0, a1, g_layer.drawableSize.width, g_layer.drawableSize.height);
 diff --git a/ios/app.m b/ios/app.m
 index b28baf2..74f7d81 100644
 --- a/ios/app.m
@@ -137,11 +244,33 @@ index b28baf2..74f7d81 100644
      if (!s2a_host_boot_pending()) return;
      if (s2a_launch_ctx_container() && !atomic_load(&g_game_picked)) return;   // 多款容器：等游戏库 Play（预热进程同样只显示库）
      if (self.managingSaves || self.cloudSyncing) return;
+diff --git a/ios/app_settings.m b/ios/app_settings.m
+index 44e6f35..5320053 100644
+--- a/ios/app_settings.m
++++ b/ios/app_settings.m
+@@ -507,7 +507,7 @@ static NSString *recommended_note(NSString *key, NSString *note) {
+ - (NSArray<NSNumber *> *)graphicsRows {
+     BOOL fpsP = NO;
+     for (S2ACPatchGroup *g in _patchGroups) for (S2ACPatchItem *it in g.items) if (it.followsFps60) fpsP = YES;
+-    NSMutableArray *rows = [@[@0, @1, @2, @3] mutableCopy];
++    NSMutableArray *rows = [@[@4, @5, @0, @1, @2, @3] mutableCopy];
+     [rows addObject:@21];   // 游戏内亮度（按款，所有游戏都有；跟随系统 / 50 / 65 / 80 / 100%）
+     [rows addObject:@6];   // 满屏：没有宽屏补丁也列（11-15 维护者「没补丁的游戏手动打开满屏就走咱们通用方案」，#2205），缺省关；有补丁时副标题写补丁接管
+     if (fpsP) [rows addObject:@7];
 diff --git a/ios/settings.m b/ios/settings.m
-index 5e53256..4ddbb93 100644
+index 5e53256..c4b38ca 100644
 --- a/ios/settings.m
 +++ b/ios/settings.m
-@@ -325,7 +325,7 @@ BOOL s2a_ios_game_default_shown(NSUserDefaults *defaults, NSString *key) {
+@@ -68,7 +68,7 @@ void s2a_ios_apply_overlay_settings(NSUserDefaults *defaults) {
+ // 画面类、会因游戏而异的键：分辨率 / 抗锯齿 / 缩放滤镜 / 帧率上限 / 宽屏 / 60 帧（含手动开）/ 主机模式 / 社区补丁，
+ //   以及撑不住就问玩家的「问过」与「本款原生 60 帧」记号——原先全在 App 级，一款游戏自动退回 16:9、关 60 帧会串到所有游戏
+ NSArray *s2a_ios_per_game_keys(void) {
+-    return @[@"S2AResolutionScale", @"S2AAntiAliasing", @"S2AScalingFilter", @"S2AFrameRateLimit", @"S2AWidescreen", @"S2AFps60",
++    return @[@"MK11OutputHeight", @"MK11SurfaceTextures", @"S2AResolutionScale", @"S2AAntiAliasing", @"S2AScalingFilter", @"S2AFrameRateLimit", @"S2AWidescreen", @"S2AFps60",
+              @"S2AFps60Manual", @"S2ADockedMode", @"S2ACommunityPatches", @"S2AWidescreenAsked", @"S2AFps60Asked", @"S2AFpsNative60", @"S2AFpsPick", S2AGameLanguageKey, @"S2AFrameInterp", @"S2AGameVolume",
+              @"S2AAudioDevice", @"S2AAudioVsSpeakers", @"S2AAudioVsHeadphones",   // 输出设备类型 + 两个虚拟环绕开关（#189 后续，5.1 虚拟环绕第二片，按游戏存）
+              @"S2AKeyboardMap",   // 外接键盘键位（ios/keyboard_settings.m，#1869）：按款存，同 Mac 启动器每款一份 input.json
+@@ -325,13 +325,17 @@ BOOL s2a_ios_game_default_shown(NSUserDefaults *defaults, NSString *key) {
  NSArray<NSDictionary *> *s2a_ios_graphics_options(void) {
      return @[
          @{@"key": @"S2AResolutionScale", @"title": S2AL(@"gfx.resolution"), @"initial": @"1",
@@ -150,3 +279,23 @@ index 5e53256..4ddbb93 100644
          @{@"key": @"S2AAntiAliasing", @"title": S2AL(@"gfx.antiAliasing"), @"initial": @"None",
            @"values": @[@"None", @"SmaaMedium", @"SmaaHigh"], @"labels": @[S2AL(@"gfx.antiAliasing.off"), S2AL(@"gfx.antiAliasing.medium"), S2AL(@"gfx.antiAliasing.high")]},
          @{@"key": @"S2AScalingFilter", @"title": S2AL(@"gfx.filter"), @"initial": @"Bilinear",
+           @"values": @[@"Bilinear", @"Nearest", @"MetalFX", @"Fsr"], @"labels": @[S2AL(@"gfx.filter.bilinear"), S2AL(@"gfx.filter.nearest"), S2AL(@"gfx.filter.metalfx"), S2AL(@"gfx.filter.fsr")]},   // Fsr：AMD FSR 1，只直连上屏认，通用模式按双线性
+         @{@"key": @"S2AFrameRateLimit", @"title": S2AL(@"gfx.fpsLimit"), @"initial": @"0",
+-          @"values": @[@"30", @"60", @"120", @"0"], @"labels": @[@"30", @"60", @"120", S2AL(@"gfx.fpsLimit.none")]}
++          @"values": @[@"30", @"60", @"120", @"0"], @"labels": @[@"30", @"60", @"120", S2AL(@"gfx.fpsLimit.none")]},
++        @{@"key": @"MK11OutputHeight", @"title": @"ความละเอียดภาพ (Output)", @"initial": @"540",
++          @"values": @[@"480", @"540", @"720", @"1080"], @"labels": @[@"480p", @"540p", @"720p", @"1080p"]},
++        @{@"key": @"MK11SurfaceTextures", @"title": @"รายละเอียดพื้นผิว (Texture)", @"initial": @"original",
++          @"values": @[@"original", @"balanced", @"light"], @"labels": @[@"ตามเกม", @"สมดุล", @"เบา"]}
+     ];
+ }
+ 
+@@ -403,6 +407,8 @@ void s2a_ios_apply_graphics_settings(NSUserDefaults *defaults) {
+         __unsafe_unretained NSString *initial;
+         __unsafe_unretained NSArray<NSString *> *values;
+     } options[] = {
++        {@"MK11OutputHeight", "MK11_OUTPUT_HEIGHT", @"540", @[@"480", @"540", @"720", @"1080"]},
++        {@"MK11SurfaceTextures", "MK11_SURFACE_TEXTURES", @"original", @[@"original", @"balanced", @"light"]},
+         {@"S2AResolutionScale", "S2A_RES_SCALE", @"1", @[@"0.5", @"0.75", @"1", @"1.5", @"2"]},
+         {@"S2AAntiAliasing", "S2A_ANTI_ALIASING", @"None", @[@"None", @"SmaaMedium", @"SmaaHigh"]},   // 不带 FXAA（10-30：NVIDIA FXAA 3.11 没有授权条款）；存过的 Fxaa 按无效值清除
+         {@"S2AScalingFilter", "S2A_SCALING_FILTER", @"Bilinear", @[@"Bilinear", @"Nearest", @"MetalFX", @"Fsr"]},   // 画质提升：标准 / 2D 游戏专用 / 锐利放大（MetalFX 空间放大，graphics/nvn/gfx/nvn/nvn_present_fx.inc）/ FSR（AMD FSR 1，nvn_present_fsr.inc）

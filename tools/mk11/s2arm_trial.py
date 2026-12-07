@@ -80,10 +80,11 @@ def build():
                 executable = plistlib.loads(ipa.read(info))["CFBundleExecutable"]
                 binary = ipa.read(f"{bundle}/{executable}")
                 for marker in (b"MK11Activation", b"openAuthorizedScene:options:",
-                               b"MK11 BC7 GPU pool decode completed", b"S2AResolutionScale"):
+                               b"MK11 BC7 GPU pool decode completed", b"S2AResolutionScale",
+                               b"MK11_OUTPUT_HEIGHT", b"MK11_SURFACE_TEXTURES"):
                     if marker not in binary:
                         raise SystemExit(f"Exported IPA is missing {marker.decode()}")
-                print("Verified activation gate, BC7 pool decoder and render-resolution control in the IPA")
+                print("Verified activation gate, BC7 pool decoder and output/texture controls in the IPA")
         dest = ROOT / "stage" / group
         dest.mkdir(parents=True, exist_ok=True)
         os.link(path, dest / path.name)
