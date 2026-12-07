@@ -13,10 +13,6 @@ on:
         default: "iPhone 15 or older (BC fallback)"
         options:
           - "iPhone 15 or older (BC fallback)"
-      device_request:
-        description: Leave empty to build IPA, or enter an installation UUID to issue an offline code
-        type: string
-        required: false
       test_only:
         description: Build and verify privately on the runner without publishing game files or raw logs
         type: boolean
@@ -67,7 +63,7 @@ jobs:
 
   build:
     needs: controls
-    if: github.event_name == 'workflow_dispatch' && inputs.device_request == '' && inputs.device == 'iPhone 15 or older (BC fallback)'
+    if: github.event_name == 'workflow_dispatch' && inputs.device == 'iPhone 15 or older (BC fallback)'
     runs-on: xcode-27
     timeout-minutes: 360
 
@@ -130,12 +126,19 @@ jobs:
           sparse-checkout: tools/naruto
       - name: Apply the tested controls and adaptive output to the game engine
         if: inputs.device == 'iPhone 15 or older (BC fallback)'
-        env:
-          NARUTO_ACTIVATION_SEED: ${{ secrets.GAME_ACTIVATION_SEED || secrets.NARUTO_ACTIVATION_SEED }}
         run: |
-          python3 -m venv "$RUNNER_TEMP/issuer-build"
-          "$RUNNER_TEMP/issuer-build/bin/pip" install cryptography
-          "$RUNNER_TEMP/issuer-build/bin/python" naruto-config/tools/naruto/activation.py header dm/ios/Sources/NarutoIssuer.h
+          set -euo pipefail
+          curl --fail --silent --show-error --proto '=https' --max-time 30 --retry 3 'https://dragon-ball-activation.fcprakit02443.workers.dev/naruto/offline/public-key' > "$RUNNER_TEMP/naruto-public.json"
+          python3 - "$RUNNER_TEMP/naruto-public.json" <<'PY'
+          import base64, json, sys
+          from pathlib import Path
+          data = json.loads(Path(sys.argv[1]).read_text())
+          raw = base64.b64decode(data["publicKey"], validate=True)
+          if data.get("game") != "naruto-storm-4-a16" or len(raw) != 65 or raw[0] != 4:
+              raise ValueError("Invalid Naruto issuer key")
+          encoded = base64.b64encode(raw).decode("ascii")
+          Path("dm/ios/Sources/NarutoIssuer.h").write_text(f'#define NR_PUBLIC_KEY @"{encoded}"\n')
+          PY
           python3 naruto-config/tools/naruto/prepare.py .
       - name: Checkout standard nxnative version
         if: inputs.device == 'iPhone 15 Pro/Pro Max or newer (standard)'
@@ -624,46 +627,3 @@ jobs:
           rm -rf \
             "$RUNNER_TEMP/nxnative" \
             "$RUNNER_TEMP/GameFiles"
-
-  issue:
-    if: github.event_name == 'workflow_dispatch' && inputs.device_request != ''
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.13'
-      - run: python -m pip install cryptography -r tools/requirements-ipa.txt
-      - name: Sign one installation and encrypt its activation code
-        env:
-          DEVICE_REQUEST: ${{ inputs.device_request }}
-          NARUTO_ACTIVATION_SEED: ${{ secrets.GAME_ACTIVATION_SEED || secrets.NARUTO_ACTIVATION_SEED }}
-          ARTIFACT_PASSWORD: ${{ secrets.ARTIFACT_PASSWORD }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          umask 077
-          work="$(mktemp -d)"
-          trap 'rm -rf "$work"' EXIT
-          python tools/naruto/activation.py issue "$work/Activation.txt"
-          python - "$work" <<'PY'
-          import os, sys
-          from pathlib import Path
-          from tools.build_private_game_ipa import read_artifact_password, write_encrypted_zip, load_aes_zip
-          password = read_artifact_password()
-          dest = Path(os.environ["RUNNER_TEMP"]) / "Naruto-Activation-Code.zip"
-          write_encrypted_zip(Path(sys.argv[1]), dest, password)
-          with load_aes_zip().AESZipFile(dest) as archive:
-              archive.setpassword(password)
-              if archive.namelist() != ["Activation.txt"] or archive.testzip() is not None:
-                  raise ValueError("Activation archive verification failed")
-          PY
-      - uses: actions/upload-artifact@v4
-        with:
-          name: Naruto-Activation-Code
-          path: ${{ runner.temp }}/Naruto-Activation-Code.zip
-          retention-days: 1
-          if-no-files-found: error
-
