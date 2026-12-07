@@ -14,10 +14,49 @@ from tools.build_private_game_ipa import load_aes_zip, read_artifact_password, w
 ROOT = Path(os.environ["BOMBERMAN_INPUT_DIR"]).resolve()
 
 
+def unpack_rar(path):
+    import libarchive
+    from libarchive.exception import ArchiveError
+
+    extracted = path.with_suffix(".unpacked")
+    found = False
+    try:
+        with libarchive.file_reader(str(path)) as archive:
+            for entry in archive:
+                member = Path(os.fsdecode(entry.pathname))
+                if member.name.startswith("._") or member.suffix.lower() not in {".nsp", ".nsz", ".xci", ".xcz"}:
+                    continue
+                if found or not entry.isfile or entry.islnk:
+                    raise SystemExit(f"{path.stem}: expected one regular game package in this RAR")
+                size = entry.size
+                if size is None or size <= 0 or size > shutil.disk_usage(path.parent).free:
+                    raise SystemExit(f"{path.stem}: RAR member size is invalid or exceeds free space")
+                with extracted.open("xb") as dst:
+                    for block in entry.get_blocks(1024 * 1024):
+                        if dst.tell() + len(block) > size:
+                            raise SystemExit(f"{path.stem}: RAR member exceeds declared size")
+                        dst.write(block)
+                    if dst.tell() != size:
+                        raise SystemExit(f"{path.stem}: incomplete RAR member")
+                found = True
+        if not found:
+            raise SystemExit(f"{path.stem}: RAR contains no supported game package")
+        extracted.replace(path)
+        print(f"Unpacked {path.stem} RAR", flush=True)
+    except ArchiveError:
+        raise SystemExit(f"{path.stem}: RAR could not be read; verify the archive is complete and password-free") from None
+    finally:
+        extracted.unlink(missing_ok=True)
+
+
 def prepare_package(path):
     """Recover the real format after downloading through a URL without a filename."""
     with path.open("rb") as stream:
         header = stream.read(512)
+    if header.startswith((b"Rar!\x1a\x07\x00", b"Rar!\x1a\x07\x01\x00")):
+        unpack_rar(path)
+        with path.open("rb") as stream:
+            header = stream.read(512)
     if header.startswith(b"PK\x03\x04"):
         with zipfile.ZipFile(path) as archive:
             packages = [m for m in archive.infolist()
@@ -128,6 +167,9 @@ def build():
     expected = ["base", "update"] if len(packages) == 2 else ["base"]
     if kinds != expected:
         raise SystemExit("Imported package types do not match the supplied files.")
+    for pkg in game["packages"]:
+        if pkg["type"] == "update":
+            print(f"Verified matching update, package version {int(pkg['version'])}", flush=True)
     game_id = game["id"].upper()
     print(f"Verified title {game_id}, device target {target['gpuArch']}, iOS 27")
     run("layoutSet", gameId=game_id, layout="standalone")

@@ -76,7 +76,7 @@ jobs:
           test -f "$resources/Engine/pack/jobs/main.py"
           test -x "$resources/Runtime/python/bin/python3"
           echo "S2ARM_RESOURCES=$resources" >> "$GITHUB_ENV"
-          python -m pip install -r tools/requirements-ipa.txt
+          python -m pip install -r tools/requirements-ipa.txt 'libarchive-c==5.3'
       - name: Validate archive credentials
         env:
           ARTIFACT_PASSWORD: ${{ secrets.ARTIFACT_PASSWORD }}
