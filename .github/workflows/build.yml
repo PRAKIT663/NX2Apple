@@ -1,12 +1,5 @@
 name: S2Arm - Mortal Kombat 11 A16
 on:
-  push:
-    branches: [experiment/s2arm-mk11-a16]
-    paths:
-      - tools/mk11/s2arm-ios.patch
-      - tools/mk11/s2arm_trial.py
-      - tools/mk11/MK11Activation.h
-      - .github/workflows/build.yml
   workflow_dispatch:
     inputs:
       device:
