@@ -12,8 +12,70 @@ const json = (body, status = 200) => Response.json(body, {
   headers: { "Cache-Control": "no-store" },
 });
 
+const issuerPage = `<!doctype html><html lang="th"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Naruto Activation</title>
+<style>body{max-width:32rem;margin:3rem auto;padding:0 1rem;font:1rem/1.5 system-ui}label,input,button,textarea{display:block;margin:0.6rem 0;width:100%;box-sizing:border-box;font:inherit}input,button,textarea{padding:.7rem}textarea{min-height:6rem}</style>
+<h1>ออกรหัส Naruto</h1><form id="form"><label>Admin token ของ Cloudflare<input id="admin" type="password" autocomplete="off" required></label><label>รหัสเครื่องจากเกม<input id="device" required></label><button>ออกรหัสเฉพาะเครื่อง</button></form><label>รหัส Activation<textarea id="result" readonly></textarea></label>
+<script>document.querySelector('#form').onsubmit=async(e)=>{e.preventDefault();const result=document.querySelector('#result'),admin=document.querySelector('#admin');result.value='';try{const response=await fetch(location.pathname,{method:'POST',credentials:'omit',redirect:'error',headers:{Authorization:'Bearer '+admin.value.trim(),'X-Naruto-Device':document.querySelector('#device').value.trim()}});const data=await response.json();result.value=response.ok?data.activationCode:response.status===401?'ตรวจ Admin token อีกครั้ง':'ตรวจรหัสเครื่องอีกครั้ง';}catch{result.value='ติดต่อระบบออกรหัสไม่ได้';}finally{admin.value='';}}</script></html>`;
+const offlineKeyPath = "/naruto/offline/public-key";
+const offlineIssuePath = "/naruto/offline/issue";
+const deviceUUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const to64 = bytes => btoa(String.fromCharCode(...new Uint8Array(bytes)));
+const from64 = str => Uint8Array.from(atob(str), c => c.charCodeAt(0));
+
+// Keep a single game-specific issuer in the existing private D1 binding. Only
+// the authenticated issuance path reads the private part of the key.
+async function publicKey(db) {
+  await db.prepare("CREATE TABLE IF NOT EXISTS naruto_offline_issuer (id INTEGER PRIMARY KEY CHECK(id=1), pub TEXT NOT NULL, priv TEXT NOT NULL)").run();
+  const select = () => db.prepare("SELECT pub FROM naruto_offline_issuer WHERE id=1").first("pub");
+  const prior = await select();
+  if (prior) return prior;
+  const keys = await crypto.subtle.generateKey({name:"ECDSA", namedCurve:"P-256"}, true, ["sign","verify"]);
+  const pub = to64(await crypto.subtle.exportKey("raw", keys.publicKey));
+  const priv = to64(await crypto.subtle.exportKey("pkcs8", keys.privateKey));
+  await db.prepare("INSERT OR IGNORE INTO naruto_offline_issuer (id,pub,priv) VALUES (1,?,?)").bind(pub, priv).run();
+  return await select();
+}
+
+// Workers returns r||s. Apple's SecKeyVerifySignature expects ASN.1 DER.
+function signatureDER(signature) {
+  const raw = new Uint8Array(signature);
+  if (raw.length !== 64) throw new Error("Unexpected signature size");
+  function integer(bytes) {
+    let start = 0;
+    while (start < bytes.length - 1 && bytes[start] === 0) start++;
+    const part = Array.from(bytes.subarray(start));
+    if (part[0] >= 128) part.unshift(0);
+    return [2, part.length, ...part];
+  }
+  const body = [...integer(raw.subarray(0,32)), ...integer(raw.subarray(32))];
+  return Uint8Array.from([48, body.length, ...body]);
+}
+
+async function narutoOffline(request, env, path) {
+  if (path === offlineKeyPath) {
+    if (request.method !== "GET") return json({error:"method_not_allowed"}, 405);
+    return json({game:"naruto-storm-4-a16", publicKey:await publicKey(env.DB)});
+  }
+  if (request.method === "GET") return new Response(issuerPage, {headers:{"Content-Type":"text/html; charset=utf-8","Cache-Control":"no-store","Referrer-Policy":"no-referrer","Content-Security-Policy":"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'"}});
+  if (request.method !== "POST") return json({error:"method_not_allowed"}, 405);
+  if (!token.test(env.ADMIN_TOKEN ?? "") || request.headers.get("Authorization") !== "Bearer " + env.ADMIN_TOKEN) {
+    return json({error:"unauthorized"}, 401);
+  }
+  // No body is needed. The owner's client sends only a fixed-size device ID.
+  const device = request.headers.get("X-Naruto-Device") ?? "";
+  if (!deviceUUID.test(device)) return json({error:"invalid_device"}, 400);
+  await publicKey(env.DB);
+  const encoded = await env.DB.prepare("SELECT priv FROM naruto_offline_issuer WHERE id=1").first("priv");
+  const key = await crypto.subtle.importKey("pkcs8", from64(encoded), {name:"ECDSA", namedCurve:"P-256"}, false, ["sign"]);
+  const msg = new TextEncoder().encode("Naruto-Storm4-A16/offline/v1/" + device.toUpperCase());
+  const sig = await crypto.subtle.sign({name:"ECDSA", hash:"SHA-256"}, key, msg);
+  return json({activationCode:to64(signatureDER(sig))}, 201);
+}
+
 export default {
   async fetch(request, env) {
+    const route = new URL(request.url).pathname;
+    if (route === offlineKeyPath || route === offlineIssuePath) return narutoOffline(request, env, route);
     if (request.method !== "POST") return json({ error: "method_not_allowed" }, 405);
     const path = new URL(request.url).pathname;
     if (!["/issue", "/redeem", "/check", "/revoke"].includes(path)) {
