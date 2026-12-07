@@ -52,9 +52,9 @@ static void NRAfterAlert(UIAlertController *alert, void (^done)(void)) {
 
 static void NRPrompt(UIViewController *vc, NSString *device, NSString *status, void (^allow)(void)) {
     NSString *message = [NSString stringWithFormat:@"%@\n\nรหัสเครื่อง\n%@", status, device];
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Naruto Activation" message:message preferredStyle:UIAlertControllerStyleAlert];
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"เปิดใช้งาน Naruto" message:message preferredStyle:UIAlertControllerStyleAlert];
     [alert addTextFieldWithConfigurationHandler:^(UITextField *field) {
-        field.placeholder = @"วางรหัส Activation";
+        field.placeholder = @"วางรหัสเปิดใช้งาน";
         field.autocapitalizationType = UITextAutocapitalizationTypeNone;
         field.autocorrectionType = UITextAutocorrectionTypeNo;
     }];
@@ -64,7 +64,7 @@ static void NRPrompt(UIViewController *vc, NSString *device, NSString *status, v
     };
     [alert addAction:[UIAlertAction actionWithTitle:@"คัดลอกรหัสเครื่อง" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
         UIPasteboard.generalPasteboard.string = device;
-        again(@"คัดลอกแล้ว ส่งรหัสเครื่องให้คุณเอเพื่อขอ Activation");
+        again(@"คัดลอกแล้ว ส่งรหัสเครื่องให้คุณเอเพื่อขอรหัสเปิดใช้งาน");
     }]];
     [alert addAction:[UIAlertAction actionWithTitle:@"เปิดใช้" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
         NSString *input = [weakAlert.textFields.firstObject.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
@@ -82,7 +82,7 @@ static void NRActivate(UIViewController *vc, void (^allow)(void)) {
     if (!device.length) {
         device = NSUUID.UUID.UUIDString.uppercaseString;
         if (!NRSave(@"device", [device dataUsingEncoding:NSUTF8StringEncoding])) {
-            UIAlertController *error = [UIAlertController alertControllerWithTitle:@"Activation" message:@"อ่านหรือบันทึกรหัสเครื่องไม่ได้ ปลดล็อกเครื่องแล้วเปิดแอปใหม่" preferredStyle:UIAlertControllerStyleAlert];
+            UIAlertController *error = [UIAlertController alertControllerWithTitle:@"การเปิดใช้งาน" message:@"อ่านหรือบันทึกรหัสเครื่องไม่ได้ ปลดล็อกเครื่องแล้วเปิดแอปใหม่" preferredStyle:UIAlertControllerStyleAlert];
             [vc presentViewController:error animated:NO completion:nil];
             return;
         }

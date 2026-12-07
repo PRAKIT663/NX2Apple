@@ -7,8 +7,8 @@
 }
 
 - (void)padFileError:(NSString *)message {
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Touch controls" message:message preferredStyle:UIAlertControllerStyleAlert];
-    [alert addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"ปุ่มสัมผัส" message:message preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"ตกลง" style:UIAlertActionStyleDefault handler:nil]];
     [[self padPresenter] presentViewController:alert animated:YES completion:nil];
 }
 
@@ -32,12 +32,12 @@
 }
 
 - (void)restoreButtonArt {
-    if (_sel < G_A || _sel > G_Y) { [self padFileError:@"Select A, B, X or Y in the editor first."]; return; }
+    if (_sel < G_A || _sel > G_Y) { [self padFileError:@"เลือกปุ่ม A, B, X หรือ Y ในหน้าแก้ผังก่อน"]; return; }
     [self setButtonArt:nil group:_sel];
 }
 
 - (void)choosePadFile:(BOOL)image {
-    if (image && (_sel < G_A || _sel > G_Y)) { [self padFileError:@"Select A, B, X or Y in the editor first."]; return; }
+    if (image && (_sel < G_A || _sel > G_Y)) { [self padFileError:@"เลือกปุ่ม A, B, X หรือ Y ในหน้าแก้ผังก่อน"]; return; }
     _artTarget = image ? _sel : -1;
     UIDocumentPickerViewController *picker = [[UIDocumentPickerViewController alloc]
         initForOpeningContentTypes:@[image ? UTTypePNG : UTTypeJSON] asCopy:YES];
@@ -51,7 +51,7 @@
     NSDictionary *payload = @{@"format": @"naruto-pad-v1", @"groups": groups, @"opacity": @(_opacity), @"floating": @(_floating)};
     NSData *bytes = [NSJSONSerialization dataWithJSONObject:payload options:NSJSONWritingPrettyPrinted | NSJSONWritingSortedKeys error:nil];
     NSURL *url = [[NSURL fileURLWithPath:NSTemporaryDirectory()] URLByAppendingPathComponent:@"Naruto-controls.json"];
-    if (![bytes writeToURL:url atomically:YES]) { [self padFileError:@"Could not save the layout."]; return; }
+    if (![bytes writeToURL:url atomically:YES]) { [self padFileError:@"บันทึกผังปุ่มไม่ได้"]; return; }
     UIDocumentPickerViewController *picker = [[UIDocumentPickerViewController alloc] initForExportingURLs:@[url] asCopy:YES];
     [[self padPresenter] presentViewController:picker animated:YES completion:nil];
 }
@@ -88,12 +88,12 @@
     NSNumber *fileSize = nil;
     NSUInteger limit = _artTarget >= 0 ? 2*1024*1024 : 64*1024;
     if (![url getResourceValue:&fileSize forKey:NSURLFileSizeKey error:nil] || fileSize.unsignedLongLongValue > limit) {
-        [self padFileError:@"File too large. Use a JSON layout under 64 KB or a PNG under 2 MB."]; return;
+        [self padFileError:@"ไฟล์ใหญ่เกินไป ผัง JSON ต้องมีขนาดไม่เกิน 64 KB และรูป PNG ไม่เกิน 2 MB"]; return;
     }
     NSData *bytes = [NSData dataWithContentsOfURL:url];
-    if (!bytes.length || bytes.length > limit) { [self padFileError:@"Could not read the file."]; return; }
+    if (!bytes.length || bytes.length > limit) { [self padFileError:@"อ่านไฟล์ไม่ได้"]; return; }
     if (_artTarget < 0) {
-        if (![self importPadLayout:bytes]) [self padFileError:@"This file is not a valid Naruto touch layout."];
+        if (![self importPadLayout:bytes]) [self padFileError:@"ไฟล์นี้มีรูปแบบไม่ตรงกับผังปุ่มของ Naruto"];
         return;
     }
     CGImageSourceRef input = CGImageSourceCreateWithData((__bridge CFDataRef)bytes, NULL);
@@ -104,7 +104,7 @@
         thumb = CGImageSourceCreateThumbnailAtIndex(input, 0, (__bridge CFDictionaryRef)options);
     }
     if (input) CFRelease(input);
-    if (!thumb) { [self padFileError:@"Choose a readable PNG image."]; return; }
+    if (!thumb) { [self padFileError:@"กรุณาเลือกรูป PNG ที่เปิดอ่านได้"]; return; }
     NSData *art = UIImagePNGRepresentation([UIImage imageWithCGImage:thumb]);
     CGImageRelease(thumb);
     if (art) [self setButtonArt:art group:_artTarget];

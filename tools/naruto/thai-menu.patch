@@ -1,0 +1,505 @@
+diff --git a/dm/games/settings.tsv b/dm/games/settings.tsv
+index 680264dff..fbb7d7694 100644
+--- a/dm/games/settings.tsv
++++ b/dm/games/settings.tsv
+@@ -17,48 +17,48 @@
+ #   label, note  the setting's name and the line under it (may be empty; only for a setting with a cost: latency, memory, heat)
+ #   meta      optional, key=value pairs separated by ; (settings.py META lists the keys; docs/frontends.md, The settings list, describes them):
+ #             level=basic  a setting a front end shows first;  needs=<VAR>=<value>  a sub-setting, drawn only while the row that sets <VAR> has that value
+-DM_FPS_TARGET	choice	30=30 fps,40=40 fps?fixups:FRAME_STEP_120,60=60 fps,120=120 fps?DM_GAME_FPS_MAX==120	DM_GAME_FPS_TARGET	DM_GAME_FPS_TARGET!=0	Game	Frame rate		level=basic
+-DM_VARIABLE_STEP	toggle	-	0	fixups:FRAME_STEP_VARIABLE	Game	Variable frame rate	Advances the game by the time each frame took. Heavy scenes can run between 30 and 60 fps.	needs=DM_FPS_TARGET=60
+-DM_FRAMEGEN	toggle	-	0	gfxapi:nvn	Game	Frame generation	Shows 60 frames a second while the game draws 30 by synthesizing a frame between each two presents. Less work and heat than 60 fps, with more input delay than real 60; fast motion can smear.	needs=DM_FPS_TARGET=30
+-DM_DYNAMIC_RESOLUTION	toggle	-	0	fixups:DYNAMIC_RESOLUTION	Game	Dynamic resolution	Lets the game lower its resolution under load. Turn off to keep full resolution for the selected console mode.
+-DM_RENDER_SCALE	range	0.5:1.0:0.05	1.0	fixups:RENDER_SCALE	Game	Render scale		level=basic
+-DM_OPMODE	choice	1=Docked,0=Handheld	DM_GAME_OPMODE	always	Game	Console mode		level=basic
+-DM_FPS	choice	0=Auto,30=30 fps	0	DM_GAME_FPS_CAP==1	Game	Frame rate	Auto follows the game (Dread: 60 in play, 30 in cutscenes); 30 runs the GPU less and keeps the phone cooler.	level=basic
+-DM_DISPLAY_RES	choice	auto=Automatic,720=720p,1080=1080p,1440=1440p,2160=4K	auto	vi-res	Game	TV resolution	Higher renders more pixels: slower and warmer.	needs=DM_OPMODE=1
+-DM_PRESENT_UPSCALE	choice	off=Standard,metalfx=MetalFX	off	always	Game	Upscaling	Uses more GPU time and can increase heat.
+-DM_UPSCALER	choice	game=Game's own,metalfx=MetalFX	game	DM_GAME_UPSCALER_N!=0	Game	Game's upscaler
+-DM_HDR	choice	0=Off,1=BT.2446,2=Game's HDR?vi-hdr	0	always	Game	HDR	Brighter picture on an HDR (EDR) screen. A brighter screen uses more power.
+-DM_NVN_ANISO	choice	0=Game default,2=2x,4=4x,8=8x,16=16x	0	platform:mac&gfxapi:nvn	Game	Texture filtering	Sharper ground and walls seen at an angle. 16x costs little on a Mac.
+-DM_LANG	choice	languages	build:DM_LANG	languages>1	Game	Game language		level=basic
+-DM_FULLSCREEN	choice	0=Window,1=Fullscreen	0	platform:mac	Game	Display mode		level=basic
+-DM_PAUSE_ON_FOCUS_LOSS	toggle	-	0	platform:mac	Game	Pause when the game window loses focus	Suspends the game, graphics, and audio until its window is active again.
+-DM_VIEWPORT_CUSTOM	toggle	-	0	platform:ios	Game	Custom viewport	Sizes and moves the landscape picture while keeping its shape and the touch controls in place.
+-DM_VIEWPORT_SCALE	range	0.60:1.00:0.05	1.00	platform:ios	Game	Picture size	Relative to Fit, in landscape.	needs=DM_VIEWPORT_CUSTOM=1
+-DM_VIEWPORT_X	range	-1.00:1.00:0.25	0	platform:ios	Game	Horizontal position	Negative moves left; positive moves right.	needs=DM_VIEWPORT_CUSTOM=1
+-DM_VIEWPORT_Y	range	-1.00:1.00:0.25	0	platform:ios	Game	Vertical position	Negative moves up; positive moves down.	needs=DM_VIEWPORT_CUSTOM=1
+-DM_ROTATION	choice	auto=Automatic,landscape=Landscape,portrait=Portrait	auto	platform:ios	Game	Rotation
+-DM_NARUTO_OUTPUT	choice	0=Adaptive (A16),480=480p,540=540p,720=720p,-1=Native	0	platform:ios	Game	Output resolution	Adaptive uses 540p or 480p when hot or in Low Power Mode.	level=basic
+-DM_SHOW_FPS	toggle	-	build:DM_SHOW_FPS	platform:ios	Game	Frame-rate counter
+-DM_TOUCH_HAPTICS	toggle	-	1	platform:ios	Controls	Touch feedback
+-DM_MENU_BUTTON	choice	dim=Dimmed,fade=Auto-hide,off=Off	dim	platform:ios	Controls	Menu button
+-DM_MOTION	toggle	-	1	platform:ios	Controls	Motion controls	Tilt and gyro aiming; hold L3 and R3 for one second to recenter. Shaking works either way.
+-DM_RUMBLE	toggle	-	1	always	Controls	Game rumble		level=basic
+-DM_RUMBLE_GAIN	range	0:16:0.5	1.0	always	Controls	Rumble strength		needs=DM_RUMBLE=1
+-DM_RUMBLE_MIN	range	0:0.9:0.05	0	always	Controls	Rumble cutoff
+-DM_PAD_PRESS_TO_JOIN	toggle	-	0	always	Controls	Press a button to join
+-DM_KBD_PLAYER	choice	default=Shared,separate=Separate,each=Per keyboard	default	platform:mac	Controls	Keyboard mode	Shared: All keyboards and the first controller play as one player. Separate: All keyboards share one separate player, joining on their first mapped key press. Per keyboard: Each physical keyboard joins as its own player on its first mapped key press. Combine with Press a button to join to choose player order across keyboards and controllers. Per keyboard requires macOS Input Monitoring (applied after restarting the app; uses Separate until granted).
+-DM_PAD_BACKGROUND	toggle	-	0	platform:mac	Controls	Controllers in the background	Controllers keep playing the game while another window is in front. The keyboard and the mouse still stop.
+-DM_STICK_DEADZONE_L	choice	default=Default,0=Off,5=5%,10=10%,15=15%,20=20%,25=25%,30=30%,40=40%,50=50%	default	always	Controls	Left stick dead zone
+-DM_STICK_DEADZONE_R	choice	default=Default,0=Off,5=5%,10=10%,15=15%,20=20%,25=25%,30=30%,40=40%,50=50%	default	always	Controls	Right stick dead zone
+-DM_SW2	toggle	-	0	always	Controls	Switch 2 controllers	Plays Joy-Con 2 and Pro Controller 2 over Bluetooth: hold Sync on one during the game to pair it (on iPhone and iPad, after each start). The system asks once for Bluetooth access.
+-DM_NETWORK	toggle	lan/off	0	always	Controls	LAN play	Finds other players on the same Wi-Fi. For Ethernet, enter peer addresses. The system asks for local network access when this is turned on. If a player does not appear, add their address.	level=basic
+-DM_MIC	toggle	-	0	mac-mic	Controls	Microphone	Lets the game hear your microphone. macOS asks for access when you launch with this enabled.	level=basic
+-DM_MIC_GAIN	range	1:8:0.5	1	mac-mic	Controls	Microphone gain		needs=DM_MIC=1
+-DM_SCREEN_ASPECT	choice	auto=Match screen?platform:ios,1.6=MacBook (16:10)?platform:mac,1.43=iPhone Duo screen (1.43:1),0=16:9 (Switch)	auto|0	fixups:SCREEN_ASPECT	Game	Picture shape	Taller shapes render more pixels and can increase GPU time and heat.
+-DM_PRESENT_SNAP	toggle	-	DM_GAME_PRESENT_SNAP	gfxapi:nvn	Performance	Frame buffering	Up to one frame more display latency.
+-DM_PSO_MTL4	toggle	-	DM_GAME_PSO_MTL4|1	gfxapi:nvn	Performance	Metal 4 pipelines	Keeps a pipeline archive; uses more memory.
+-DM_PSO_PREBUILD	toggle	-	1	gfxapi:nvn	Performance	Pipeline prebuild	The first start waits a few minutes for it, once.	needs=DM_PSO_MTL4=1
+-DM_PSO_WARM_MAX	choice	0=No limit,3000=3000,6000=6000,12000=12000,20000=20000,30000=30000	0	gfxapi:nvn	Performance	Startup shader limit	Caps how many shaders prepare before the first frame (your device's list warms first and memory limits still stop prewarm early even with No limit). Lower values save startup time and memory, with more shader compilation during play.
+-DM_NVN_ENC_THREAD	toggle	-	1	gfxapi:nvn	Performance	Encode thread
+-DM_FPS_HOLD	toggle	on/off	DM_GAME_FPS_HOLD	DM_GAME_FPS_TARGET!=0	Performance	Hold frames when late
+-DM_METAL_HUD	toggle	-	0	always	Performance	Performance HUD
++DM_FPS_TARGET	choice	30=30 fps,40=40 fps?fixups:FRAME_STEP_120,60=60 fps,120=120 fps?DM_GAME_FPS_MAX==120	DM_GAME_FPS_TARGET	DM_GAME_FPS_TARGET!=0	Game	อัตราเฟรม		level=basic
++DM_VARIABLE_STEP	toggle	-	0	fixups:FRAME_STEP_VARIABLE	Game	อัตราเฟรมแปรผัน	Advances the game by the time each frame took. Heavy scenes can run between 30 and 60 fps.	needs=DM_FPS_TARGET=60
++DM_FRAMEGEN	toggle	-	0	gfxapi:nvn	Game	สร้างเฟรมแทรก	Shows 60 frames a second while the game draws 30 by synthesizing a frame between each two presents. Less work and heat than 60 fps, with more input delay than real 60; fast motion can smear.	needs=DM_FPS_TARGET=30
++DM_DYNAMIC_RESOLUTION	toggle	-	0	fixups:DYNAMIC_RESOLUTION	Game	ปรับความละเอียดอัตโนมัติ	Lets the game lower its resolution under load. Turn off to keep full resolution for the selected console mode.
++DM_RENDER_SCALE	range	0.5:1.0:0.05	1.0	fixups:RENDER_SCALE	Game	สัดส่วนความละเอียดที่ใช้วาดภาพ		level=basic
++DM_OPMODE	choice	1=ต่อแท่น,0=พกพา	DM_GAME_OPMODE	always	Game	โหมดเครื่องเกม		level=basic
++DM_FPS	choice	0=อัตโนมัติ,30=30 fps	0	DM_GAME_FPS_CAP==1	Game	อัตราเฟรม	Auto follows the game (Dread: 60 in play, 30 in cutscenes); 30 runs the GPU less and keeps the phone cooler.	level=basic
++DM_DISPLAY_RES	choice	auto=อัตโนมัติ,720=720p,1080=1080p,1440=1440p,2160=4K	auto	vi-res	Game	ความละเอียดเมื่อออกทีวี	Higher renders more pixels: slower and warmer.	needs=DM_OPMODE=1
++DM_PRESENT_UPSCALE	choice	off=มาตรฐาน,metalfx=MetalFX	off	always	Game	การขยายภาพ	Uses more GPU time and can increase heat.
++DM_UPSCALER	choice	game=ตามเกม,metalfx=MetalFX	game	DM_GAME_UPSCALER_N!=0	Game	ระบบขยายภาพของเกม
++DM_HDR	choice	0=ปิด,1=BT.2446,2=Game's HDR?vi-hdr	0	always	Game	HDR	Brighter picture on an HDR (EDR) screen. A brighter screen uses more power.
++DM_NVN_ANISO	choice	0=ตามเกม,2=2x,4=4x,8=8x,16=16x	0	platform:mac&gfxapi:nvn	Game	การกรองพื้นผิว	Sharper ground and walls seen at an angle. 16x costs little on a Mac.
++DM_LANG	choice	languages	build:DM_LANG	languages>1	Game	ภาษาที่เกมรองรับ		level=basic
++DM_FULLSCREEN	choice	0=หน้าต่าง,1=เต็มจอ	0	platform:mac	Game	โหมดแสดงผล		level=basic
++DM_PAUSE_ON_FOCUS_LOSS	toggle	-	0	platform:mac	Game	พักเกมเมื่อสลับหน้าต่าง	Suspends the game, graphics, and audio until its window is active again.
++DM_VIEWPORT_CUSTOM	toggle	-	0	platform:ios	Game	กำหนดพื้นที่แสดงภาพ	Sizes and moves the landscape picture while keeping its shape and the touch controls in place.
++DM_VIEWPORT_SCALE	range	0.60:1.00:0.05	1.00	platform:ios	Game	ขนาดภาพ	Relative to Fit, in landscape.	needs=DM_VIEWPORT_CUSTOM=1
++DM_VIEWPORT_X	range	-1.00:1.00:0.25	0	platform:ios	Game	ตำแหน่งภาพแนวนอน	Negative moves left; positive moves right.	needs=DM_VIEWPORT_CUSTOM=1
++DM_VIEWPORT_Y	range	-1.00:1.00:0.25	0	platform:ios	Game	ตำแหน่งภาพแนวตั้ง	Negative moves up; positive moves down.	needs=DM_VIEWPORT_CUSTOM=1
++DM_ROTATION	choice	auto=อัตโนมัติ,landscape=แนวนอน,portrait=แนวตั้ง	auto	platform:ios	Game	การหมุนหน้าจอ
++DM_NARUTO_OUTPUT	choice	0=อัตโนมัติ (A16),480=480p,540=540p,720=720p,-1=ตามหน้าจอ	0	platform:ios	Game	ความละเอียดภาพออก	โหมดอัตโนมัติใช้ 540p และลดเป็น 480p เมื่อเครื่องร้อนหรือเปิดโหมดประหยัดพลังงาน	level=basic
++DM_SHOW_FPS	toggle	-	build:DM_SHOW_FPS	platform:ios	Game	แสดงอัตราเฟรม
++DM_TOUCH_HAPTICS	toggle	-	1	platform:ios	Controls	การสั่นเมื่อแตะปุ่ม
++DM_MENU_BUTTON	choice	dim=หรี่ปุ่ม,fade=ซ่อนอัตโนมัติ,off=ปิด	dim	platform:ios	Controls	ปุ่มเมนู
++DM_MOTION	toggle	-	1	platform:ios	Controls	ควบคุมด้วยการเคลื่อนไหว	Tilt and gyro aiming; hold L3 and R3 for one second to recenter. Shaking works either way.
++DM_RUMBLE	toggle	-	1	always	Controls	การสั่นของเกม		level=basic
++DM_RUMBLE_GAIN	range	0:16:0.5	1.0	always	Controls	ความแรงของการสั่น		needs=DM_RUMBLE=1
++DM_RUMBLE_MIN	range	0:0.9:0.05	0	always	Controls	เกณฑ์การสั่นขั้นต่ำ
++DM_PAD_PRESS_TO_JOIN	toggle	-	0	always	Controls	กดปุ่มเพื่อเข้าร่วม
++DM_KBD_PLAYER	choice	default=Shared,separate=Separate,each=Per keyboard	default	platform:mac	Controls	โหมดแป้นพิมพ์	Shared: All keyboards and the first controller play as one player. Separate: All keyboards share one separate player, joining on their first mapped key press. Per keyboard: Each physical keyboard joins as its own player on its first mapped key press. Combine with Press a button to join to choose player order across keyboards and controllers. Per keyboard requires macOS Input Monitoring (applied after restarting the app; uses Separate until granted).
++DM_PAD_BACKGROUND	toggle	-	0	platform:mac	Controls	ใช้จอยขณะอยู่เบื้องหลัง	Controllers keep playing the game while another window is in front. The keyboard and the mouse still stop.
++DM_STICK_DEADZONE_L	choice	default=ค่าเริ่มต้น,0=ปิด,5=5%,10=10%,15=15%,20=20%,25=25%,30=30%,40=40%,50=50%	default	always	Controls	ระยะฟรีของสติ๊กซ้าย
++DM_STICK_DEADZONE_R	choice	default=ค่าเริ่มต้น,0=ปิด,5=5%,10=10%,15=15%,20=20%,25=25%,30=30%,40=40%,50=50%	default	always	Controls	ระยะฟรีของสติ๊กขวา
++DM_SW2	toggle	-	0	always	Controls	จอย Switch 2	Plays Joy-Con 2 and Pro Controller 2 over Bluetooth: hold Sync on one during the game to pair it (on iPhone and iPad, after each start). The system asks once for Bluetooth access.
++DM_NETWORK	toggle	lan/off	0	always	Controls	เล่นผ่านเครือข่ายภายใน	Finds other players on the same Wi-Fi. For Ethernet, enter peer addresses. The system asks for local network access when this is turned on. If a player does not appear, add their address.	level=basic
++DM_MIC	toggle	-	0	mac-mic	Controls	ไมโครโฟน	Lets the game hear your microphone. macOS asks for access when you launch with this enabled.	level=basic
++DM_MIC_GAIN	range	1:8:0.5	1	mac-mic	Controls	ระดับเสียงไมโครโฟน		needs=DM_MIC=1
++DM_SCREEN_ASPECT	choice	auto=Match screen?platform:ios,1.6=MacBook (16:10)?platform:mac,1.43=iPhone Duo screen (1.43:1),0=16:9 (Switch)	auto|0	fixups:SCREEN_ASPECT	Game	สัดส่วนภาพ	Taller shapes render more pixels and can increase GPU time and heat.
++DM_PRESENT_SNAP	toggle	-	DM_GAME_PRESENT_SNAP	gfxapi:nvn	Performance	บัฟเฟอร์เฟรม	Up to one frame more display latency.
++DM_PSO_MTL4	toggle	-	DM_GAME_PSO_MTL4|1	gfxapi:nvn	Performance	ไปป์ไลน์ Metal 4	Keeps a pipeline archive; uses more memory.
++DM_PSO_PREBUILD	toggle	-	1	gfxapi:nvn	Performance	เตรียมไปป์ไลน์ล่วงหน้า	The first start waits a few minutes for it, once.	needs=DM_PSO_MTL4=1
++DM_PSO_WARM_MAX	choice	0=ไม่จำกัด,3000=3000,6000=6000,12000=12000,20000=20000,30000=30000	0	gfxapi:nvn	Performance	จำนวนเชดเดอร์ที่เตรียมก่อนเล่น	Caps how many shaders prepare before the first frame (your device's list warms first and memory limits still stop prewarm early even with No limit). Lower values save startup time and memory, with more shader compilation during play.
++DM_NVN_ENC_THREAD	toggle	-	1	gfxapi:nvn	Performance	เธรดเข้ารหัส
++DM_FPS_HOLD	toggle	on/off	DM_GAME_FPS_HOLD	DM_GAME_FPS_TARGET!=0	Performance	คงเฟรมเดิมเมื่อวาดไม่ทัน
++DM_METAL_HUD	toggle	-	0	always	Performance	แสดงข้อมูลประสิทธิภาพ
+diff --git a/dm/ios/Sources/DmGamepad.m b/dm/ios/Sources/DmGamepad.m
+index 40b7e1559..6bed7d58b 100644
+--- a/dm/ios/Sources/DmGamepad.m
++++ b/dm/ios/Sources/DmGamepad.m
+@@ -364,7 +364,7 @@ static BOOL parseMenuPosition(NSString *value, CGPoint *out) {
+         _menu = [DmMenuButton buttonWithType:UIButtonTypeCustom];
+         _menu.backgroundColor = k_idle; _menu.layer.borderColor = k_line.CGColor; _menu.layer.borderWidth = 1.5;
+         _menu.layer.shadowColor = UIColor.blackColor.CGColor; _menu.layer.shadowOpacity = 0.2; _menu.layer.shadowRadius = 3; _menu.layer.shadowOffset = CGSizeMake(0, 1);
+-        _menu.tintColor = k_text; _menu.accessibilityLabel = @"Menu";
++        _menu.tintColor = k_text; _menu.accessibilityLabel = @"เมนู";
+         const char *ignoreSaved = getenv("DM_SAVED_CHOICES");
+         CGPoint savedPos = CGPointZero;
+         // Registered defaults keep per-player edits and saved orientations intact.
+@@ -1044,7 +1044,7 @@ static void placeLabel(CATextLayer *t, CGPoint c, CGFloat fs) {
+     UIVisualEffectView *bar = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemThinMaterialDark]];
+     bar.overrideUserInterfaceStyle = UIUserInterfaceStyleDark; bar.layer.cornerRadius = 18; bar.clipsToBounds = YES;
+     __weak DmGamepad *w = self;
+-    UILabel *title = [UILabel new]; title.text = @"Drag or pinch a control"; title.font = [UIFont preferredFontForTextStyle:UIFontTextStyleSubheadline]; title.adjustsFontSizeToFitWidth = YES; title.minimumScaleFactor = 0.7;
++    UILabel *title = [UILabel new]; title.text = @"ลากเพื่อย้าย จีบนิ้วเพื่อปรับขนาด"; title.font = [UIFont preferredFontForTextStyle:UIFontTextStyleSubheadline]; title.adjustsFontSizeToFitWidth = YES; title.minimumScaleFactor = 0.7;
+     _layoutSeg = [[UISegmentedControl alloc] initWithItems:@[@"2D", @"3D"]];
+     [_layoutSeg addAction:[UIAction actionWithHandler:^(UIAction *a) { (void)a; [w editLayout]; }] forControlEvents:UIControlEventValueChanged];
+     [_layoutSeg setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+@@ -1058,27 +1058,27 @@ static void placeLabel(CATextLayer *t, CGPoint c, CGFloat fs) {
+     [_sizeSlider addAction:[UIAction actionWithHandler:^(UIAction *a) { (void)a; [w editSize]; }] forControlEvents:UIControlEventValueChanged];
+     _opacitySlider = [UISlider new]; _opacitySlider.minimumValue = 0.2; _opacitySlider.maximumValue = 1; _opacityValue = [UILabel new];
+     [_opacitySlider addAction:[UIAction actionWithHandler:^(UIAction *a) { (void)a; [w editOpacity]; }] forControlEvents:UIControlEventValueChanged];
+-    _stickSeg = [[UISegmentedControl alloc] initWithItems:@[@"Floating stick", @"Fixed stick"]];
++    _stickSeg = [[UISegmentedControl alloc] initWithItems:@[@"สติ๊กลอย", @"สติ๊กคงที่"]];
+     [_stickSeg addAction:[UIAction actionWithHandler:^(UIAction *a) { (void)a; [w editStick]; }] forControlEvents:UIControlEventValueChanged];
+     UIButton *(^button)(NSString *, BOOL, void (^)(void)) = ^UIButton *(NSString *name, BOOL main, void (^act)(void)) {
+         UIButtonConfiguration *c = main ? [UIButtonConfiguration filledButtonConfiguration] : [UIButtonConfiguration grayButtonConfiguration];
+         c.title = name; c.cornerStyle = UIButtonConfigurationCornerStyleCapsule;
+         return [UIButton buttonWithConfiguration:c primaryAction:[UIAction actionWithHandler:^(UIAction *a) { (void)a; act(); }]];
+     };
+-    UIButton *reset = button(@"Reset", NO, ^{ [w editReset]; }), *cancel = button(@"Cancel", NO, ^{ [w editCancel]; }), *done = button(@"Done", YES, ^{ [w editEnd]; });
++    UIButton *reset = button(@"คืนค่าเดิม", NO, ^{ [w editReset]; }), *cancel = button(@"ยกเลิก", NO, ^{ [w editCancel]; }), *done = button(@"เสร็จสิ้น", YES, ^{ [w editEnd]; });
+     UIButton *files = [UIButton buttonWithType:UIButtonTypeSystem];
+-    [files setTitle:@"Files" forState:UIControlStateNormal];
++    [files setTitle:@"ไฟล์" forState:UIControlStateNormal];
+     files.accessibilityLabel = @"Import or export controls";
+     files.showsMenuAsPrimaryAction = YES;
+     files.menu = [UIMenu menuWithChildren:@[
+-        [UIAction actionWithTitle:@"Import layout (JSON)" image:nil identifier:nil handler:^(UIAction *a) { [w choosePadFile:NO]; }],
+-        [UIAction actionWithTitle:@"Export layout (JSON)" image:nil identifier:nil handler:^(UIAction *a) { [w exportPadLayout]; }],
+-        [UIAction actionWithTitle:@"Import selected button (PNG)" image:nil identifier:nil handler:^(UIAction *a) { [w choosePadFile:YES]; }],
+-        [UIAction actionWithTitle:@"Restore selected button artwork" image:nil identifier:nil handler:^(UIAction *a) { [w restoreButtonArt]; }]
++        [UIAction actionWithTitle:@"นำเข้าผังปุ่ม (JSON)" image:nil identifier:nil handler:^(UIAction *a) { [w choosePadFile:NO]; }],
++        [UIAction actionWithTitle:@"ส่งออกผังปุ่ม (JSON)" image:nil identifier:nil handler:^(UIAction *a) { [w exportPadLayout]; }],
++        [UIAction actionWithTitle:@"นำเข้ารูปปุ่มที่เลือก (PNG)" image:nil identifier:nil handler:^(UIAction *a) { [w choosePadFile:YES]; }],
++        [UIAction actionWithTitle:@"คืนรูปเดิมของปุ่มที่เลือก" image:nil identifier:nil handler:^(UIAction *a) { [w restoreButtonArt]; }]
+     ]];
+     UIStackView *top = [[UIStackView alloc] initWithArrangedSubviews:@[title, files, _layoutSeg]]; top.spacing = 12; top.alignment = UIStackViewAlignmentCenter;
+     UIStackView *buttons = [[UIStackView alloc] initWithArrangedSubviews:@[reset, cancel, done]]; buttons.spacing = 10; buttons.distribution = UIStackViewDistributionFillEqually;
+-    UIStackView *all = [[UIStackView alloc] initWithArrangedSubviews:@[top, row(@"Size", _sizeSlider, _sizeValue), row(@"Opacity", _opacitySlider, _opacityValue), _stickSeg, buttons]];
++    UIStackView *all = [[UIStackView alloc] initWithArrangedSubviews:@[top, row(@"ขนาด", _sizeSlider, _sizeValue), row(@"ความทึบ", _opacitySlider, _opacityValue), _stickSeg, buttons]];
+     all.axis = UILayoutConstraintAxisVertical; all.spacing = 10; all.translatesAutoresizingMaskIntoConstraints = NO;
+     [bar.contentView addSubview:all];
+     [NSLayoutConstraint activateConstraints:@[[all.leadingAnchor constraintEqualToAnchor:bar.contentView.leadingAnchor constant:16], [all.trailingAnchor constraintEqualToAnchor:bar.contentView.trailingAnchor constant:-16],
+diff --git a/dm/ios/Sources/GameMenu.swift b/dm/ios/Sources/GameMenu.swift
+index 9c02aef7b..0ef600809 100644
+--- a/dm/ios/Sources/GameMenu.swift
++++ b/dm/ios/Sources/GameMenu.swift
+@@ -12,12 +12,12 @@ enum GameMenuText: Int, CaseIterable {
+ 
+     var english: String {
+         switch self {
+-        case .moreSettings: return "More settings on the start screen"
+-        case .controllerLayout: return "Controller layout"
+-        case .tap: return "Tap"
+-        case .fixedSetting: return "Set in env.txt"
+-        case .screenshot: return "Take Screenshot"
+-        case .editTouchControls: return "Edit Touch Controls"
++        case .moreSettings: return "ตั้งค่าเพิ่มเติมที่หน้าเริ่มเกม"
++        case .controllerLayout: return "ผังปุ่มควบคุม"
++        case .tap: return "แตะหน้าจอ"
++        case .fixedSetting: return "กำหนดไว้ใน env.txt"
++        case .screenshot: return "บันทึกภาพหน้าจอ"
++        case .editTouchControls: return "ปรับผังปุ่มสัมผัส"
+         }
+     }
+ 
+diff --git a/dm/ios/Sources/Launcher.swift b/dm/ios/Sources/Launcher.swift
+index 513914b39..609e6b4e1 100644
+--- a/dm/ios/Sources/Launcher.swift
++++ b/dm/ios/Sources/Launcher.swift
+@@ -22,11 +22,11 @@ private struct IOSCloudSavesRow: View {
+ 
+     var body: some View {
+         HStack(spacing: 12) {
+-            RowLabel(icon: "icloud", changed: !folder.isEmpty, changedHelp: "Cloud saves enabled") {
++            RowLabel(icon: "icloud", changed: !folder.isEmpty, changedHelp: "เปิดเซฟบนคลาวด์แล้ว") {
+                 HStack(spacing: 6) {
+-                    Text("Cloud saves")
+-                    InfoButton(title: "Cloud saves",
+-                               text: "Choose a folder in iCloud Drive, and the same one in the Mac app's Cloud saves. The save comes in when the game starts and goes out after each save; a save that is replaced is kept in save-backups.")
++                    Text("เซฟบนคลาวด์")
++                    InfoButton(title: "เซฟบนคลาวด์",
++                               text: "เลือกโฟลเดอร์ใน iCloud Drive ให้ตรงกับที่เลือกในแอปบน Mac แอปจะอ่านเซฟเมื่อเริ่มเกมและส่งกลับหลังบันทึกแต่ละครั้ง เซฟเดิมที่ถูกแทนที่จะอยู่ใน save-backups")
+                 }
+                 if !folder.isEmpty {
+                     Text((folder as NSString).lastPathComponent)
+@@ -38,11 +38,11 @@ private struct IOSCloudSavesRow: View {
+             }
+             Spacer(minLength: 8)
+             if folder.isEmpty {
+-                Button("Choose Folder…", action: choose).disabled(checking)
++                Button("เลือกโฟลเดอร์…", action: choose).disabled(checking)
+             } else {
+-                Menu("Change…") {
+-                    Button("Choose Another Folder…", action: choose)
+-                    Button("Turn Off Cloud Saves", role: .destructive, action: clear)
++                Menu("เปลี่ยน…") {
++                    Button("เลือกโฟลเดอร์อื่น…", action: choose)
++                    Button("ปิดเซฟบนคลาวด์", role: .destructive, action: clear)
+                 }
+                 .disabled(checking)
+                 .fixedSize()
+@@ -118,18 +118,18 @@ private struct LauncherView: View {
+         .confirmationDialog(SaveSyncReport.chooseTitle, isPresented: isAsking(.choose), titleVisibility: .visible, presenting: report) { r in
+             Button(r.localLabel(here: "iPhone")) { go(r.localChoice) }
+             Button(r.cloudLabel) { go(r.cloudChoice) }
+-            Button("Cancel", role: .cancel) {}
++            Button("ยกเลิก", role: .cancel) {}
+         } message: { r in Text(r.chooseMessage(here: "iPhone")) }
+         .confirmationDialog(SaveSyncReport.unreadableTitle, isPresented: isAsking(.unreadable), titleVisibility: .visible, presenting: report) { r in
+-            Button("Play This iPhone's Save") { go("offline") }   // the mount does not wait for the cloud again
+-            Button("Try Again") { DispatchQueue.main.async { start() } }
+-            Button("Cancel", role: .cancel) {}
++            Button("ใช้เซฟใน iPhone เครื่องนี้") { go("offline") }   // the mount does not wait for the cloud again
++            Button("ลองอีกครั้ง") { DispatchQueue.main.async { start() } }
++            Button("ยกเลิก", role: .cancel) {}
+         } message: { r in Text(r.unreadableMessage(here: "iPhone")) }
+         .confirmationDialog(SaveSyncReport.missingTitle, isPresented: isAsking(.missing), titleVisibility: .visible, presenting: report) { r in
+-            Button("Try Again") { DispatchQueue.main.async { start() } }
+-            Button("Play Without Sending") { go("offline") }   // this iPhone's save, not sent: the next start compares again
++            Button("ลองอีกครั้ง") { DispatchQueue.main.async { start() } }
++            Button("เล่นโดยข้ามการส่งเซฟ") { go("offline") }   // this iPhone's save, not sent: the next start compares again
+             Button(r.sendLabel(here: "iPhone"), role: .destructive) { go(r.localChoice) }   // local:none
+-            Button("Cancel", role: .cancel) {}
++            Button("ยกเลิก", role: .cancel) {}
+         } message: { r in Text(r.missingMessage(here: "iPhone")) }
+         .task {
+             while !Task.isCancelled {
+@@ -204,7 +204,7 @@ private struct LauncherView: View {
+                 }
+                 Box {
+                     HStack(spacing: 12) {
+-                        RowLabel(icon: "memorychip") { Text("Memory available") }
++                        RowLabel(icon: "memorychip") { Text("หน่วยความจำที่ใช้ได้") }
+                         Spacer(minLength: 8)
+                         Text(ByteCountFormatter.string(fromByteCount: Int64(memory), countStyle: .memory))
+                             .monospacedDigit().foregroundStyle(.secondary)
+@@ -220,10 +220,10 @@ private struct LauncherView: View {
+         VStack(spacing: 0) {
+             HStack(spacing: 10) {
+                 Button(action: closeAdvanced) {
+-                    Label("Back", systemImage: "chevron.left")
++                    Label("ย้อนกลับ", systemImage: "chevron.left")
+                 }
+-                .accessibilityLabel("Back to game settings")
+-                Text("Advanced settings").font(.headline).lineLimit(1)
++                .accessibilityLabel("กลับไปตั้งค่าเกม")
++                Text("ตั้งค่าขั้นสูง").font(.headline).lineLimit(1)
+                 Spacer(minLength: 8)
+             }
+             .padding(.horizontal, 16).padding(.vertical, 12)
+@@ -238,13 +238,13 @@ private struct LauncherView: View {
+ 
+     @ViewBuilder var playButton: some View {
+         let button = Button(action: start) {
+-            Label("Play", systemImage: "play.fill").font(.system(.title3, design: .rounded).weight(.semibold)).frame(maxWidth: 220)
++            Label("เริ่มเกม", systemImage: "play.fill").font(.system(.title3, design: .rounded).weight(.semibold)).frame(maxWidth: 220)
+         }.controlSize(.large).disabled(checking)
+         if #available(iOS 26.0, *) { button.buttonStyle(.glassProminent) } else { button.buttonStyle(.borderedProminent) }
+         if checking {
+             VStack(spacing: 6) {
+-                HStack(spacing: 6) { ProgressView(); Text("Checking the cloud save…").font(.callout).foregroundStyle(.secondary) }
+-                Button("Play Without It") { check += 1; go("offline") }.font(.callout)
++                HStack(spacing: 6) { ProgressView(); Text("กำลังตรวจเซฟบนคลาวด์…").font(.callout).foregroundStyle(.secondary) }
++                Button("เล่นโดยใช้เซฟในเครื่อง") { check += 1; go("offline") }.font(.callout)
+             }
+         }
+     }
+diff --git a/dm/ios/Sources/LauncherRow.swift b/dm/ios/Sources/LauncherRow.swift
+index ee86330ad..a8af0040e 100644
+--- a/dm/ios/Sources/LauncherRow.swift
++++ b/dm/ios/Sources/LauncherRow.swift
+@@ -287,7 +287,7 @@ struct SettingLine: View, Equatable {
+                     Text(s.label).opacity(fixedBy == nil ? 1 : 0.5)
+                     if !s.note.isEmpty { InfoButton(title: s.label, text: s.note) }
+                     if changed, resets {
+-                        Button("Reset") { set(s.def) }
++                        Button("คืนค่าเดิม") { set(s.def) }
+                             #if os(macOS)
+                             .buttonStyle(.link)
+                             .help("Tested default: \(defaultLabel)")
+@@ -689,7 +689,7 @@ struct AdvancedNavRow: View {
+         Button(action: open) {
+             HStack(spacing: 10) {
+                 RowSymbol(name: "slider.horizontal.3").foregroundStyle(changed > 0 ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary)).frame(width: 20)
+-                Text("Advanced settings")
++                Text("ตั้งค่าขั้นสูง")
+                 Spacer(minLength: 8)
+                 if changed > 0 {
+                     Text(changed == 1 ? "1 changed" : "\(changed) changed")
+@@ -772,8 +772,8 @@ struct LanPeersRow: View {
+         VStack(alignment: .leading, spacing: 8) {
+             RowLabel(icon: "person.2", changed: !locked && !text.isEmpty, changedHelp: "Custom LAN peer addresses set") {
+                 HStack(spacing: 6) {
+-                    Text("Players on this network").opacity(locked ? 0.5 : 1)
+-                    InfoButton(title: "Players on this network",
++                    Text("ผู้เล่นในเครือข่ายนี้").opacity(locked ? 0.5 : 1)
++                    InfoButton(title: "ผู้เล่นในเครือข่ายนี้",
+                                text: "Addresses of the other players, separated by commas, when they do not appear on their own. Each must be on this Wi-Fi or Ethernet.")
+                 }
+                 if let fixedBy { Text(fixedBy).font(.footnote).foregroundStyle(.secondary) }
+@@ -810,7 +810,7 @@ struct PrewarmManifestRow: View {
+             }
+             Spacer(minLength: 8)
+             if updating { ProgressView().controlSize(.small) }
+-            Button("Update") {
++            Button("อัปเดต") {
+                 updating = true
+                 status = "Checking GitHub…"
+                 PrewarmManifestUpdate.update { result in
+@@ -913,18 +913,18 @@ struct AdvancedSettingsContent: View {
+         VStack(alignment: .leading, spacing: 0) {
+             ForEach(Array(sections.enumerated()), id: \.element) { i, section in
+                 let rows = m.rows(in: section, basic: false)
+-                Text(section).font(.headline).padding(.leading, 10).padding(.top, i == 0 ? 4 : 24).padding(.bottom, 8)
++                Text((["Game": "เกม", "Controls": "การควบคุม", "Performance": "ประสิทธิภาพ"])[section] ?? section).font(.headline).padding(.leading, 10).padding(.top, i == 0 ? 4 : 24).padding(.bottom, 8)
+                 Box {
+                     ForEach(rows) { SettingLine($0, m).equatable() }
+                     if peersInControls && section == "Controls" { LanPeersRow(m: m) }
+                 }
+             }
+             if showPeers && !peersInControls {
+-                Text("Network").font(.headline).padding(.leading, 10).padding(.top, sections.isEmpty ? 4 : 24).padding(.bottom, 8)
++                Text("เครือข่าย").font(.headline).padding(.leading, 10).padding(.top, sections.isEmpty ? 4 : 24).padding(.bottom, 8)
+                 Box { LanPeersRow(m: m) }
+             }
+             if !files.isEmpty {
+-                Text(files.count == 1 ? "Env file" : "Env files").font(.headline).padding(.leading, 10).padding(.top, 24).padding(.bottom, 8)
++                Text("ไฟล์กำหนดค่า").font(.headline).padding(.leading, 10).padding(.top, 24).padding(.bottom, 8)
+                 ForEach(Array(files.enumerated()), id: \.offset) { i, file in
+                     Box {
+                         ForEach(file.lines, id: \.key) { line in
+@@ -954,7 +954,7 @@ struct AdvancedSettingsContent: View {
+                     .padding(.horizontal, 10).padding(.top, 6).padding(.bottom, i == files.count - 1 ? 0 : 12)
+                 }
+             }
+-            Button("Reset to Tested Defaults") { m.reset() }
++            Button("คืนค่าที่ผ่านการทดสอบ") { m.reset() }
+                 #if os(macOS)
+                 .controlSize(.small)
+                 .help("Every setting goes back to what this game was tested with. Your choices are forgotten when you press Play.")
+diff --git a/dm/ios/Sources/LauncherUsers.swift b/dm/ios/Sources/LauncherUsers.swift
+index bac17fa1c..33819078e 100644
+--- a/dm/ios/Sources/LauncherUsers.swift
++++ b/dm/ios/Sources/LauncherUsers.swift
+@@ -161,9 +161,9 @@ struct AccountUserRow: View {
+         HStack(spacing: 12) {
+             RowLabel(icon: "person.crop.circle", changed: fixedEnv == nil && selectedSlot > 0, changedHelp: "Non-default user selected") {
+                 HStack(spacing: 6) {
+-                    Text("User").opacity(fixedEnv == nil ? 1 : 0.5)
++                    Text("ผู้เล่น").opacity(fixedEnv == nil ? 1 : 0.5)
+                     InfoButton(
+-                        title: "User",
++                        title: "ผู้เล่น",
+                         text: "Chooses who plays when the game starts. Each user keeps separate account save data and cloud sync; games that show an in-game user picker see all users together."
+                     )
+                 }
+@@ -201,9 +201,9 @@ struct AccountUserRow: View {
+                 if !corrupt {
+                     Divider()
+                     if users.count < AccountUsers.maxUsers {
+-                        Button("Add User…", action: beginAdd)
++                        Button("เพิ่มผู้เล่น…", action: beginAdd)
+                     }
+-                    Button("Rename…", action: beginRename)
++                    Button("เปลี่ยนชื่อ…", action: beginRename)
+                 }
+                 #if os(macOS)
+                 if let dir = AccountUsers.saveDir(slot: selectedSlot) {
+@@ -221,17 +221,17 @@ struct AccountUserRow: View {
+         #if os(macOS)
+         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in reload() }
+         #else
+-        .alert("Add User", isPresented: $showingAdd) {
++        .alert("เพิ่มผู้เล่น", isPresented: $showingAdd) {
+             TextField("Name (optional)", text: $nameInput)
+-            Button("Add", action: commitAddIOS)
+-            Button("Cancel", role: .cancel) {}
++            Button("เพิ่ม", action: commitAddIOS)
++            Button("ยกเลิก", role: .cancel) {}
+         } message: {
+             Text("Up to 32 UTF-8 bytes. Leave blank for Player \(nextFreeNumber()).")
+         }
+         .alert("Rename User \(selectedSlot + 1)", isPresented: $showingRename) {
+             TextField("Name (blank for default)", text: $nameInput)
+-            Button("Save", action: commitRenameIOS)
+-            Button("Cancel", role: .cancel) {}
++            Button("บันทึก", action: commitRenameIOS)
++            Button("ยกเลิก", role: .cancel) {}
+         } message: {
+             Text(renamePromptText())
+         }
+@@ -262,13 +262,13 @@ struct AccountUserRow: View {
+     #if os(macOS)
+     private func beginAdd() {
+         let alert = NSAlert()
+-        alert.messageText = "Add User"
++        alert.messageText = "เพิ่มผู้เล่น"
+         alert.informativeText = "Optional nickname (up to 32 UTF-8 bytes). Leave blank for Player \(nextFreeNumber())."
+         let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 240, height: 24))
+         field.placeholderString = "Player \(nextFreeNumber())"
+         alert.accessoryView = field
+-        alert.addButton(withTitle: "Add")
+-        alert.addButton(withTitle: "Cancel")
++        alert.addButton(withTitle: "เพิ่ม")
++        alert.addButton(withTitle: "ยกเลิก")
+         alert.window.initialFirstResponder = field
+         guard alert.runModal() == .alertFirstButtonReturn else { return }
+         let trimmed = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+@@ -293,8 +293,8 @@ struct AccountUserRow: View {
+         field.stringValue = entry.customName
+         field.placeholderString = entry.slot == 0 ? "Player" : "Player \(entry.number)"
+         alert.accessoryView = field
+-        alert.addButton(withTitle: "Save")
+-        alert.addButton(withTitle: "Cancel")
++        alert.addButton(withTitle: "บันทึก")
++        alert.addButton(withTitle: "ยกเลิก")
+         alert.window.initialFirstResponder = field
+         guard alert.runModal() == .alertFirstButtonReturn else { return }
+         let trimmed = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+diff --git a/dm/ios/Sources/front_ios.m b/dm/ios/Sources/front_ios.m
+index ad05b83c2..5cfeac4b8 100644
+--- a/dm/ios/Sources/front_ios.m
++++ b/dm/ios/Sources/front_ios.m
+@@ -278,8 +278,8 @@ static void launcher_done(void) { [g_root startGame]; }
+ - (void)viewDidAppear:(BOOL)a {
+     [super viewDidAppear:a];
+     if (!front_ios_boot_ok() && front_ios_boot_message() && !self.presentedViewController) {   // a slim build whose game file image is missing or another version (main.m)
+-        UIAlertController *a = [UIAlertController alertControllerWithTitle:@"Game files" message:@(front_ios_boot_message()) preferredStyle:UIAlertControllerStyleAlert];
+-        [a addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
++        UIAlertController *a = [UIAlertController alertControllerWithTitle:@"ไฟล์เกม" message:@(front_ios_boot_message()) preferredStyle:UIAlertControllerStyleAlert];
++        [a addAction:[UIAlertAction actionWithTitle:@"ตกลง" style:UIAlertActionStyleDefault handler:nil]];
+         [self presentViewController:a animated:YES completion:nil];
+     }
+     if (self.launched || !front_ios_boot_ok()) return;
+@@ -623,7 +623,7 @@ int front_user_select(const front_user *users, int count, int allow_create, int
+             for (UIWindow *w in ((UIWindowScene *)s).windows) if (w.isKeyWindow) vc = w.rootViewController;
+         while (vc.presentedViewController) vc = vc.presentedViewController;
+         if (!vc || vc.isBeingDismissed) { dispatch_semaphore_signal(done); return; }
+-        UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Choose a user" message:@"Choose who will play. Each user keeps separate progress." preferredStyle:UIAlertControllerStyleAlert];
++        UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"เลือกผู้เล่น" message:@"เลือกผู้เล่น แต่ละคนจะมีเซฟเกมของตัวเอง" preferredStyle:UIAlertControllerStyleAlert];
+         for (int i = 0; i < count; i++) {
+             int slot = users[i].slot;
+             NSString *title = [NSString stringWithFormat:@"%s (user %d)%s", users[i].nickname, slot + 1, users[i].open ? " - in use" : ""];
+@@ -631,13 +631,13 @@ int front_user_select(const front_user *users, int count, int allow_create, int
+                 (void)a; result = slot; dispatch_semaphore_signal(done);
+             }]];
+         }
+-        if (allow_create) [alert addAction:[UIAlertAction actionWithTitle:@"Add user" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
++        if (allow_create) [alert addAction:[UIAlertAction actionWithTitle:@"เพิ่มผู้เล่น" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+             (void)a; result = FRONT_USER_CREATE; dispatch_semaphore_signal(done);
+         }]];
+-        if (allow_skip) [alert addAction:[UIAlertAction actionWithTitle:@"Skip" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
++        if (allow_skip) [alert addAction:[UIAlertAction actionWithTitle:@"ข้าม" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+             (void)a; result = FRONT_USER_SKIP; dispatch_semaphore_signal(done);
+         }]];
+-        [alert addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:^(UIAlertAction *a) {
++        [alert addAction:[UIAlertAction actionWithTitle:@"ยกเลิก" style:UIAlertActionStyleCancel handler:^(UIAlertAction *a) {
+             (void)a; dispatch_semaphore_signal(done);
+         }]];
+         dm_gamepad_reset();
+@@ -658,8 +658,8 @@ int front_text_input(const char *title, const char *sub, const char *guide, cons
+     dispatch_async(dispatch_get_main_queue(), ^{
+         UIAlertController *ac = [UIAlertController alertControllerWithTitle:t message:m preferredStyle:UIAlertControllerStyleAlert];
+         [ac addTextFieldWithConfigurationHandler:^(UITextField *f) { f.text = init; f.placeholder = ph; }];
+-        [ac addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:^(UIAlertAction *x) { (void)x; r = 1; text = ac.textFields.firstObject.text; dispatch_semaphore_signal(done); }]];
+-        [ac addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:^(UIAlertAction *x) { (void)x; dispatch_semaphore_signal(done); }]];
++        [ac addAction:[UIAlertAction actionWithTitle:@"ตกลง" style:UIAlertActionStyleDefault handler:^(UIAlertAction *x) { (void)x; r = 1; text = ac.textFields.firstObject.text; dispatch_semaphore_signal(done); }]];
++        [ac addAction:[UIAlertAction actionWithTitle:@"ยกเลิก" style:UIAlertActionStyleCancel handler:^(UIAlertAction *x) { (void)x; dispatch_semaphore_signal(done); }]];
+         UIViewController *vc = nil;
+         for (UIScene *s in UIApplication.sharedApplication.connectedScenes) if ([s isKindOfClass:UIWindowScene.class]) for (UIWindow *w in ((UIWindowScene *)s).windows) if (w.isKeyWindow) vc = w.rootViewController;
+         if (!vc) { dispatch_semaphore_signal(done); return; }
+@@ -689,7 +689,7 @@ int front_message(const char *title, const char *text) {
+         while (vc.presentedViewController) vc = vc.presentedViewController;
+         if (!vc || vc.isBeingDismissed) { dispatch_semaphore_signal(done); return; }
+         UIAlertController *ac = [UIAlertController alertControllerWithTitle:t message:m preferredStyle:UIAlertControllerStyleAlert];
+-        [ac addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:^(UIAlertAction *x) { (void)x; dispatch_semaphore_signal(done); }]];
++        [ac addAction:[UIAlertAction actionWithTitle:@"ตกลง" style:UIAlertActionStyleDefault handler:^(UIAlertAction *x) { (void)x; dispatch_semaphore_signal(done); }]];
+         dm_gamepad_reset();
+         shown = 1;
+         [vc presentViewController:ac animated:YES completion:nil];
+@@ -854,8 +854,8 @@ void front_save_failed(int err) {
+         if (!vc) { LOG("[RED] front end: no window for the save-failure alert errno=%d", err); return; }
+         NSString *m = err == ENOSPC ? @"Storage is full, so progress was not saved. Free up space and save again."
+                                     : [NSString stringWithFormat:@"Saving failed (errno %d); progress was not saved.", err];
+-        UIAlertController *a = [UIAlertController alertControllerWithTitle:@"Save failed" message:m preferredStyle:UIAlertControllerStyleAlert];
+-        [a addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
++        UIAlertController *a = [UIAlertController alertControllerWithTitle:@"บันทึกไม่สำเร็จ" message:m preferredStyle:UIAlertControllerStyleAlert];
++        [a addAction:[UIAlertAction actionWithTitle:@"ตกลง" style:UIAlertActionStyleDefault handler:nil]];
+         [vc presentViewController:a animated:YES completion:nil];
+     });
+ }

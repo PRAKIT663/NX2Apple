@@ -21,6 +21,7 @@ for name, position in groups.items():
     items.append("@" + json.dumps(name) + ": @" + json.dumps(position))
 subprocess.run(["git", "apply", "--check", here / "ios.patch"], cwd=engine, check=True)
 subprocess.run(["git", "apply", here / "ios.patch"], cwd=engine, check=True)
+subprocess.run(["git", "apply", here / "thai-menu.patch"], cwd=engine, check=True)
 shutil.copyfile(here / "NarutoPadFiles.inc", source / "NarutoPadFiles.inc")
 (source / "NarutoArena.h").write_text("#define NR_ARENA_GROUPS @{" + ", ".join(items) + "}\n")
 
