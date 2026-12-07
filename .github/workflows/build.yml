@@ -98,13 +98,13 @@ jobs:
           S2A_DAV1D: '1'
         run: |
           set -euo pipefail
-          brew install bash make meson ninja yasm librsvg
+          brew install bash make meson ninja yasm librsvg ripgrep
           export PATH="$(brew --prefix)/bin:$PATH"
           git apply ../tools/bomberman/s2arm-ios.patch
           cp ../tools/s2arm-shared/PortThaiControls.h ../tools/bomberman/BombermanMenu.h ../tools/bomberman/BombermanActivation.h ../tools/bomberman/BombermanPad.h ios/
           python3 ../tools/bomberman/preset_header.py ios/BombermanPreset.h
           python3 ../tools/bomberman/skin_header.py ios/BombermanSkin.h
-          git add ios graphics
+          git add ios graphics pack/stage_inputs/shell.tsv
           git -c user.name=builder -c user.email=builder@localhost commit -qm 'Build the Bomberman arcade standalone shell'
           bash services/systemdata/make_tzdata.sh --prepare-sources
           bash pack/shell_build.sh "$RUNNER_TEMP/bomberman-shell"

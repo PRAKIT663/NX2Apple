@@ -320,3 +320,15 @@ index 83cb683..8212186 100644
          if (n.intValue >= 0) { int k = [self keyAt:p];   // 十字键一直可以滑着换方向；开了「滑动切换按键」（编辑卡片，App 级）所有按键都能滑着换
              if (k >= 0 && k != n.intValue && ((n.intValue >= B_LEFT && k >= B_LEFT) || [NSUserDefaults.standardUserDefaults boolForKey:kSlideSwitchKey])) [_held setObject:@(k) forKey:t]; }
      }
+diff --git a/pack/stage_inputs/shell.tsv b/pack/stage_inputs/shell.tsv
+index 709006d..9a441d5 100644
+--- a/pack/stage_inputs/shell.tsv
++++ b/pack/stage_inputs/shell.tsv
+@@ -6,6 +6,7 @@
+ 入	Makefile
+ 入	graphics/vulkan/cache/ComputeTranslationProfile.cs
+ 入	graphics/build.mk
++入	graphics/bomberman_output.h
+ 入	graphics/loop
+ 入	graphics/metal/Makefile
+ 入	graphics/metal/cs
