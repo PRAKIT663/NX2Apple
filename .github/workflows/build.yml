@@ -2,7 +2,7 @@ name: NxNative - Generic IPA Builder
 
 on:
   push:
-    branches: [experiment/naruto-storm-4-a16]
+    branches: [experiment/naruto-offline-activation-a16]
     paths: ['tools/naruto/**', '.github/workflows/build.yml']
   workflow_dispatch:
     inputs:
@@ -13,11 +13,10 @@ on:
         default: "iPhone 15 or older (BC fallback)"
         options:
           - "iPhone 15 or older (BC fallback)"
-          - "iPhone 15 Pro/Pro Max or newer (standard)"
-      repack_102:
-        description: Split the completed Naruto A16 build 102 into encrypted signing IPA and game data
-        type: boolean
-        default: false
+      device_request:
+        description: Leave empty to build IPA, or enter an installation UUID to issue an offline code
+        type: string
+        required: false
       test_only:
         description: Build and verify privately on the runner without publishing game files or raw logs
         type: boolean
@@ -54,6 +53,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/issuer-test"
+          "$RUNNER_TEMP/issuer-test/bin/pip" install cryptography
+          NARUTO_ACTIVATION_SEED=ci-fixture-only-ci-fixture-only-ci-fixture "$RUNNER_TEMP/issuer-test/bin/python" tools/naruto/activation.py header engine/dm/ios/Sources/NarutoIssuer.h
           python3 tools/naruto/prepare.py engine
           cd engine
           sdk="$(xcrun --sdk iphoneos --show-sdk-path)"
@@ -65,7 +67,7 @@ jobs:
 
   build:
     needs: controls
-    if: github.event_name == 'workflow_dispatch' && !inputs.repack_102
+    if: github.event_name == 'workflow_dispatch' && inputs.device_request == '' && inputs.device == 'iPhone 15 or older (BC fallback)'
     runs-on: xcode-27
     timeout-minutes: 360
 
@@ -128,7 +130,13 @@ jobs:
           sparse-checkout: tools/naruto
       - name: Apply the tested controls and adaptive output to the game engine
         if: inputs.device == 'iPhone 15 or older (BC fallback)'
-        run: python3 naruto-config/tools/naruto/prepare.py .
+        env:
+          NARUTO_ACTIVATION_SEED: ${{ secrets.NARUTO_ACTIVATION_SEED }}
+        run: |
+          python3 -m venv "$RUNNER_TEMP/issuer-build"
+          "$RUNNER_TEMP/issuer-build/bin/pip" install cryptography
+          "$RUNNER_TEMP/issuer-build/bin/python" naruto-config/tools/naruto/activation.py header dm/ios/Sources/NarutoIssuer.h
+          python3 naruto-config/tools/naruto/prepare.py .
       - name: Checkout standard nxnative version
         if: inputs.device == 'iPhone 15 Pro/Pro Max or newer (standard)'
         uses: actions/checkout@v4
@@ -577,25 +585,36 @@ jobs:
 
           password = read_artifact_password()
           root = Path(os.environ["RUNNER_TEMP"])
-          archive = root / "Naruto-Storm-4.zip"
-          with tempfile.TemporaryDirectory(dir=root) as source:
-              ipa = Path(source) / "Naruto-Storm-4.ipa"
-              (root / "NxNative.ipa").rename(ipa)
-              write_encrypted_zip(Path(source), archive, password)
+          import plistlib, re, zipfile
+          from tools.naruto.split_ipa import split
+          archive = root / "Naruto-Activation-IPA.zip"
+          with tempfile.TemporaryDirectory(dir=root) as tmp:
+              signing, data = Path(tmp) / "signing", Path(tmp) / "data"
+              signing.mkdir()
+              data.mkdir()
+              split(root / "NxNative.ipa", signing, data)
+              ipa = next(signing.glob("*.ipa"))
+              with zipfile.ZipFile(ipa) as bundle:
+                  info, = [n for n in bundle.namelist() if re.fullmatch(r"Payload/[^/]+\.app/Info\.plist", n)]
+                  exe = plistlib.loads(bundle.read(info))["CFBundleExecutable"]
+                  binary = bundle.read(info.rsplit("/", 1)[0] + "/" + exe)
+                  key_header = (Path(os.environ["GITHUB_WORKSPACE"]) / "dm/ios/Sources/NarutoIssuer.h").read_text()
+                  if key_header.split('"')[1].encode() not in binary or b"SecKeyVerifySignature" not in binary:
+                      raise ValueError("Missing offline activation in the packaged executable")
+              write_encrypted_zip(signing, archive, password)
               with load_aes_zip().AESZipFile(archive) as check:
                   check.setpassword(password)
                   if check.namelist() != [ipa.name] or check.testzip() is not None:
-                      raise ValueError("Encrypted IPA verification failed.")
+                      raise ValueError("Encrypted slim IPA verification failed")
 
-      - name: Upload the encrypted IPA
+      - uses: actions/upload-artifact@v4
         if: success() && !inputs.test_only
-        uses: actions/upload-artifact@v4
         with:
-          name: Naruto-Storm-4-${{ inputs.device == 'iPhone 15 or older (BC fallback)' && 'BC-Fallback' || 'Standard' }}-Encrypted
-          path: ${{ runner.temp }}/Naruto-Storm-4.zip
+          name: Naruto-Activation-IPA
+          path: ${{ runner.temp }}/Naruto-Activation-IPA.zip
           compression-level: 0
-          if-no-files-found: error
           retention-days: 7
+          if-no-files-found: error
 
       - name: Clean up downloaded files and keys
         if: always()
@@ -606,13 +625,9 @@ jobs:
             "$RUNNER_TEMP/nxnative" \
             "$RUNNER_TEMP/GameFiles"
 
-  repack:
-    if: github.event_name == 'workflow_dispatch' && inputs.repack_102
-    runs-on: xcode-27
-    timeout-minutes: 90
-    permissions:
-      contents: read
-      actions: read
+  issue:
+    if: github.event_name == 'workflow_dispatch' && inputs.device_request != ''
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
         with:
@@ -620,31 +635,35 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13'
-      - run: python -m pip install -r tools/requirements-ipa.txt
-      - name: Download verified encrypted A16 build 102
-        uses: actions/download-artifact@v4
-        with:
-          run-id: 47640163911
-          name: Naruto-Storm-4-BC-Fallback-Encrypted
-          github-token: ${{ github.token }}
-          path: ${{ runner.temp }}/naruto-source
-      - name: Split game and DLC, encrypt both downloads and verify both archives
+      - run: python -m pip install cryptography -r tools/requirements-ipa.txt
+      - name: Sign one installation and encrypt its activation code
         env:
+          DEVICE_REQUEST: ${{ inputs.device_request }}
+          NARUTO_ACTIVATION_SEED: ${{ secrets.NARUTO_ACTIVATION_SEED }}
           ARTIFACT_PASSWORD: ${{ secrets.ARTIFACT_PASSWORD }}
-        run: python -m tools.naruto.split_ipa "$RUNNER_TEMP/naruto-source/Naruto-Storm-4.zip" "$RUNNER_TEMP/naruto-split"
-      - name: Upload the encrypted signing IPA
-        uses: actions/upload-artifact@v4
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
+          python tools/naruto/activation.py issue "$work/Activation.txt"
+          python - "$work" <<'PY'
+          import os, sys
+          from pathlib import Path
+          from tools.build_private_game_ipa import read_artifact_password, write_encrypted_zip, load_aes_zip
+          password = read_artifact_password()
+          dest = Path(os.environ["RUNNER_TEMP"]) / "Naruto-Activation-Code.zip"
+          write_encrypted_zip(Path(sys.argv[1]), dest, password)
+          with load_aes_zip().AESZipFile(dest) as archive:
+              archive.setpassword(password)
+              if archive.namelist() != ["Activation.txt"] or archive.testzip() is not None:
+                  raise ValueError("Activation archive verification failed")
+          PY
+      - uses: actions/upload-artifact@v4
         with:
-          name: Naruto-Slim-IPA
-          path: ${{ runner.temp }}/naruto-split/Naruto-Slim-IPA.zip
-          compression-level: 0
-          retention-days: 7
+          name: Naruto-Activation-Code
+          path: ${{ runner.temp }}/Naruto-Activation-Code.zip
+          retention-days: 1
           if-no-files-found: error
-      - name: Upload the encrypted game data and DLC
-        uses: actions/upload-artifact@v4
-        with:
-          name: Naruto-Game-Data
-          path: ${{ runner.temp }}/naruto-split/Naruto-Game-Data.zip
-          compression-level: 0
-          retention-days: 7
-          if-no-files-found: error
+

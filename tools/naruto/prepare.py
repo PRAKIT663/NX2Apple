@@ -23,3 +23,15 @@ subprocess.run(["git", "apply", "--check", here / "ios.patch"], cwd=engine, chec
 subprocess.run(["git", "apply", here / "ios.patch"], cwd=engine, check=True)
 shutil.copyfile(here / "NarutoPadFiles.inc", source / "NarutoPadFiles.inc")
 (source / "NarutoArena.h").write_text("#define NR_ARENA_GROUPS @{" + ", ".join(items) + "}\n")
+
+# Compile the gate into the Naruto game controller before starting the launcher.
+front = source / "front_ios.m"
+text = front.read_text()
+start = '    self.launched = YES; g_root = self;'
+end = '    front_ios_notify_ask();'
+if text.count(start) != 1 or text.count(end) != 1:
+    raise ValueError("Unexpected iOS startup path")
+text = text.replace(start, start + '\n    NRActivate(self, ^{').replace(end, end + '\n    });')
+front.write_text(text.replace('#import <UIKit/UIKit.h>', '#import <UIKit/UIKit.h>\n#import "NarutoActivation.h"', 1))
+shutil.copyfile(here / "NarutoActivation.h", source / "NarutoActivation.h")
+
