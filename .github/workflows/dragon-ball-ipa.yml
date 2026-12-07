@@ -12,6 +12,8 @@ on:
       expected_dlc_count:
         type: string
     secrets:
+      archive_password:
+        required: false
       game_url:
         required: true
       update_url:
@@ -46,7 +48,7 @@ jobs:
           python-version: '3.13'
       - name: Install build dependencies
         run: |
-          brew install xcodegen zstd unar glslang
+          brew install xcodegen zstd unar glslang sevenzip
           command -v glslangValidator
           python -m pip install lz4 'capstone>=5,<6' fonttools backports.zstd zbic nsz
           df -h
@@ -118,17 +120,41 @@ jobs:
             engine "$RUNNER_TEMP/DragonBall-BundledShaders.ipa" \
             "$RUNNER_TEMP/dragon-ball/build" "$RUNNER_TEMP/DragonBall-Slim.ipa" \
             "$RUNNER_TEMP/dragon-ball-game-data"
+      - name: Verify offline activation and encrypt both downloads
+        if: ${{ !inputs.validate_only }}
+        env:
+          ZIP_PASSWORD: ${{ secrets.archive_password }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          : "${ZIP_PASSWORD:?Missing archive password}"
+          python - <<'PY'
+          import os, plistlib, zipfile
+          from pathlib import Path
+          with zipfile.ZipFile(Path(os.environ["RUNNER_TEMP"]) / "DragonBall-Slim.ipa") as ipa:
+              info, = [n for n in ipa.namelist() if n.startswith("Payload/") and n.endswith(".app/Info.plist") and n.count("/") == 2]
+              binary = ipa.read(info.rsplit("/", 1)[0] + "/" + plistlib.loads(ipa.read(info))["CFBundleExecutable"])
+              for marker in (b"DragonBallActivation", b"rememberApproval", b"hasOfflineReceipt", b"DragonBall-SparkingZero/redeemed/v1"):
+                  if marker not in binary:
+                      raise SystemExit("Missing offline activation code in IPA")
+          PY
+          cd "$RUNNER_TEMP"
+          7zz a -tzip -mm=Copy -mem=AES256 "-p$ZIP_PASSWORD" DragonBall-Slim-IPA.zip DragonBall-Slim.ipa
+          (cd dragon-ball-game-data && 7zz a -tzip -mm=Copy -mem=AES256 "-p$ZIP_PASSWORD" ../DragonBall-Game-Data.zip .)
+          for archive in DragonBall-Slim-IPA.zip DragonBall-Game-Data.zip; do
+            7zz t "-p$ZIP_PASSWORD" "$archive" >/dev/null
+          done
       - uses: actions/upload-artifact@v4
         if: ${{ !inputs.validate_only }}
         with:
           name: DragonBall-Slim-IPA
-          path: ${{ runner.temp }}/DragonBall-Slim.ipa
+          path: ${{ runner.temp }}/DragonBall-Slim-IPA.zip
           compression-level: 0
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
         if: ${{ !inputs.validate_only }}
         with:
           name: DragonBall-Game-Data
-          path: ${{ runner.temp }}/dragon-ball-game-data/
+          path: ${{ runner.temp }}/DragonBall-Game-Data.zip
           compression-level: 0
           if-no-files-found: error
