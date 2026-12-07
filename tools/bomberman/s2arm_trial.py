@@ -2,6 +2,8 @@
 import json
 import os
 import re
+import shutil
+import struct
 import subprocess
 import sys
 import zipfile
@@ -10,6 +12,52 @@ from pathlib import Path
 from tools.build_private_game_ipa import load_aes_zip, read_artifact_password, write_encrypted_zip
 
 ROOT = Path(os.environ["BOMBERMAN_INPUT_DIR"]).resolve()
+
+
+def prepare_package(path):
+    """Recover the real format after downloading through a URL without a filename."""
+    with path.open("rb") as stream:
+        header = stream.read(512)
+    if header.startswith(b"PK\x03\x04"):
+        with zipfile.ZipFile(path) as archive:
+            packages = [m for m in archive.infolist()
+                        if not m.is_dir() and not Path(m.filename).name.startswith("._")
+                        and Path(m.filename).suffix.lower() in {".nsp", ".nsz", ".xci", ".xcz"}]
+            if len(packages) != 1 or packages[0].flag_bits & 1:
+                raise SystemExit(f"{path.stem}: provide one unencrypted game package per input")
+            member = packages[0]
+            if member.file_size > shutil.disk_usage(path.parent).free:
+                raise SystemExit(f"{path.stem}: insufficient space to unpack this input")
+            extracted = path.with_suffix(".unpacked")
+            with archive.open(member) as src, extracted.open("xb") as dst:
+                shutil.copyfileobj(src, dst, 1024 * 1024)
+        extracted.replace(path)
+        with path.open("rb") as stream:
+            header = stream.read(512)
+    if header.startswith(b"PFS0"):
+        count = int.from_bytes(header[4:8], "little")
+        strings = int.from_bytes(header[8:12], "little")
+        start = 16 + 24 * count
+        if not 0 < count <= 65536 or not 0 < strings <= 4 * 1024 * 1024 or start + strings > path.stat().st_size:
+            raise SystemExit(f"{path.stem}: invalid or truncated PFS0 header")
+        with path.open("rb") as stream:
+            stream.seek(16)
+            entries = stream.read(count * 24)
+            names = stream.read(strings).lower().split(b"\0")
+        for offset, size, _, _ in struct.iter_unpack("<QQII", entries):
+            if offset + size > path.stat().st_size - start - strings:
+                raise SystemExit(f"{path.stem}: game package is truncated")
+        suffix = ".nsz" if any(n.endswith(b".ncz") for n in names) else ".nsp"
+    elif header[256:260] == b"HEAD":
+        suffix = ".xci"
+    elif header.lstrip().lower().startswith((b"<html", b"<!doctype")):
+        raise SystemExit(f"{path.stem}: download returned a web page; replace the direct download link")
+    else:
+        raise SystemExit(f"{path.stem}: download is not a recognized NSP, NSZ or XCI package")
+    dest = path.with_suffix(suffix)
+    path.replace(dest)
+    print(f"Verified {path.stem} container: {suffix}, {dest.stat().st_size} bytes", flush=True)
+    return dest
 
 
 def build():
@@ -44,6 +92,17 @@ def build():
                 status = process.wait()
         if status or not result or result.get("state") != "succeeded":
             codes = [d.get("code", "") for d in (result or {}).get("diagnostics", [])]
+            if operation == "import":
+                # Emit only recognized reader classifications, never raw package data or logs.
+                known = {"hash_mismatch", "ticket_missing", "keys_missing", "keys_wrong",
+                         "disk_full", "content_damaged", "content_truncated"}
+                tags = set()
+                for log in (ROOT / "private").rglob("*inspect.log"):
+                    with log.open(errors="replace") as reader:
+                        for line in reader:
+                            tags.update(known.intersection(re.findall(r"【原因 ([a-z_]+)】", line)))
+                if tags:
+                    print("Reader diagnostics: " + ", ".join(sorted(tags)), flush=True)
             raise SystemExit(f"S2Arm {operation} failed (exit {status}, diagnostic codes {codes})")
         return result["result"]
 
@@ -53,7 +112,10 @@ def build():
     common["libraryId"] = run("setup")["libraryId"]
     run("keys", path=str(ROOT / "prod.keys"))
     packages = sorted((ROOT / "packages").glob("*.nsp"))
-    run("import", paths=[str(path) for path in packages])
+    for path in packages:
+        package = prepare_package(path)
+        print(f"Importing {path.stem}", flush=True)
+        run("import", paths=[str(package)])
     games = json.loads((library / "catalog.json").read_text())["games"]
     if len(games) != 1:
         raise SystemExit("Expected one game plus its optional matching update.")
@@ -87,7 +149,6 @@ def build():
         os.link(path, dest / path.name)
         print(f"Verified {suffix}: {path.stat().st_size} bytes")
     preset = Path(__file__).with_name("bomberman-a16.json")
-    import shutil
     shutil.copyfile(preset, ROOT / "stage" / "IPA" / preset.name)
     guide = preset.with_name("A16-settings.txt")
     shutil.copyfile(guide, ROOT / "stage" / "IPA" / guide.name)
