@@ -5,6 +5,10 @@ on:
     paths: ['tools/bomberman/**', '.github/workflows/build.yml']
   workflow_dispatch:
     inputs:
+      base_only:
+        description: Build the base game only (skip the optional update)
+        type: boolean
+        default: false
       device:
         description: Target device (the BOMBERMAN trial uses iPhone 15 A16)
         type: string
@@ -81,7 +85,7 @@ jobs:
         shell: bash
         env:
           BOMBERMAN_GAME_URL: ${{ secrets.BOMBERMAN_GAME_URL }}
-          BOMBERMAN_UPDATE_URL: ${{ secrets.BOMBERMAN_UPDATE_URL }}
+          BOMBERMAN_UPDATE_URL: ${{ !inputs.base_only && secrets.BOMBERMAN_UPDATE_URL || '' }}
           KEYS_URL: ${{ secrets.KEYS_URL }}
         run: |
           set -euo pipefail
