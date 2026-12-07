@@ -1,26 +1,13 @@
-name: S2Arm - Super Bomberman R 2 A16
+name: S2Arm - Naruto Storm 4 Road to Boruto A16
 on:
   push:
-    branches: [experiment/s2arm-bomberman-r2-a16]
-    paths: ['tools/bomberman/**', 'tools/s2arm-shared/**', '.github/workflows/build.yml']
+    branches: [experiment/s2arm-naruto-road-to-boruto]
+    paths: ['tools/naruto_s2arm/**', 'tools/s2arm-shared/**', '.github/workflows/build.yml']
   workflow_dispatch:
-    inputs:
-      base_only:
-        description: Build the base game only (skip the optional update)
-        type: boolean
-        default: false
-      device:
-        description: Target device (the BOMBERMAN trial uses iPhone 15 A16)
-        type: string
-        required: false
-      profile_id:
-        description: BOMBERMAN profile is verified from package metadata
-        type: string
-        required: false
 permissions:
   contents: read
 concurrency:
-  group: s2arm-bomberman-r2-a16
+  group: s2arm-naruto-road-to-boruto
   cancel-in-progress: false
 jobs:
   controls:
@@ -38,11 +25,11 @@ jobs:
           persist-credentials: false
       - run: |
           python -m pip install 'jsonschema>=4,<5'
-          python -m compileall -q tools/bomberman
-          python -m jsonschema -i tools/bomberman/bomberman-a16.json upstream/ios/layouts/layout.schema.json
+          python -m compileall -q tools/naruto_s2arm
+          python -m jsonschema -i tools/naruto_s2arm/naruto-a16.json upstream/ios/layouts/layout.schema.json
   port:
     needs: controls
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/experiment/s2arm-bomberman-r2-a16'
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/experiment/s2arm-naruto-road-to-boruto'
     runs-on: xcode-27
     timeout-minutes: 360
     steps:
@@ -54,10 +41,10 @@ jobs:
           python-version: '3.13'
       - name: Check required game inputs
         env:
-          GAME_URL: ${{ secrets.BOMBERMAN_GAME_URL }}
+          GAME_URL: ${{ secrets.NARUTO_GAME_URL || secrets.Game_URL }}
           KEYS_URL: ${{ secrets.KEYS_URL }}
         run: |
-          : "${GAME_URL:?Set BOMBERMAN_GAME_URL}" "${KEYS_URL:?Set KEYS_URL}"
+          : "${GAME_URL:?Set NARUTO_GAME_URL}" "${KEYS_URL:?Set KEYS_URL}"
       - name: Prepare S2Arm v0.7.2 and Xcode
         shell: bash
         run: |
@@ -91,7 +78,7 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           global-json-file: s2arm-engine/compat/tree/global.json
-      - name: Build the Bomberman iOS shell with the arcade pad and first-launch activation
+      - name: Build the Naruto iOS shell with the arcade pad and first-launch activation
         working-directory: s2arm-engine
         env:
           S2A_VPX: '1'
@@ -100,59 +87,47 @@ jobs:
           set -euo pipefail
           brew install bash make meson ninja yasm librsvg ripgrep
           export PATH="$(brew --prefix)/bin:$PATH"
-          git apply ../tools/bomberman/s2arm-ios.patch
-          cp ../tools/s2arm-shared/PortThaiControls.h ../tools/bomberman/BombermanMenu.h ../tools/bomberman/BombermanActivation.h ../tools/bomberman/BombermanPad.h ios/
-          python3 ../tools/bomberman/preset_header.py ios/BombermanPreset.h
-          python3 ../tools/bomberman/skin_header.py ios/BombermanSkin.h
+          git apply ../tools/naruto_s2arm/s2arm-ios.patch
+          cp ../tools/naruto_s2arm/NarutoHome.h ../tools/naruto_s2arm/NarutoMenu.h ../tools/naruto_s2arm/NarutoActivation.h ../tools/naruto_s2arm/NarutoPad.h ios/
+          python3 ../tools/naruto_s2arm/preset_header.py ios/NarutoPreset.h
+          python3 ../tools/naruto_s2arm/skin_header.py ios/NarutoSkin.h
           git add ios graphics pack/stage_inputs/shell.tsv
-          git -c user.name=builder -c user.email=builder@localhost commit -qm 'Build the Bomberman arcade standalone shell'
+          git -c user.name=builder -c user.email=builder@localhost commit -qm 'Build the Naruto arcade standalone shell'
           bash services/systemdata/make_tzdata.sh --prepare-sources
-          bash pack/shell_build.sh "$RUNNER_TEMP/bomberman-shell"
-          echo "BOMBERMAN_SHELL=$RUNNER_TEMP/bomberman-shell" >> "$GITHUB_ENV"
-      - name: Download the base and update for local verification
-        shell: bash
+          bash pack/shell_build.sh "$RUNNER_TEMP/naruto-shell"
+          echo "NARUTO_SHELL=$RUNNER_TEMP/naruto-shell" >> "$GITHUB_ENV"
+      - name: Import Road to Boruto base, update and DLC inputs
         env:
-          BOMBERMAN_GAME_URL: ${{ secrets.BOMBERMAN_GAME_URL }}
-          BOMBERMAN_UPDATE_URL: ${{ !inputs.base_only && secrets.BOMBERMAN_UPDATE_URL || '' }}
-          KEYS_URL: ${{ secrets.KEYS_URL }}
+          GAME_URL: ${{ secrets.NARUTO_GAME_URL || secrets.Game_URL }}
+          UPDATE_URL: ${{ secrets.NARUTO_UPDATE_URL || secrets.Update_URL }}
+          DLC_URL: ${{ secrets.NARUTO_DLC_URL || secrets.DLC_URL }}
+          KEYS_URL: ${{ secrets.Keys_URL }}
         run: |
           set -euo pipefail
           umask 077
-          : "${BOMBERMAN_GAME_URL:?Set BOMBERMAN_GAME_URL}" "${KEYS_URL:?Set KEYS_URL}"
-          if [[ "${{ inputs.base_only }}" != "true" ]]; then : "${BOMBERMAN_UPDATE_URL:?Set BOMBERMAN_UPDATE_URL for the updated game}"; fi
-          folder="$(mktemp -d "$RUNNER_TEMP/bomberman.XXXXXX")"
-          echo "BOMBERMAN_INPUT_DIR=$folder" >> "$GITHUB_ENV"
-          mkdir "$folder/packages"
-          download() {
-            if ! curl --fail --location --silent --retry 3 --proto '=https' --proto-redir '=https' --output "$2" --url "$1" || ! test -s "$2"; then
-              echo "::error::Could not download $3. Check the direct download link."
-              exit 1
-            fi
-          }
-          download "$KEYS_URL" "$folder/prod.keys" KEYS_URL
-          download "$BOMBERMAN_GAME_URL" "$folder/packages/base.nsp" BOMBERMAN_GAME_URL
-          if [[ -n "$BOMBERMAN_UPDATE_URL" ]]; then
-            download "$BOMBERMAN_UPDATE_URL" "$folder/packages/update.nsp" BOMBERMAN_UPDATE_URL
-          fi
+          folder="$(mktemp -d "$RUNNER_TEMP/naruto.XXXXXX")"
+          echo "NARUTO_INPUT_DIR=$folder" >> "$GITHUB_ENV"
+          python -m pip install gdown
+          python -m tools.naruto_s2arm.inputs "$folder"
       - name: Build and export the standalone iPhone 15 game
-        run: python -m tools.bomberman.s2arm_trial build
+        run: python -m tools.naruto_s2arm.s2arm_trial build
       - name: Encrypt and fully read back both ZIPs
         env:
           ARTIFACT_PASSWORD: ${{ secrets.ARTIFACT_PASSWORD }}
-        run: python -m tools.bomberman.s2arm_trial encrypt
+        run: python -m tools.naruto_s2arm.s2arm_trial encrypt
       - name: Upload encrypted IPA
         uses: actions/upload-artifact@v4
         with:
-          name: BOMBERMAN-S2Arm-IPA
-          path: ${{ env.BOMBERMAN_INPUT_DIR }}/encrypted/BOMBERMAN-S2Arm-IPA.zip
+          name: NARUTO-S2Arm-IPA
+          path: ${{ env.NARUTO_INPUT_DIR }}/encrypted/NARUTO-S2Arm-IPA.zip
           compression-level: 0
           if-no-files-found: error
           retention-days: 3
       - name: Upload encrypted Game-Data
         uses: actions/upload-artifact@v4
         with:
-          name: BOMBERMAN-S2Arm-Game-Data
-          path: ${{ env.BOMBERMAN_INPUT_DIR }}/encrypted/BOMBERMAN-S2Arm-Game-Data.zip
+          name: NARUTO-S2Arm-Game-Data
+          path: ${{ env.NARUTO_INPUT_DIR }}/encrypted/NARUTO-S2Arm-Game-Data.zip
           compression-level: 0
           if-no-files-found: error
           retention-days: 3
@@ -160,6 +135,6 @@ jobs:
         if: always()
         shell: bash
         run: |
-          if [[ -n "${BOMBERMAN_INPUT_DIR:-}" && "$BOMBERMAN_INPUT_DIR" == "$RUNNER_TEMP"/bomberman.* ]]; then
-            rm -rf -- "$BOMBERMAN_INPUT_DIR"
+          if [[ -n "${NARUTO_INPUT_DIR:-}" && "$NARUTO_INPUT_DIR" == "$RUNNER_TEMP"/naruto.* ]]; then
+            rm -rf -- "$NARUTO_INPUT_DIR"
           fi
