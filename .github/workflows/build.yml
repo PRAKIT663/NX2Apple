@@ -81,6 +81,33 @@ jobs:
         env:
           ARTIFACT_PASSWORD: ${{ secrets.ARTIFACT_PASSWORD }}
         run: python -m tools.build_private_game_ipa --check-artifact-password
+      - name: Check out the matching S2Arm engine
+        uses: actions/checkout@v4
+        with:
+          repository: jhaizhou-ops/S2Arm
+          ref: aa9e9494541b3bd716fbf27afa6c5f1f575d2558
+          path: s2arm-engine
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: s2arm-engine/compat/tree/global.json
+      - name: Build the Bomberman iOS shell with the arcade pad and first-launch activation
+        working-directory: s2arm-engine
+        env:
+          S2A_VPX: '1'
+          S2A_DAV1D: '1'
+        run: |
+          set -euo pipefail
+          brew install bash make meson ninja yasm
+          export PATH="$(brew --prefix)/bin:$PATH"
+          git apply ../tools/bomberman/s2arm-ios.patch
+          cp ../tools/bomberman/BombermanActivation.h ../tools/bomberman/BombermanPad.h ios/
+          python3 ../tools/bomberman/preset_header.py ios/BombermanPreset.h
+          git add ios
+          git -c user.name=builder -c user.email=builder@localhost commit -qm 'Build the Bomberman arcade standalone shell'
+          bash services/systemdata/make_tzdata.sh --prepare-sources
+          bash pack/shell_build.sh "$RUNNER_TEMP/bomberman-shell"
+          echo "BOMBERMAN_SHELL=$RUNNER_TEMP/bomberman-shell" >> "$GITHUB_ENV"
       - name: Download the base and update for local verification
         shell: bash
         env:
@@ -91,6 +118,7 @@ jobs:
           set -euo pipefail
           umask 077
           : "${BOMBERMAN_GAME_URL:?Set BOMBERMAN_GAME_URL}" "${KEYS_URL:?Set KEYS_URL}"
+          if [[ "${{ inputs.base_only }}" != "true" ]]; then : "${BOMBERMAN_UPDATE_URL:?Set BOMBERMAN_UPDATE_URL for the updated game}"; fi
           folder="$(mktemp -d "$RUNNER_TEMP/bomberman.XXXXXX")"
           echo "BOMBERMAN_INPUT_DIR=$folder" >> "$GITHUB_ENV"
           mkdir "$folder/packages"

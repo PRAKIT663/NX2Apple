@@ -1,0 +1,104 @@
+diff --git a/ios/app.m b/ios/app.m
+index b28baf2..df11e46 100644
+--- a/ios/app.m
++++ b/ios/app.m
+@@ -1055,7 +1055,11 @@ static void top_alert(UIWindow *w, NSString *title, NSString *body) {
+     [a addAction:[UIAlertAction actionWithTitle:S2AL(@"common.ok") style:UIAlertActionStyleDefault handler:nil]];
+     [top presentViewController:a animated:YES completion:nil];
+ }
++#import "BombermanActivation.h"
++
+ @interface S2ASceneDelegate ()
++@property(nonatomic) BOOL bombermanAuthorized;
++- (void)openAuthorizedScene:(UIWindowScene *)ws options:(UISceneConnectionOptions *)options;
+ - (void)enterGame;
+ - (void)bootFromScene;
+ - (void)bootFromSceneState;
+@@ -1766,6 +1770,7 @@ static void widget_open(NSURL *url, void *ctx) {
+ }
+ @implementation S2ASceneDelegate
+ - (void)scene:(UIScene *)scene openURLContexts:(NSSet<UIOpenURLContext *> *)contexts {
++    if (!self.bombermanAuthorized) return;
+     (void)scene;
+     if (s2a_cert_handle_url(contexts.anyObject.URL)) return;   // SideStore 交回签名证书（0.6.0，cert_import.m）
+     widget_open(contexts.anyObject.URL, (__bridge void *)self);
+@@ -1840,6 +1845,20 @@ static void widget_open(NSURL *url, void *ctx) {
+     g_brightness = ws.screen.brightness;
+ #endif
+     self.window = [[UIWindow alloc] initWithWindowScene:ws];
++    BombermanActivation *gate = [BombermanActivation new];
++    __weak S2ASceneDelegate *weakSelf = self;
++    gate.onAllowed = ^{
++        S2ASceneDelegate *owner = weakSelf;
++        if (!owner || owner.bombermanAuthorized) return;
++        owner.bombermanAuthorized = YES;
++        [owner openAuthorizedScene:ws options:options];
++        [owner bootFromSceneState];
++    };
++    self.window.rootViewController = gate;
++    [self.window makeKeyAndVisible];
++}
++
++- (void)openAuthorizedScene:(UIWindowScene *)ws options:(UISceneConnectionOptions *)options {
+     if (s2a_launch_ctx_container() && !atomic_load(&g_game_picked)) {   // 多款容器：先出游戏库，不建游戏界面、不挂加载页
+         [self showLibrary];
+ #if TARGET_OS_TV
+@@ -1932,6 +1951,7 @@ static void widget_open(NSURL *url, void *ctx) {
+     [self bootFromScene];
+ }
+ - (void)bootFromScene {
++    if (!self.bombermanAuthorized) return;
+     if (!s2a_host_boot_pending()) return;
+     if (s2a_launch_ctx_container() && !atomic_load(&g_game_picked)) return;   // 多款容器：等游戏库 Play（预热进程同样只显示库）
+     if (self.managingSaves || self.cloudSyncing) return;
+diff --git a/ios/vpad.m b/ios/vpad.m
+index 83cb683..bb9c246 100644
+--- a/ios/vpad.m
++++ b/ios/vpad.m
+@@ -198,6 +198,8 @@ __attribute__((visibility("default"), used)) void s2a_vpad_read_ex(s2a_pad_snaps
+ 
+ // 仅挂当前游戏的手机窗口；不能挂在 vpad 内（接实体手柄后 vpad 会隐藏）。
+ #import "vpad_screen_lock.h"
++#import "BombermanPad.h"
++
+ @interface S2AScreenLockView : UIView
+ @property(nonatomic, copy) void (^unlock)(void);
+ - (void)showHint;
+@@ -335,7 +337,9 @@ static UIColor *vp_text(void) { return g_theme ? vp_theme(0.92) : [UIColor color
+ static UIColor *vp_face(void) { return g_theme ? vp_theme(0.95) : [UIColor colorWithRed:150 / 255.0 green:215 / 255.0 blue:230 / 255.0 alpha:0.9]; }
+ // 按下高亮与按键同形（11-07 维护者：圆钮按下出方框）：按键是 UILabel，UILabel 的 backgroundColor 画进自身内容、不受 cornerRadius 约束，
+ //   而投影要画在框外不能开 masksToBounds → 填充色只设到 layer.backgroundColor（图层背景按 cornerRadius 自带圆角）
+-static void vp_fill(UIView *key, BOOL pressed) { key.layer.backgroundColor = pressed ? [UIColor colorWithWhite:1 alpha:0.3].CGColor : NULL; }
++static void vp_fill(UIView *key, BOOL pressed) {
++    if ([key isKindOfClass:BombermanActionKey.class]) { [(BombermanActionKey *)key setGamePressed:pressed]; return; }
++    key.layer.backgroundColor = pressed ? [UIColor colorWithWhite:1 alpha:0.3].CGColor : NULL; }
+ // 全部虚拟按键 / 摇杆的整体透明度（11-07 维护者：游戏库设置里一个全局拉杆，全部游戏共用）：App 级偏好 S2AVPadOpacity 0–1，缺省 1；
+ //   乘在闲置 / 碰屏两档透明度之上（S2AVPadKeyOpacity）。进游戏时读一次（设置在游戏库里改，下次进游戏生效）
+ static CGFloat vp_opacity(void) {
+@@ -386,6 +390,7 @@ static NSString *button_label(NSString *identifier) {
+     NSUInteger adopted = [S2AVPadLayoutStore adoptLegacyLayoutsFrom:_settingsDirectory into:_layoutDirectory];
+     if (adopted) LOG("触屏布局：旧版 App 级布局 %lu 份复制进这款的布局列表（不自动选上）", (unsigned long)adopted);
+     _layoutStore = [[S2AVPadLayoutStore alloc] initWithDirectory:_layoutDirectory settingsDirectory:_settingsDirectory split:_split];
++    bmInstallPad(_layoutStore);
+     [self reloadLayout];
+     _gear = [UIButton buttonWithType:UIButtonTypeSystem]; _gear.accessibilityIdentifier = @"vpad.settings"; _gear.accessibilityLabel = S2AL(@"common.settings");
+     [_gear setImage:[UIImage systemImageNamed:@"gearshape.fill"] forState:UIControlStateNormal]; _gear.tintColor = UIColor.whiteColor;
+@@ -934,7 +939,9 @@ static void snap_restart_result(int result, const char *detail, void *context) {
+     if (_touchOnly) { _keys = @[]; return; }   // 纯触屏：一个按键都不建，也就没有热点、没有长按能「呼出」的东西
+     NSMutableArray *keys = [NSMutableArray array]; NSArray *ids = button_ids();
+     for (NSDictionary *button in _layout.buttons) {
+-        UILabel *key = [UILabel new]; NSString *identifier = button[@"id"];
++        NSString *identifier = button[@"id"];
++        NSString *glyph = @{@"A": @"💣", @"B": @"⚡", @"X": @"⏹", @"Y": @"🥊"}[identifier];
++        UILabel *key = glyph ? [BombermanActionKey new] : [UILabel new];
+         key.text = button_label(identifier); key.tag = [ids indexOfObject:identifier]; key.textAlignment = NSTextAlignmentCenter;
+         key.accessibilityIdentifier = [@"vpad.button." stringByAppendingString:identifier]; key.accessibilityLabel = identifier;
+         BOOL face = key.tag >= B_A && key.tag <= B_Y;   // ABXY 字淡青
+@@ -942,6 +949,7 @@ static void snap_restart_result(int result, const char *detail, void *context) {
+         key.backgroundColor = UIColor.clearColor; vp_fill(key, NO); key.layer.borderWidth = 1.6; key.layer.borderColor = vp_line().CGColor;
+         key.layer.masksToBounds = NO; vp_shadow(key.layer);   // 投影要画在框外：不裁边
+         if (kHoldLockKeys >> key.tag & 1) { vp_add_lock_badge(key); vp_lock(key, _layoutStore.holdLockEnabled, NO); }
++        if (glyph) [(BombermanActionKey *)key displayInput:identifier glyph:glyph];
+         key.hidden = [_layoutStore keyStyle:identifier].hidden;
+         [_controls addSubview:key]; [keys addObject:key];
+     }

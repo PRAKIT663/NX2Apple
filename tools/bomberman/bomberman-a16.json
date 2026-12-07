@@ -1,39 +1,39 @@
 {
   "schemaVersion": 1,
-  "id": "bomberman-a16",
-  "name": "Bomberman R 2 • A16",
+  "id": "bomberman-arcade-a16",
+  "name": "Bomberman Arcade • A16",
   "buttons": [
     {
       "id": "A",
-      "x": 0.875,
+      "x": 0.84,
       "y": 0.7,
-      "width": 0.24,
-      "height": 0.24,
-      "cornerRadius": 0.12
+      "width": 0.26,
+      "height": 0.26,
+      "cornerRadius": 0.13
     },
     {
       "id": "B",
-      "x": 0.733,
-      "y": 0.77,
-      "width": 0.14,
-      "height": 0.14,
-      "cornerRadius": 0.07
+      "x": 0.66,
+      "y": 0.72,
+      "width": 0.16,
+      "height": 0.16,
+      "cornerRadius": 0.08
     },
     {
       "id": "X",
-      "x": 0.873,
-      "y": 0.35,
-      "width": 0.14,
-      "height": 0.14,
-      "cornerRadius": 0.07
+      "x": 0.89,
+      "y": 0.29,
+      "width": 0.15,
+      "height": 0.15,
+      "cornerRadius": 0.075
     },
     {
       "id": "Y",
-      "x": 0.752,
-      "y": 0.46,
-      "width": 0.14,
-      "height": 0.14,
-      "cornerRadius": 0.07
+      "x": 0.73,
+      "y": 0.35,
+      "width": 0.15,
+      "height": 0.15,
+      "cornerRadius": 0.075
     },
     {
       "id": "ZL",
@@ -114,6 +114,22 @@
       "width": 0.105,
       "height": 0.105,
       "cornerRadius": 0.022
+    },
+    {
+      "id": "LS",
+      "x": 0.32,
+      "y": 0.2,
+      "width": 0.1,
+      "height": 0.1,
+      "cornerRadius": 0.05
+    },
+    {
+      "id": "RS",
+      "x": 0.68,
+      "y": 0.2,
+      "width": 0.1,
+      "height": 0.1,
+      "cornerRadius": 0.05
     }
   ],
   "sticks": [
@@ -151,6 +167,16 @@
       "ZR": {
         "scale": 1,
         "opacity": 0.5,
+        "hidden": true
+      },
+      "LS": {
+        "scale": 1,
+        "opacity": 0.8,
+        "hidden": true
+      },
+      "RS": {
+        "scale": 1,
+        "opacity": 0.8,
         "hidden": true
       }
     }

@@ -1,6 +1,7 @@
 """Export the BOMBERMAN S2Arm standalone trial using the release launcher's job API."""
 import json
 import os
+import plistlib
 import re
 import shutil
 import struct
@@ -9,6 +10,7 @@ import sys
 import zipfile
 from pathlib import Path
 
+from tools.bomberman.preset_header import preset_bytes
 from tools.build_private_game_ipa import load_aes_zip, read_artifact_password, write_encrypted_zip
 
 ROOT = Path(os.environ["BOMBERMAN_INPUT_DIR"]).resolve()
@@ -107,6 +109,7 @@ def build():
     library = ROOT / "library"
     common = dict(schema=1, privateRoot=str(ROOT / "private"), library=str(library),
                   resources=str(resources), engineDir=str(engine), engineBundle=str(engine),
+                  shellDir=os.environ["BOMBERMAN_SHELL"],
                   developerDir=os.environ["DEVELOPER_DIR"], uiLanguage="en")
     def run(operation, **args):
         request = ROOT / "request.json"
@@ -184,8 +187,17 @@ def build():
             raise SystemExit(f"Invalid export for {key}")
         if suffix == ".ipa":
             with zipfile.ZipFile(path) as ipa:
-                if not any(re.fullmatch(r"Payload/[^/]+\.app/Info\.plist", p) for p in ipa.namelist()) or ipa.testzip():
+                infos = [p for p in ipa.namelist() if re.fullmatch(r"Payload/[^/]+\.app/Info\.plist", p)]
+                if len(infos) != 1 or ipa.testzip():
                     raise SystemExit("Invalid IPA contents")
+                info = infos[0]
+                binary_name = plistlib.loads(ipa.read(info))["CFBundleExecutable"]
+                binary = ipa.read(info.rsplit("/", 1)[0] + "/" + binary_name)
+                for marker in (b"BombermanActivation", b"openAuthorizedScene:options:", b"super-bomberman-r-2",
+                               b"BombermanActionKey", b"displayInput:glyph:", preset_bytes()):
+                    if marker not in binary:
+                        raise SystemExit("Exported executable is missing the Bomberman gate or arcade controls")
+                print("Verified Bomberman activation gate, native action keys and full embedded layout in the exported IPA")
         dest = ROOT / "stage" / group
         dest.mkdir(parents=True, exist_ok=True)
         os.link(path, dest / path.name)
