@@ -2,7 +2,7 @@ name: S2Arm - Super Bomberman R 2 A16
 on:
   push:
     branches: [experiment/s2arm-bomberman-r2-a16]
-    paths: ['tools/bomberman/**', '.github/workflows/build.yml']
+    paths: ['tools/bomberman/**', 'tools/s2arm-shared/**', '.github/workflows/build.yml']
   workflow_dispatch:
     inputs:
       base_only:
@@ -98,12 +98,13 @@ jobs:
           S2A_DAV1D: '1'
         run: |
           set -euo pipefail
-          brew install bash make meson ninja yasm
+          brew install bash make meson ninja yasm librsvg
           export PATH="$(brew --prefix)/bin:$PATH"
           git apply ../tools/bomberman/s2arm-ios.patch
-          cp ../tools/bomberman/BombermanActivation.h ../tools/bomberman/BombermanPad.h ios/
+          cp ../tools/s2arm-shared/PortThaiControls.h ../tools/bomberman/BombermanMenu.h ../tools/bomberman/BombermanActivation.h ../tools/bomberman/BombermanPad.h ios/
           python3 ../tools/bomberman/preset_header.py ios/BombermanPreset.h
-          git add ios
+          python3 ../tools/bomberman/skin_header.py ios/BombermanSkin.h
+          git add ios graphics
           git -c user.name=builder -c user.email=builder@localhost commit -qm 'Build the Bomberman arcade standalone shell'
           bash services/systemdata/make_tzdata.sh --prepare-sources
           bash pack/shell_build.sh "$RUNNER_TEMP/bomberman-shell"

@@ -11,6 +11,7 @@ import zipfile
 from pathlib import Path
 
 from tools.bomberman.preset_header import preset_bytes
+from tools.bomberman.skin_header import SKINS, sprite
 from tools.build_private_game_ipa import load_aes_zip, read_artifact_password, write_encrypted_zip
 
 ROOT = Path(os.environ["BOMBERMAN_INPUT_DIR"]).resolve()
@@ -194,10 +195,11 @@ def build():
                 binary_name = plistlib.loads(ipa.read(info))["CFBundleExecutable"]
                 binary = ipa.read(info.rsplit("/", 1)[0] + "/" + binary_name)
                 for marker in (b"BombermanActivation", b"openAuthorizedScene:options:", b"super-bomberman-r-2",
-                               b"BombermanActionKey", b"displayInput:glyph:", preset_bytes()):
+                               b"PortThaiHome", b"PortThaiLayoutEditor", b"bmDpadAt:", b"changeOutputHeight:", b"BombermanOutputHeight", preset_bytes(),
+                               *(sprite(name) for name in SKINS.values())):
                     if marker not in binary:
                         raise SystemExit("Exported executable is missing the Bomberman gate or arcade controls")
-                print("Verified Bomberman activation gate, native action keys and full embedded layout in the exported IPA")
+                print("Verified Bomberman activation gate, pre-game menu, layout editor, six reference sprites and embedded layout in the exported IPA")
         dest = ROOT / "stage" / group
         dest.mkdir(parents=True, exist_ok=True)
         os.link(path, dest / path.name)
