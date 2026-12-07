@@ -55,7 +55,17 @@ def prepare(root, label):
         return
     if rarfile.is_rarfile(source):
         print(f"{label}: extracting RAR package members", flush=True)
-        rarfile.tool_setup(bsdtar=False)
+        rar_path = source.with_suffix(".rar")
+        source.rename(rar_path)
+        source = rar_path
+        # Use the original solid stream, including its preceding dictionary blocks.
+        rarfile.USE_EXTRACT_HACK = False
+        rarfile.tool_setup(unar=False, sevenzip=False, sevenzip2=False, bsdtar=False)
+        result = subprocess.run(["unrar", "t", "-idq", "-p-", str(source)],
+                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL)
+        if result.returncode:
+            raise SystemExit(f"{label}: UnRAR integrity check failed (exit {result.returncode})")
         with rarfile.RarFile(source, errors="strict") as archive:
             members = ((info.filename, info.file_size, info) for info in archive.infolist()
                        if info.is_file() and not info.file_redir)
