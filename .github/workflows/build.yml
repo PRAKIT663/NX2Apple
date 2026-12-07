@@ -131,7 +131,7 @@ jobs:
       - name: Apply the tested controls and adaptive output to the game engine
         if: inputs.device == 'iPhone 15 or older (BC fallback)'
         env:
-          NARUTO_ACTIVATION_SEED: ${{ secrets.NARUTO_ACTIVATION_SEED }}
+          NARUTO_ACTIVATION_SEED: ${{ secrets.GAME_ACTIVATION_SEED || secrets.NARUTO_ACTIVATION_SEED }}
         run: |
           python3 -m venv "$RUNNER_TEMP/issuer-build"
           "$RUNNER_TEMP/issuer-build/bin/pip" install cryptography
@@ -639,7 +639,7 @@ jobs:
       - name: Sign one installation and encrypt its activation code
         env:
           DEVICE_REQUEST: ${{ inputs.device_request }}
-          NARUTO_ACTIVATION_SEED: ${{ secrets.NARUTO_ACTIVATION_SEED }}
+          NARUTO_ACTIVATION_SEED: ${{ secrets.GAME_ACTIVATION_SEED || secrets.NARUTO_ACTIVATION_SEED }}
           ARTIFACT_PASSWORD: ${{ secrets.ARTIFACT_PASSWORD }}
         shell: bash
         run: |
