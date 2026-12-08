@@ -29,7 +29,7 @@ jobs:
           python -m jsonschema -i tools/ds2_s2arm/ds2-a16.json upstream/ios/layouts/layout.schema.json
   port:
     needs: controls
-    if: github.ref == 'refs/heads/experiment/s2arm-demon-slayer-2-a16' && (github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[build-ds2]'))
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/experiment/s2arm-demon-slayer-2-a16'
     runs-on: xcode-27
     timeout-minutes: 360
     steps:
