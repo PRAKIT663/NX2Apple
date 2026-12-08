@@ -1,0 +1,22 @@
+name: Demon Slayer 2 S2Arm source check
+on:
+  push:
+    branches: [experiment/s2arm-demon-slayer-2-a16]
+    paths: ['tools/ds2_s2arm/**', '.github/workflows/ds2-source.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  source:
+    if: github.ref == 'refs/heads/experiment/s2arm-demon-slayer-2-a16'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify private Gofile folder and the five filenames
+        env:
+          DS2_SOURCE_FOLDER_URL: ${{ secrets.DS2_SOURCE_FOLDER_URL }}
+          DS2_GOFILE_TOKEN: ${{ secrets.DS2_GOFILE_TOKEN }}
+        run: python3 -m tools.ds2_s2arm.source_folder
