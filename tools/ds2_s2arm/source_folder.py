@@ -3,6 +3,7 @@ import json
 import os
 import re
 import sys
+from contextlib import redirect_stderr, redirect_stdout
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
@@ -42,14 +43,38 @@ def main():
     url = os.environ.get("DS2_SOURCE_FOLDER_URL", "").strip()
     if not url:
         raise ValueError("DS2_SOURCE_FOLDER_URL is empty")
+    if re.match(r"^(?:(?:www\.)?gofile\.io|drive\.google\.com)/", url, re.I):
+        url = "https://" + url
+    if len(url.split()) != 1:
+        raise ValueError("The secret contains multiple words or lines; expected one folder link")
     parts = urlsplit(url)
-    if parts.scheme != "https" or parts.hostname not in {"gofile.io", "www.gofile.io"}:
-        raise ValueError("DS2_SOURCE_FOLDER_URL must be a Gofile HTTPS folder share link")
-    match = re.fullmatch(r"/d/([A-Za-z0-9-]{6,64})/?", parts.path)
-    if not match:
-        raise ValueError("Expected a Gofile folder share link under /d/")
-    print("Gofile folder link is configured. Reading the catalog.", flush=True)
-    names = gofile_names(match[1], os.environ.get("DS2_GOFILE_TOKEN", "").strip())
+    host = parts.hostname
+    if not host:
+        raise ValueError("The configured value contains no website address")
+    if parts.scheme != "https":
+        raise ValueError("The folder address must start with HTTPS")
+    if host in {"gofile.io", "www.gofile.io"}:
+        match = re.fullmatch(r"/d/([A-Za-z0-9-]{6,64})/?", parts.path)
+        if not match:
+            raise ValueError("Expected a Gofile folder share link under /d/")
+        print("Gofile folder link is configured. Reading the catalog.", flush=True)
+        names = gofile_names(match[1], os.environ.get("DS2_GOFILE_TOKEN", "").strip())
+    elif host == "drive.google.com":
+        match = re.fullmatch(r"/drive/(?:u/\d+/)?folders/([-_A-Za-z0-9]+)/?", parts.path)
+        if not match:
+            raise ValueError("Google Drive link points outside its shared-folder page")
+        print("Google Drive folder link is configured. Reading the catalog.", flush=True)
+        import gdown
+        with open(os.devnull, "w") as sink, redirect_stdout(sink), redirect_stderr(sink):
+            try:
+                files = gdown.download_folder(id=match[1], quiet=True, use_cookies=False, skip_download=True)
+            except Exception:
+                raise ValueError("Google Drive did not return the shared folder listing") from None
+        if files is None:
+            raise ValueError("Google Drive did not return the shared folder listing")
+        names = [file.path for file in files]
+    else:
+        raise ValueError("Folder link points to a site other than Gofile or Google Drive")
     for role, expected in SOURCES.items():
         count = sum(name.casefold() == expected.casefold() for name in names)
         if count != 1:

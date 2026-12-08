@@ -15,7 +15,9 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Verify private Gofile folder and the five filenames
+      - name: Install Google Drive folder reader
+        run: python3 -m pip install --quiet gdown==5.2.0
+      - name: Verify source folder and the five filenames
         env:
           DS2_SOURCE_FOLDER_URL: ${{ secrets.DS2_SOURCE_FOLDER_URL }}
           DS2_GOFILE_TOKEN: ${{ secrets.DS2_GOFILE_TOKEN }}
