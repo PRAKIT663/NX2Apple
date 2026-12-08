@@ -45,7 +45,18 @@ def build():
                     if not isinstance(event, dict):
                         continue
                     if event.get("type") == "stage":
-                        print(f"{operation}: {event.get('stage', '')}", flush=True)
+                        stage = event.get("stage", "")
+                        print(f"{operation}: {stage}", flush=True)
+                        # S2Arm v0.7.2 emits this after oneclick exits and before
+                        # converting the prepared resource pack to game.img.
+                        if operation == "ipa" and stage == "清理出包中间产物":
+                            packages_dir = ROOT / "packages"
+                            if packages_dir.is_dir():
+                                before = shutil.disk_usage(ROOT).free
+                                shutil.rmtree(packages_dir)
+                                after = shutil.disk_usage(ROOT).free
+                                print(f"Released staged inputs before game.img: "
+                                      f"{after - before} bytes reclaimed, {after} free", flush=True)
                     if event.get("type") == "result":
                         result = event
                 status = process.wait()
@@ -111,7 +122,8 @@ def build():
     shutil.copyfile(guide, ROOT / "stage" / "IPA" / guide.name)
     # Exported files are hard-linked in stage. Release intermediate disk space before encryption.
     for name in ("packages", "private", "library"):
-        shutil.rmtree(ROOT / name)
+        if (ROOT / name).exists():
+            shutil.rmtree(ROOT / name)
     (ROOT / "prod.keys").unlink(missing_ok=True)
 
 
