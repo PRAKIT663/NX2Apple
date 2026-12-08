@@ -2,13 +2,13 @@ name: Demon Slayer 2 S2Arm source check
 on:
   push:
     branches: [experiment/s2arm-demon-slayer-2-a16]
-    paths: ['tools/ds2_s2arm/**', '.github/workflows/ds2-source.yml']
+    paths: ['tools/ds2_s2arm/source_*.py', 'tools/ds2_s2arm/check_inputs.py', '.github/workflows/ds2-source.yml']
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
   source:
-    if: github.ref == 'refs/heads/experiment/s2arm-demon-slayer-2-a16'
+    if: github.ref == 'refs/heads/experiment/s2arm-demon-slayer-2-a16' && !contains(github.event.head_commit.message, '[build-ds2]')
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:

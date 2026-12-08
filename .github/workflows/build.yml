@@ -1,13 +1,13 @@
-name: S2Arm - Naruto Storm 4 Road to Boruto A16
+name: S2Arm - Demon Slayer 2 A16
 on:
   push:
-    branches: [experiment/s2arm-naruto-road-to-boruto]
-    paths: ['tools/naruto_s2arm/**', 'tools/s2arm-shared/**', '.github/workflows/build.yml']
+    branches: [experiment/s2arm-demon-slayer-2-a16]
+    paths: ['tools/ds2_s2arm/**', 'tools/s2arm-shared/**', '.github/workflows/build.yml']
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: s2arm-naruto-road-to-boruto
+  group: s2arm-demon-slayer-2-a16
   cancel-in-progress: false
 jobs:
   controls:
@@ -25,11 +25,11 @@ jobs:
           persist-credentials: false
       - run: |
           python -m pip install 'jsonschema>=4,<5'
-          python -m compileall -q tools/naruto_s2arm
-          python -m jsonschema -i tools/naruto_s2arm/naruto-a16.json upstream/ios/layouts/layout.schema.json
+          python -m compileall -q tools/ds2_s2arm
+          python -m jsonschema -i tools/ds2_s2arm/ds2-a16.json upstream/ios/layouts/layout.schema.json
   port:
     needs: controls
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/experiment/s2arm-naruto-road-to-boruto'
+    if: github.ref == 'refs/heads/experiment/s2arm-demon-slayer-2-a16' && (github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[build-ds2]'))
     runs-on: xcode-27
     timeout-minutes: 360
     steps:
@@ -41,10 +41,10 @@ jobs:
           python-version: '3.13'
       - name: Check required game inputs
         env:
-          GAME_URL: ${{ secrets.NARUTO_GAME_URL || secrets.Game_URL }}
+          DS2_SOURCE_FOLDER_URL: ${{ secrets.DS2_SOURCE_FOLDER_URL }}
           KEYS_URL: ${{ secrets.KEYS_URL }}
         run: |
-          : "${GAME_URL:?Set NARUTO_GAME_URL}" "${KEYS_URL:?Set KEYS_URL}"
+          : "${DS2_SOURCE_FOLDER_URL:?Set DS2_SOURCE_FOLDER_URL}" "${KEYS_URL:?Set KEYS_URL}"
       - name: Prepare S2Arm v0.7.2 and Xcode
         shell: bash
         run: |
@@ -78,7 +78,7 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           global-json-file: s2arm-engine/compat/tree/global.json
-      - name: Build the Naruto iOS shell with the arcade pad and first-launch activation
+      - name: Build the DemonSlayer2 iOS shell with the arcade pad and first-launch activation
         working-directory: s2arm-engine
         env:
           S2A_VPX: '1'
@@ -87,15 +87,15 @@ jobs:
           set -euo pipefail
           brew install bash make meson ninja yasm librsvg ripgrep
           export PATH="$(brew --prefix)/bin:$PATH"
-          git apply ../tools/naruto_s2arm/s2arm-ios.patch
-          cp ../tools/naruto_s2arm/NarutoHome.h ../tools/naruto_s2arm/NarutoMenu.h ../tools/naruto_s2arm/NarutoActivation.h ../tools/naruto_s2arm/NarutoPad.h ios/
-          python3 ../tools/naruto_s2arm/preset_header.py ios/NarutoPreset.h
-          python3 ../tools/naruto_s2arm/skin_header.py ios/NarutoSkin.h
+          git apply ../tools/ds2_s2arm/s2arm-ios.patch
+          cp ../tools/ds2_s2arm/DemonSlayer2Home.h ../tools/ds2_s2arm/DemonSlayer2Menu.h ../tools/ds2_s2arm/DemonSlayer2Activation.h ../tools/ds2_s2arm/DemonSlayer2Pad.h ios/
+          python3 ../tools/ds2_s2arm/preset_header.py ios/DemonSlayer2Preset.h
+          python3 ../tools/ds2_s2arm/skin_header.py ios/DemonSlayer2Skin.h
           git add ios graphics pack/stage_inputs/shell.tsv
-          git -c user.name=builder -c user.email=builder@localhost commit -qm 'Build the Naruto arcade standalone shell'
+          git -c user.name=builder -c user.email=builder@localhost commit -qm 'Build the DemonSlayer2 arcade standalone shell'
           bash services/systemdata/make_tzdata.sh --prepare-sources
-          bash pack/shell_build.sh "$RUNNER_TEMP/naruto-shell"
-          echo "NARUTO_SHELL=$RUNNER_TEMP/naruto-shell" >> "$GITHUB_ENV"
+          bash pack/shell_build.sh "$RUNNER_TEMP/ds2-shell"
+          echo "DS2_SHELL=$RUNNER_TEMP/ds2-shell" >> "$GITHUB_ENV"
       - name: Check out the pinned UnRAR decoder for solid packages
         uses: actions/checkout@v4
         with:
@@ -107,38 +107,36 @@ jobs:
         run: |
           make -C unrar-src -j4 unrar
           echo "$GITHUB_WORKSPACE/unrar-src" >> "$GITHUB_PATH"
-      - name: Import Road to Boruto base, update and DLC inputs
+      - name: Import Demon Slayer 2 base, update and DLC inputs
         env:
-          GAME_URL: ${{ secrets.NARUTO_GAME_URL || secrets.Game_URL }}
-          UPDATE_URL: ${{ secrets.NARUTO_UPDATE_URL || secrets.Update_URL }}
-          DLC_URL: ${{ secrets.NARUTO_DLC_URL || secrets.DLC_URL }}
+          DS2_SOURCE_FOLDER_URL: ${{ secrets.DS2_SOURCE_FOLDER_URL }}
           KEYS_URL: ${{ secrets.Keys_URL }}
         run: |
           set -euo pipefail
           umask 077
-          folder="$(mktemp -d "$RUNNER_TEMP/naruto.XXXXXX")"
-          echo "NARUTO_INPUT_DIR=$folder" >> "$GITHUB_ENV"
+          folder="$(mktemp -d "$RUNNER_TEMP/ds2.XXXXXX")"
+          echo "DS2_INPUT_DIR=$folder" >> "$GITHUB_ENV"
           python -m pip install gdown 'rarfile==4.2'
-          python -m tools.naruto_s2arm.inputs "$folder"
+          python -m tools.ds2_s2arm.inputs "$folder"
       - name: Build and export the standalone iPhone 15 game
-        run: python -m tools.naruto_s2arm.s2arm_trial build
+        run: python -m tools.ds2_s2arm.s2arm_trial build
       - name: Encrypt and fully read back both ZIPs
         env:
           ARTIFACT_PASSWORD: ${{ secrets.ARTIFACT_PASSWORD }}
-        run: python -m tools.naruto_s2arm.s2arm_trial encrypt
+        run: python -m tools.ds2_s2arm.s2arm_trial encrypt
       - name: Upload encrypted IPA
         uses: actions/upload-artifact@v4
         with:
-          name: NARUTO-S2Arm-IPA
-          path: ${{ env.NARUTO_INPUT_DIR }}/encrypted/NARUTO-S2Arm-IPA.zip
+          name: DS2-S2Arm-IPA
+          path: ${{ env.DS2_INPUT_DIR }}/encrypted/DS2-S2Arm-IPA.zip
           compression-level: 0
           if-no-files-found: error
           retention-days: 3
       - name: Upload encrypted Game-Data
         uses: actions/upload-artifact@v4
         with:
-          name: NARUTO-S2Arm-Game-Data
-          path: ${{ env.NARUTO_INPUT_DIR }}/encrypted/NARUTO-S2Arm-Game-Data.zip
+          name: DS2-S2Arm-Game-Data
+          path: ${{ env.DS2_INPUT_DIR }}/encrypted/DS2-S2Arm-Game-Data.zip
           compression-level: 0
           if-no-files-found: error
           retention-days: 3
@@ -146,6 +144,6 @@ jobs:
         if: always()
         shell: bash
         run: |
-          if [[ -n "${NARUTO_INPUT_DIR:-}" && "$NARUTO_INPUT_DIR" == "$RUNNER_TEMP"/naruto.* ]]; then
-            rm -rf -- "$NARUTO_INPUT_DIR"
+          if [[ -n "${DS2_INPUT_DIR:-}" && "$DS2_INPUT_DIR" == "$RUNNER_TEMP"/ds2.* ]]; then
+            rm -rf -- "$DS2_INPUT_DIR"
           fi

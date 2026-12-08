@@ -45,9 +45,10 @@ def output_path(root, label, count, suffix, size):
     return root / "packages" / f"{label}-{count}{suffix}"
 
 
-def prepare(root, label):
-    source = root / (label + ".download")
-    fetch(label.upper() + "_URL", source)
+def prepare(root, label, local_source=None):
+    source = local_source or root / (label + ".download")
+    if local_source is None:
+        fetch(label.upper() + "_URL", source)
     with source.open("rb") as stream:
         suffix = header_type(stream.read(512))
     if suffix:

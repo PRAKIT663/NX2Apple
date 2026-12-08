@@ -1,0 +1,459 @@
+diff --git a/graphics/metal/gal_ios_layer.m b/graphics/metal/gal_ios_layer.m
+index bb3acb2..fd26db0 100644
+--- a/graphics/metal/gal_ios_layer.m
++++ b/graphics/metal/gal_ios_layer.m
+@@ -3,6 +3,7 @@
+ #include <TargetConditionals.h>
+ #if TARGET_OS_IPHONE
+ #import <UIKit/UIKit.h>
++#import "../ds2_output.h"
+ #import <QuartzCore/CAMetalLayer.h>
+ #endif
+ #import "gal_internal.h"
+@@ -20,7 +21,7 @@ static CGFloat out_scale(CGRect b, CGFloat s) {
+     if (cap < 0) { const char *e = getenv("NXGAL_TV_MAX_WIDTH"); cap = e && atof(e) > 0 ? atof(e) : 1920; }
+     if (b.size.width * s > cap && b.size.width > 0) s = cap / b.size.width;
+ #else
+-    (void)b;
++    s = bmCappedOutputScale(b.size, s);
+ #endif
+     return s;
+ }
+diff --git a/graphics/ds2_output.h b/graphics/ds2_output.h
+new file mode 100644
+index 0000000..f2d522d
+--- /dev/null
++++ b/graphics/ds2_output.h
+@@ -0,0 +1,6 @@
++static inline CGFloat bmCappedOutputScale(CGSize size, CGFloat nativeScale) {
++    NSInteger pixels = [NSUserDefaults.standardUserDefaults integerForKey:@"DemonSlayer2OutputHeight"];
++    if (pixels != 480 && pixels != 540 && pixels != 720 && pixels != 1080) pixels = 540;
++    CGFloat shortEdge = MIN(size.width, size.height);
++    return shortEdge > 0 ? MIN(nativeScale, (CGFloat)pixels / shortEdge) : nativeScale;
++}
+diff --git a/graphics/nvn/host_adapt.m b/graphics/nvn/host_adapt.m
+index c023ce7..fba4ffe 100644
+--- a/graphics/nvn/host_adapt.m
++++ b/graphics/nvn/host_adapt.m
+@@ -37,6 +37,7 @@
+ int dm_gfx_session_stopping(void);
+ #if TARGET_OS_IPHONE
+ #import <UIKit/UIKit.h>
++#import "../ds2_output.h"
+ #endif
+ 
+ uint64_t s2a_npdm_program_id(void);
+@@ -271,7 +272,8 @@ static void layout_layer(UIView *v, CAMetalLayer *l) {
+     //   设 0.75 时可画尺寸按 0.75 倍、图层框不变，交系统合成器放大。代价可能反过来（尺寸不符时合成器要自己缩放），真机 A/B 定生死前缺省不动；换屏重摆沿用同一倍数
+     static double k = -1; if (k < 0) { const char *e = getenv("S2A_OUT_SCALE"); k = e ? atof(e) : 1.0; if (!(k >= 0.5 && k <= 1.0)) k = 1.0;
+         if (k != 1.0) LOG("直连：出图层可画尺寸按 %.2f 倍（S2A_OUT_SCALE），交系统合成器放大", k); }
+-    l.drawableSize = CGSizeMake(floor(w * s * k), floor(h * s * k));
++    CGFloat outputScale = bmCappedOutputScale(CGSizeMake(w, h), s * k);
++    l.drawableSize = CGSizeMake(MAX(1, round(w * outputScale)), MAX(1, round(h * outputScale)));
+     [CATransaction commit];
+ }
+ static int g_relayout_due;   // 主线程：后台期间出图层挪回了根视图，欠一次重摆（回前台补，见 front_metal_layer 登记的通知）
+diff --git a/ios/app.m b/ios/app.m
+index b28baf2..76f7505 100644
+--- a/ios/app.m
++++ b/ios/app.m
+@@ -1055,7 +1055,13 @@ static void top_alert(UIWindow *w, NSString *title, NSString *body) {
+     [a addAction:[UIAlertAction actionWithTitle:S2AL(@"common.ok") style:UIAlertActionStyleDefault handler:nil]];
+     [top presentViewController:a animated:YES completion:nil];
+ }
++#import "DemonSlayer2Activation.h"
++extern UIViewController *bmHomeController(dispatch_block_t play);
++
+ @interface S2ASceneDelegate ()
++@property(nonatomic) BOOL ds2Authorized;
++@property(nonatomic) BOOL ds2Playing;
++- (void)openAuthorizedScene:(UIWindowScene *)ws options:(UISceneConnectionOptions *)options;
+ - (void)enterGame;
+ - (void)bootFromScene;
+ - (void)bootFromSceneState;
+@@ -1766,6 +1772,7 @@ static void widget_open(NSURL *url, void *ctx) {
+ }
+ @implementation S2ASceneDelegate
+ - (void)scene:(UIScene *)scene openURLContexts:(NSSet<UIOpenURLContext *> *)contexts {
++    if (!self.ds2Authorized || !self.ds2Playing) return;
+     (void)scene;
+     if (s2a_cert_handle_url(contexts.anyObject.URL)) return;   // SideStore 交回签名证书（0.6.0，cert_import.m）
+     widget_open(contexts.anyObject.URL, (__bridge void *)self);
+@@ -1840,6 +1847,25 @@ static void widget_open(NSURL *url, void *ctx) {
+     g_brightness = ws.screen.brightness;
+ #endif
+     self.window = [[UIWindow alloc] initWithWindowScene:ws];
++    DemonSlayer2Activation *gate = [DemonSlayer2Activation new];
++    __weak S2ASceneDelegate *weakSelf = self;
++    gate.onAllowed = ^{
++        S2ASceneDelegate *owner = weakSelf;
++        if (!owner || owner.ds2Authorized) return;
++        owner.ds2Authorized = YES;
++        owner.window.rootViewController = bmHomeController(^{
++            S2ASceneDelegate *sceneOwner = weakSelf;
++            if (!sceneOwner.ds2Authorized || sceneOwner.ds2Playing) return;
++            sceneOwner.ds2Playing = YES;
++            [sceneOwner openAuthorizedScene:ws options:options];
++            [sceneOwner bootFromSceneState];
++        });
++    };
++    self.window.rootViewController = gate;
++    [self.window makeKeyAndVisible];
++}
++
++- (void)openAuthorizedScene:(UIWindowScene *)ws options:(UISceneConnectionOptions *)options {
+     if (s2a_launch_ctx_container() && !atomic_load(&g_game_picked)) {   // 多款容器：先出游戏库，不建游戏界面、不挂加载页
+         [self showLibrary];
+ #if TARGET_OS_TV
+@@ -1932,6 +1958,7 @@ static void widget_open(NSURL *url, void *ctx) {
+     [self bootFromScene];
+ }
+ - (void)bootFromScene {
++    if (!self.ds2Authorized || !self.ds2Playing) return;
+     if (!s2a_host_boot_pending()) return;
+     if (s2a_launch_ctx_container() && !atomic_load(&g_game_picked)) return;   // 多款容器：等游戏库 Play（预热进程同样只显示库）
+     if (self.managingSaves || self.cloudSyncing) return;
+diff --git a/ios/vpad.m b/ios/vpad.m
+index 83cb683..0d271c5 100644
+--- a/ios/vpad.m
++++ b/ios/vpad.m
+@@ -198,6 +198,13 @@ __attribute__((visibility("default"), used)) void s2a_vpad_read_ex(s2a_pad_snaps
+ 
+ // 仅挂当前游戏的手机窗口；不能挂在 vpad 内（接实体手柄后 vpad 会隐藏）。
+ #import "vpad_screen_lock.h"
++#import "DemonSlayer2Pad.h"
++#import "DemonSlayer2Menu.h"
++
++UIViewController *bmHomeController(dispatch_block_t play) {
++    PortThaiHome *home=[PortThaiHome new]; home.onPlay=play; return home;
++}
++
+ @interface S2AScreenLockView : UIView
+ @property(nonatomic, copy) void (^unlock)(void);
+ - (void)showHint;
+@@ -275,6 +282,9 @@ static NSString *const kTouchHintKey = @"S2AVPadTouchHintShown";
+ void s2a_dprompt_notice(NSString *title, NSString *body, double delay, double seconds) __attribute__((weak_import));
+ void s2a_dprompt_ask(NSString *title, NSString *body, NSString *accept, NSString *decline, double delay, double seconds, void (^cb)(BOOL)) __attribute__((weak_import));
+ @implementation S2AVPadView {
++    BOOL _bmReference;
++    UIImageView *_bmCross;
++    NSDictionary *_bmModel;
+     NSArray<UILabel *> *_keys;                         // 可见按键（tag = 位号）
+     NSMapTable<UITouch *, NSNumber *> *_held;          // 触点 → 位号（按键）/ -1 左摇杆 / -2 右摇杆 / kDpadHeld + 方向位（八方向十字键，#268）
+     CGPoint _c[2]; UITouch *_stick[2]; UIView *_ring[2], *_knob[2];
+@@ -335,7 +345,9 @@ static UIColor *vp_text(void) { return g_theme ? vp_theme(0.92) : [UIColor color
+ static UIColor *vp_face(void) { return g_theme ? vp_theme(0.95) : [UIColor colorWithRed:150 / 255.0 green:215 / 255.0 blue:230 / 255.0 alpha:0.9]; }
+ // 按下高亮与按键同形（11-07 维护者：圆钮按下出方框）：按键是 UILabel，UILabel 的 backgroundColor 画进自身内容、不受 cornerRadius 约束，
+ //   而投影要画在框外不能开 masksToBounds → 填充色只设到 layer.backgroundColor（图层背景按 cornerRadius 自带圆角）
+-static void vp_fill(UIView *key, BOOL pressed) { key.layer.backgroundColor = pressed ? [UIColor colorWithWhite:1 alpha:0.3].CGColor : NULL; }
++static void vp_fill(UIView *key, BOOL pressed) {
++    if ([key isKindOfClass:DemonSlayer2ActionKey.class]) { [(DemonSlayer2ActionKey *)key setGamePressed:pressed]; return; }
++    key.layer.backgroundColor = pressed ? [UIColor colorWithWhite:1 alpha:0.3].CGColor : NULL; }
+ // 全部虚拟按键 / 摇杆的整体透明度（11-07 维护者：游戏库设置里一个全局拉杆，全部游戏共用）：App 级偏好 S2AVPadOpacity 0–1，缺省 1；
+ //   乘在闲置 / 碰屏两档透明度之上（S2AVPadKeyOpacity）。进游戏时读一次（设置在游戏库里改，下次进游戏生效）
+ static CGFloat vp_opacity(void) {
+@@ -386,6 +398,7 @@ static NSString *button_label(NSString *identifier) {
+     NSUInteger adopted = [S2AVPadLayoutStore adoptLegacyLayoutsFrom:_settingsDirectory into:_layoutDirectory];
+     if (adopted) LOG("触屏布局：旧版 App 级布局 %lu 份复制进这款的布局列表（不自动选上）", (unsigned long)adopted);
+     _layoutStore = [[S2AVPadLayoutStore alloc] initWithDirectory:_layoutDirectory settingsDirectory:_settingsDirectory split:_split];
++    bmInstallPad(_layoutStore);
+     [self reloadLayout];
+     _gear = [UIButton buttonWithType:UIButtonTypeSystem]; _gear.accessibilityIdentifier = @"vpad.settings"; _gear.accessibilityLabel = S2AL(@"common.settings");
+     [_gear setImage:[UIImage systemImageNamed:@"gearshape.fill"] forState:UIControlStateNormal]; _gear.tintColor = UIColor.whiteColor;
+@@ -437,7 +450,7 @@ void s2a_rumble_preview(void);          // controller.m：按当前档位试震
+     __weak S2AVPadView *ws = self;
+     UIDeferredMenuElement *body = [UIDeferredMenuElement elementWithUncachedProvider:^(void (^done)(NSArray<UIMenuElement *> *)) {
+         S2AVPadView *v = ws; [v wakeGear]; done(v ? [v gearItems] : @[]); }];
+-    return [UIMenu menuWithTitle:S2AL(@"vpad.menu.title") children:@[body]];
++    return [UIMenu menuWithTitle:@"ตั้งค่าเกม" children:@[body]];
+ }
+ - (void)afterMenu:(void (^)(void))run {   // 菜单收起动画还没走完时同一帧开别的界面会被吞掉：等它收完
+     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), run);
+@@ -563,6 +576,9 @@ static NSString *vp_running_gid(void) { const char *g = getenv("S2A_LAUNCH_GAME_
+     _menuLive = [NSMutableDictionary dictionary];
+     NSMutableArray<UIMenuElement *> *items = [NSMutableArray array];
+     // 显示 / 隐藏按键：第一层第一项，回按键不用进「按键布局」子菜单找。玩家显式选择 = 手动保存（同设置页），清掉本局覆盖（提示条 / 自动切）
++    [items addObject:vp_act(@"ปรับผังปุ่ม", @"gamecontroller", NO, ^{
++        [ws afterMenu:^{ [ws openDemonSlayer2Editor]; }];
++    })];
+     BOOL touch = _touchOnly;
+     [items addObject:vp_inline(@[vp_act(touch ? S2AL(@"vpad.menu.showKeys") : S2AL(@"vpad.menu.hideKeys"), touch ? @"eye" : @"eye.slash", NO, ^{
+         [ws setTouchOnly:!touch source:S2AVPadTouchSaved why:@"齿轮菜单"]; })])];
+@@ -906,10 +922,15 @@ static void snap_restart_result(int result, const char *detail, void *context) {
+     if (_inputEnabled && !_settingsOpen && !_editing && !atomic_load(&_screenLocked)) s2a_pad_update(S2A_PAD_TOUCH, 1, 0, axes);
+ }
+ - (CGPoint)fixedCenter:(int)side {
++    if (_bmReference && _bmModel) {
++        NSString *key = side ? @"CAM" : @"STICK";
++        CGRect frame = bmFrame(key, _bmModel[key], _safeRect);
++        return CGPointMake(CGRectGetMidX(frame), CGRectGetMidY(frame));
++    }
+     CGPoint c = [_layoutStore stickCenter:side]; return CGPointMake(CGRectGetMinX(_safeRect) + c.x * _safeRect.size.width, CGRectGetMinY(_safeRect) + c.y * _safeRect.size.height);
+ }
+ - (void)restStick:(int)side {   // 松手 / 清触点后的样子：浮动隐藏，固定回到自己的位置（常驻）
+-    BOOL show = _layoutStore.stickFixed && !_touchOnly && !CGRectIsEmpty(_safeRect) && _layout.sticks.count;   // 2D 布局没有摇杆：固定摇杆也不画
++    BOOL show = (_bmReference || _layoutStore.stickFixed) && !_touchOnly && !CGRectIsEmpty(_safeRect) && _layout.sticks.count;   // 2D 布局没有摇杆：固定摇杆也不画
+     _ring[side].hidden = _knob[side].hidden = !show;
+     if (show) _ring[side].center = _knob[side].center = [self fixedCenter:side];
+ }
+@@ -927,14 +948,16 @@ static void snap_restart_result(int result, const char *detail, void *context) {
+ }
+ - (S2AVPadKeyStyle)styleOf:(UILabel *)key { return [_layoutStore keyStyle:key.accessibilityLabel]; }
+ - (void)refreshScales { _scales = [_layoutStore keyScalesIncludingHidden:_editing]; }
+-- (CGFloat)keyAlpha:(UILabel *)key active:(BOOL)active { return S2AVPadKeyOpacity(_layoutStore.idleKeyOpacity, active) * vp_opacity() * [self styleOf:key].opacity * _layoutStore.globalOpacity; }
++- (CGFloat)keyAlpha:(UILabel *)key active:(BOOL)active { if (_bmReference) return active ? .85 : 1; return S2AVPadKeyOpacity(_layoutStore.idleKeyOpacity, active) * vp_opacity() * [self styleOf:key].opacity * _layoutStore.globalOpacity; }
+ - (void)rebuildKeys {
+     g_theme = _layoutStore.keyTheme; [self refreshScales];
+     for (UILabel *key in _keys) [key removeFromSuperview];
+     if (_touchOnly) { _keys = @[]; return; }   // 纯触屏：一个按键都不建，也就没有热点、没有长按能「呼出」的东西
+     NSMutableArray *keys = [NSMutableArray array]; NSArray *ids = button_ids();
+     for (NSDictionary *button in _layout.buttons) {
+-        UILabel *key = [UILabel new]; NSString *identifier = button[@"id"];
++        NSString *identifier = button[@"id"];
++        NSString *glyph = _bmReference ? nil : @{@"A": @"A", @"B": @"B", @"X": @"X", @"Y": @"Y"}[identifier];
++        UILabel *key = glyph ? [DemonSlayer2ActionKey new] : [UILabel new];
+         key.text = button_label(identifier); key.tag = [ids indexOfObject:identifier]; key.textAlignment = NSTextAlignmentCenter;
+         key.accessibilityIdentifier = [@"vpad.button." stringByAppendingString:identifier]; key.accessibilityLabel = identifier;
+         BOOL face = key.tag >= B_A && key.tag <= B_Y;   // ABXY 字淡青
+@@ -942,6 +965,14 @@ static void snap_restart_result(int result, const char *detail, void *context) {
+         key.backgroundColor = UIColor.clearColor; vp_fill(key, NO); key.layer.borderWidth = 1.6; key.layer.borderColor = vp_line().CGColor;
+         key.layer.masksToBounds = NO; vp_shadow(key.layer);   // 投影要画在框外：不裁边
+         if (kHoldLockKeys >> key.tag & 1) { vp_add_lock_badge(key); vp_lock(key, _layoutStore.holdLockEnabled, NO); }
++        if (glyph) [(DemonSlayer2ActionKey *)key displayInput:identifier glyph:glyph];
++        if (_bmReference && bmArt(identifier)) {
++            key.text=nil; key.layer.borderWidth=0; key.layer.shadowOpacity=0;
++            UIImageView *art=[[UIImageView alloc] initWithImage:bmArt(identifier)];
++            art.contentMode=UIViewContentModeScaleAspectFit; art.frame=key.bounds;
++            art.autoresizingMask=UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
++            [key addSubview:art];
++        }
+         key.hidden = [_layoutStore keyStyle:identifier].hidden;
+         [_controls addSubview:key]; [keys addObject:key];
+     }
+@@ -951,6 +982,19 @@ static void snap_restart_result(int result, const char *detail, void *context) {
+ - (S2AVPadLayout *)builtinLayout:(CGRect)safe {
+     return [_layoutStore.selectedIdentifier isEqualToString:S2AVPadLayout2DIdentifier] ? [S2AVPadLayout twoDForSafeRect:safe] : [S2AVPadLayout defaultForSafeRect:safe split:_split];
+ }
++- (void)openDemonSlayer2Editor {
++    UIViewController *presenter = self.window.rootViewController;
++    if (!presenter || presenter.presentedViewController) return;
++    [self setSettingsOpen:YES];
++    PortThaiLayoutEditor *editor = [PortThaiLayoutEditor new];
++    editor.modalPresentationStyle = UIModalPresentationFullScreen;
++    __weak S2AVPadView *weakSelf=self;
++    editor.onClose = ^{ [weakSelf setSettingsOpen:NO]; [weakSelf reloadLayout]; };
++    [presenter presentViewController:editor animated:YES completion:nil];
++}
++- (int)bmDpadAt:(CGPoint)p {
++    return _bmReference ? (_bmCross.hidden ? -1 : bmDirections(p,_bmCross.frame)) : [_layout dpadDirectionsAt:p safeRect:_safeRect];
++}
+ - (void)reloadLayout {
+     [self clearTouches];
+     _layoutStore=[[S2AVPadLayoutStore alloc] initWithDirectory:_layoutDirectory settingsDirectory:_settingsDirectory split:_split];
+@@ -960,6 +1004,19 @@ static void snap_restart_result(int result, const char *detail, void *context) {
+     _layout = selected ?: [self builtinLayout:[self layoutSafeRect]];
+     _layoutProblem = error.localizedDescription;
+     if (error) LOG("触屏布局：选定方案加载失败，暂用默认布局：%s", error.localizedDescription.UTF8String);
++    _bmReference = !_touchOnly && ([_layout.identifier isEqual:@"ds2-hinokami-touch"] || [_layout.identifier isEqual:@"ds2-a16"] ||
++        [NSUserDefaults.standardUserDefaults objectForKey:bmSavedLayout] != nil);
++    if (_bmReference) {
++        NSData *presetData = [NSData dataWithBytes:bmPresetJSON length:sizeof(bmPresetJSON)-1];
++        S2AVPadLayout *reference = [S2AVPadLayout readData:presetData error:nil];
++        if (reference) { _layout=reference; _usingDefault=NO; }
++    }
++    _bmModel = bmReadLayout();
++    [_bmCross removeFromSuperview]; _bmCross=nil;
++    if (_bmReference) {
++        _bmCross=[[UIImageView alloc] initWithImage:bmArt(@"MOVE")]; _bmCross.contentMode=UIViewContentModeScaleAspectFit;
++        [_controls insertSubview:_bmCross atIndex:0];
++    }
+     [self rebuildKeys]; [self setNeedsLayout]; [self wake];
+     atomic_store(&g_touch_only, _touchOnly ? 1 : 0); atomic_store(&g_user_chose, _layoutStore.manualChosen ? 1 : 0);
+     s2a_ios_mouse_sync();   // 切到仅触屏：鼠标视角不该再锁着
+@@ -1040,6 +1097,7 @@ static NSString *const kSlideSwitchKey = @"S2AVPadSlideSwitch";   // 滑动切
+     [b addTarget:self action:action forControlEvents:UIControlEventTouchUpInside]; return b;
+ }
+ - (void)beginEditing {
++    if (_bmReference) { [self openDemonSlayer2Editor]; return; }
+     if (_editing || _touchOnly || _settingsOpen) return;
+     _editing = YES; _panelHidden = NO; [self clearTouches]; [_fade invalidate]; _fade = nil;
+     s2a_pad_update(S2A_PAD_TOUCH, 0, 0, NULL);   // 编辑期间触屏源不可用：游戏收不到半截按键
+@@ -1380,6 +1438,21 @@ static NSString *const kSlideSwitchKey = @"S2AVPadSlideSwitch";   // 滑动切
+         key.layer.cornerRadius = MIN([button[@"cornerRadius"] doubleValue] * unit, MIN(key.bounds.size.width, key.bounds.size.height) / 2);
+     }
+     // 截图测试开关（按下态不经 XCTest 也能在真机截到）：S2A_VPAD_TEST_PRESSED=A,X,ZR,UP… 把这些键画成按下态，下一次真触屏即恢复
++    if (_bmReference) {
++        _bmCross.hidden=![_bmModel[@"MOVE"][3] boolValue];
++        _bmCross.frame=bmFrame(@"MOVE",_bmModel[@"MOVE"],safe);
++        for (UILabel *key in _keys) {
++            NSString *k=key.accessibilityLabel; NSArray *a=_bmModel[k];
++            key.hidden=!a || ![a[3] boolValue];
++            if (!key.hidden) key.frame=bmFrame(k,a,safe);
++        }
++        _gear.frame=bmFrame(@"GEAR",_bmModel[@"GEAR"],safe);
++        _gear.backgroundColor=UIColor.clearColor;
++        [_gear setImage:bmArt(@"GEAR") forState:UIControlStateNormal];
++        _gear.imageView.contentMode=UIViewContentModeScaleAspectFit;
++        _reportBtn.frame=CGRectOffset(_gear.frame, -_gear.frame.size.width*3, 0); _reportBtn.hidden=NO;
++        if (_snapBtn) _snapBtn.hidden=YES;
++    }
+     const char *testPressed = getenv("S2A_VPAD_TEST_PRESSED");
+     if (testPressed && *testPressed) { NSArray *ids = [@(testPressed) componentsSeparatedByString:@","];
+         for (UILabel *key in _keys) if ([ids containsObject:key.accessibilityLabel]) vp_fill(key, YES); }
+@@ -1388,6 +1461,14 @@ static NSString *const kSlideSwitchKey = @"S2AVPadSlideSwitch";   // 滑动切
+     for (NSDictionary *stick in _layout.sticks) {
+         int side = [stick[@"id"] isEqualToString:@"left"] ? 0 : 1;
+         _activation[side] = [_layout activationForStick:stick safeRect:safe]; _radius[side] = [_layout radiusForStick:stick safeRect:safe] * _layoutStore.globalScale;
++        if (_bmReference) {
++            NSString *key = side ? @"CAM" : @"STICK";
++            NSArray *entry = _bmModel[key];
++            if (![entry[3] boolValue]) { _ring[side].hidden = _knob[side].hidden = YES; _radius[side]=0; continue; }
++            _radius[side] = bmFrame(key,entry,safe).size.width / 2;
++            _ring[side].layer.borderWidth=2;
++            _ring[side].layer.borderColor=UIColor.systemOrangeColor.CGColor;
++        }
+         _ring[side].alpha = _knob[side].alpha = vp_opacity() * _layoutStore.globalOpacity;
+         if (!_stick[side] && !_ringDrag[side]) [self restStick:side];
+         _ring[side].bounds = CGRectMake(0, 0, 2 * _radius[side] + 4, 2 * _radius[side] + 4); _ring[side].layer.cornerRadius = _radius[side] + 2;
+@@ -1396,6 +1477,12 @@ static NSString *const kSlideSwitchKey = @"S2AVPadSlideSwitch";   // 滑动切
+ }
+ // 与 layoutSubviews 摆键同一份几何（frameForButton + _safeRect），取键逻辑在 vpad_layout.m buttonAt:（单测 t_vpad_stick_press）
+ - (int)keyAt:(CGPoint)p {
++    if (_bmReference) {
++        for (UILabel *key in _keys.reverseObjectEnumerator) {
++            if (!key.hidden && CGRectContainsPoint(key.frame,p)) return (int)key.tag;
++        }
++        return -1;
++    }
+     if (!_keys.count) return -1;
+     NSString *identifier = [_layout buttonAt:p safeRect:_safeRect slop:kHit avoiding:_split?_division:CGRectNull nearest:_split scales:_scales];
+     return identifier ? (int)[button_ids() indexOfObject:identifier] : -1;
+@@ -1607,7 +1694,7 @@ static NSString *const kSlideSwitchKey = @"S2AVPadSlideSwitch";   // 滑动切
+     if (_editing) {
+         for (UITouch *t in ts) {
+             CGPoint p = [t locationInView:self]; int k = [self keyAt:p];
+-            if (_layoutStore.stickFixed && k < 0) { BOOL grabbed = NO; for (int i = 0; i < 2 && !grabbed; i++) if (!_ringDrag[i] && hypot(p.x - _ring[i].center.x, p.y - _ring[i].center.y) <= _radius[i]) { _ringDrag[i] = t; grabbed = YES; } if (grabbed) continue; }
++            if ((_bmReference || _layoutStore.stickFixed) && k < 0) { BOOL grabbed = NO; for (int i = 0; i < 2 && !grabbed; i++) if (!_ringDrag[i] && hypot(p.x - _ring[i].center.x, p.y - _ring[i].center.y) <= _radius[i]) { _ringDrag[i] = t; grabbed = YES; } if (grabbed) continue; }
+             if (k < 0) { [self selectKey:nil]; continue; }
+             for (UILabel *l in _keys) if (l.tag == k) { [self selectKey:l]; [_drag setObject:l forKey:t];
+                 [_dragOffset setObject:[NSValue valueWithCGPoint:CGPointMake(l.center.x - p.x, l.center.y - p.y)] forKey:t]; vp_fill(l, YES); break; }
+@@ -1621,15 +1708,15 @@ static NSString *const kSlideSwitchKey = @"S2AVPadSlideSwitch";   // 滑动切
+         CGPoint p = [t locationInView:self];
+         if (_touchOnly) { [self beginSlot:t at:p]; continue; }   // 纯触屏：没有按键也没有摇杆，这一下直接进游戏
+         if (_split && (!CGRectContainsPoint(_safeRect,p) || CGRectContainsPoint(_division,p))) continue;
+-        int dirs = [_layout dpadDirectionsAt:p safeRect:_safeRect];   // 2D：十字键圆区内按方向记（含斜角），优先于单个方向键
++        int dirs = [self bmDpadAt:p];   // 2D：十字键圆区内按方向记（含斜角），优先于单个方向键
+         if (dirs >= 0) { [_held setObject:@(kDpadHeld + dirs) forKey:t]; continue; }
+         int k = [self keyAt:p];
+         if (k >= 0) { [_held setObject:@(k) forKey:t]; continue; }
+         int side = -1;
+-        if (_layoutStore.stickFixed) { for (int i = 0; i < 2; i++) { CGPoint c = [self fixedCenter:i]; if (hypot(p.x - c.x, p.y - c.y) <= _radius[i] * 1.3) { side = i; break; } } }   // 固定：只认摇杆圈附近
++        if ((_bmReference || _layoutStore.stickFixed)) { for (int i = 0; i < 2; i++) { CGPoint c = [self fixedCenter:i]; if (hypot(p.x - c.x, p.y - c.y) <= _radius[i] * 1.3) { side = i; break; } } }   // 固定：只认摇杆圈附近
+         else side = CGRectContainsPoint(_activation[0], p) ? 0 : CGRectContainsPoint(_activation[1], p) ? 1 : -1;
+         if (side < 0 || _stick[side]) continue;
+-        _stick[side] = t; _c[side] = _layoutStore.stickFixed ? [self fixedCenter:side] : p; _downAt[side] = t.timestamp; _maxMove[side] = 0; [_held setObject:@(-1 - side) forKey:t];
++        _stick[side] = t; _c[side] = (_bmReference || _layoutStore.stickFixed) ? [self fixedCenter:side] : p; _downAt[side] = t.timestamp; _maxMove[side] = 0; [_held setObject:@(-1 - side) forKey:t];
+         if ([self stickGesture:side] && t.timestamp - _lastUp[side] < 0.3 && hypot(p.x - _lastUpAt[side].x, p.y - _lastUpAt[side].y) < 40) _stickPress |= 1u << (side ? B_RS : B_LS);   // 双击：第二下按住 = 摇杆按下
+         _ring[side].center = _c[side]; _knob[side].center = _c[side]; _ring[side].hidden = _knob[side].hidden = NO;
+         [self moveStick:side to:p];
+@@ -1651,7 +1738,7 @@ static NSString *const kSlideSwitchKey = @"S2AVPadSlideSwitch";   // 滑动切
+         if (_touchOnly) { [self moveSlot:t at:p]; continue; }
+         NSNumber *n = [_held objectForKey:t]; if (!n) continue;
+         if (n.intValue < 0) { [self moveStick:-1 - n.intValue to:p]; continue; }
+-        if (n.intValue >= kDpadHeld) { int dirs = [_layout dpadDirectionsAt:p safeRect:_safeRect]; if (dirs >= 0) [_held setObject:@(kDpadHeld + dirs) forKey:t]; continue; }   // 滑出圆区保持最后的方向（同实体十字键按着滑）
++        if (n.intValue >= kDpadHeld) { int dirs = [self bmDpadAt:p]; if (dirs >= 0) [_held setObject:@(kDpadHeld + dirs) forKey:t]; continue; }   // 滑出圆区保持最后的方向（同实体十字键按着滑）
+         if (n.intValue >= 0) { int k = [self keyAt:p];   // 十字键一直可以滑着换方向；开了「滑动切换按键」（编辑卡片，App 级）所有按键都能滑着换
+             if (k >= 0 && k != n.intValue && ((n.intValue >= B_LEFT && k >= B_LEFT) || [NSUserDefaults.standardUserDefaults boolForKey:kSlideSwitchKey])) [_held setObject:@(k) forKey:t]; }
+     }
+diff --git a/ios/vpad_mods.m b/ios/vpad_mods.m
+index 01d5638..ae7369d 100644
+--- a/ios/vpad_mods.m
++++ b/ios/vpad_mods.m
+@@ -62,7 +62,7 @@ static NSArray *find_romfs(NSURL *root, NSMutableArray<NSString *> *notes) {
+             if (is_gid(p)) { if ([p.uppercaseString isEqualToString:gid]) mine = YES; else other = p.uppercaseString; continue; }
+             NSString *low = p.lowercaseString; if (![@[@"atmosphere", @"contents", @"mods"] containsObject:low]) [label addObject:p];
+         }
+-        if (other && !mine && gid.length) { [notes addObject:[NSString stringWithFormat:S2AL(@"mods.import.otherGame"), [rel componentsJoinedByString:@"/"], other]]; continue; }
++        if (other && !mine && gid.length) { [notes addObject:[NSString stringWithFormat:@"%@ เป็นม็อดของเกมอื่น (%@)", [rel componentsJoinedByString:@"/"], other]]; continue; }
+         NSArray *tail = label.count > 2 ? [label subarrayWithRange:NSMakeRange(label.count - 2, 2)] : label;
+         [found addObject:@[tail.count ? [tail componentsJoinedByString:@" - "] : @"", d]];
+     }
+@@ -80,25 +80,25 @@ static NSArray *find_romfs(NSURL *root, NSMutableArray<NSString *> *notes) {
+ }
+ - (void)viewDidLoad {
+     [super viewDidLoad];
+-    self.title = S2AL(@"mods.title");
+-    self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithTitle:S2AL(@"mods.import") style:UIBarButtonItemStylePlain target:self action:@selector(import)];
++    self.title = @"ม็อดภาษาไทย";
++    self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithTitle:@"นำเข้าโฟลเดอร์" style:UIBarButtonItemStylePlain target:self action:@selector(import)];
+     self.navigationItem.rightBarButtonItem.accessibilityIdentifier = @"mods.import";
+     [self reload];
+ }
+ - (void)reload { _mods = mod_folders(); [self.tableView reloadData]; }
+ - (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)s { return MAX((NSInteger)_mods.count, 1); }
+ - (NSString *)tableView:(UITableView *)tv titleForFooterInSection:(NSInteger)s {
+-    return _said.length ? [NSString stringWithFormat:@"%@\n\n%@", _said, S2AL(@"mods.footer")] : S2AL(@"mods.footer");
++    return _said.length ? [NSString stringWithFormat:@"%@\n\n%@", _said, @"แตก ZIP ก่อน แล้วเลือกโฟลเดอร์ม็อดที่มี romfs เปิดหรือปิดสวิตช์แล้วเริ่มเกมใหม่ หากแมพหรือข้อความผิด ให้ปิดม็อดแล้วเทียบฉากเดิม"] : @"แตก ZIP ก่อน แล้วเลือกโฟลเดอร์ม็อดที่มี romfs เปิดหรือปิดสวิตช์แล้วเริ่มเกมใหม่ หากแมพหรือข้อความผิด ให้ปิดม็อดแล้วเทียบฉากเดิม";
+ }
+ - (UITableViewCell *)tableView:(UITableView *)tv cellForRowAtIndexPath:(NSIndexPath *)ip {
+     UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:nil];
+     cell.selectionStyle = UITableViewCellSelectionStyleNone;
+-    if (!_mods.count) { cell.textLabel.text = S2AL(@"mods.empty"); cell.textLabel.textColor = UIColor.secondaryLabelColor; return cell; }
++    if (!_mods.count) { cell.textLabel.text = @"ยังไม่มีม็อด เปิดเกมด้วยข้อมูลเดิมได้"; cell.textLabel.textColor = UIColor.secondaryLabelColor; return cell; }
+     NSURL *m = _mods[ip.row]; long files; long long bytes; mod_stats(m, &files, &bytes);
+     cell.textLabel.text = mod_name(m);
+     UISwitch *sw = [UISwitch new]; sw.on = mod_on(m); sw.accessibilityIdentifier = [@"mods.toggle." stringByAppendingString:mod_name(m)];
+     sw.tag = ip.row; [sw addTarget:self action:@selector(toggled:) forControlEvents:UIControlEventValueChanged]; cell.accessoryView = sw;
+-    cell.detailTextLabel.text = [NSString stringWithFormat:S2AL(@"mods.files"), files, [NSByteCountFormatter stringFromByteCount:bytes countStyle:NSByteCountFormatterCountStyleFile]];
++    cell.detailTextLabel.text = [NSString stringWithFormat:@"%ld ไฟล์ · %@", files, [NSByteCountFormatter stringFromByteCount:bytes countStyle:NSByteCountFormatterCountStyleFile]];
+     cell.detailTextLabel.textColor = UIColor.secondaryLabelColor;
+     cell.accessibilityIdentifier = [@"mods.item." stringByAppendingString:mod_name(m)];
+     return cell;
+@@ -106,7 +106,7 @@ static NSArray *find_romfs(NSURL *root, NSMutableArray<NSString *> *notes) {
+ - (UISwipeActionsConfiguration *)tableView:(UITableView *)tv trailingSwipeActionsConfigurationForRowAtIndexPath:(NSIndexPath *)ip {
+     if (!_mods.count) return nil;
+     NSURL *m = _mods[ip.row];
+-    UIContextualAction *del = [UIContextualAction contextualActionWithStyle:UIContextualActionStyleDestructive title:S2AL(@"mods.delete") handler:^(UIContextualAction *a, UIView *v, void (^done)(BOOL)) {
++    UIContextualAction *del = [UIContextualAction contextualActionWithStyle:UIContextualActionStyleDestructive title:@"ลบ" handler:^(UIContextualAction *a, UIView *v, void (^done)(BOOL)) {
+         (void)a; (void)v; NSError *err = nil; BOOL ok = [NSFileManager.defaultManager removeItemAtURL:m error:&err];
+         if (!ok) NSLog(@"【红】mod：删 %@ 失败 %@", mod_name(m), err.localizedDescription);
+         [self reload]; done(ok);
+@@ -131,22 +131,22 @@ static NSArray *find_romfs(NSURL *root, NSMutableArray<NSString *> *notes) {
+     for (NSURL *src in urls) {
+         BOOL scoped = [src startAccessingSecurityScopedResource];
+         NSArray *found = find_romfs(src, notes);
+-        if (!found.count) [notes addObject:[NSString stringWithFormat:S2AL(@"mods.import.none"), src.lastPathComponent]];
++        if (!found.count) [notes addObject:[NSString stringWithFormat:@"ไม่พบโฟลเดอร์ romfs ใน %@", src.lastPathComponent]];
+         for (NSArray *f in found) {
+             NSURL *dst = [mods_dir() URLByAppendingPathComponent:f[0] isDirectory:YES], *tmp = [mods_dir() URLByAppendingPathComponent:[@".importing-" stringByAppendingString:f[0]] isDirectory:YES];
+             [fm removeItemAtURL:tmp error:nil]; NSError *err = nil;
+             if (![fm createDirectoryAtURL:tmp withIntermediateDirectories:YES attributes:nil error:&err] || ![fm copyItemAtURL:f[1] toURL:[tmp URLByAppendingPathComponent:@"romfs"] error:&err]) {
+-                [notes addObject:[NSString stringWithFormat:S2AL(@"mods.import.failed"), f[0], err.localizedDescription ?: @""]]; [fm removeItemAtURL:tmp error:nil]; continue;
++                [notes addObject:[NSString stringWithFormat:@"นำเข้า %@ ไม่สำเร็จ (%@)", f[0], err.localizedDescription ?: @""]]; [fm removeItemAtURL:tmp error:nil]; continue;
+             }
+             [fm removeItemAtURL:dst error:nil];   // 同名整份替换，不叠旧文件；关着的同名那份也换掉（新导入的是开着的）
+             [fm removeItemAtURL:[mods_dir() URLByAppendingPathComponent:[kOff stringByAppendingString:f[0]] isDirectory:YES] error:nil];
+-            if (![fm moveItemAtURL:tmp toURL:dst error:&err]) { [notes addObject:[NSString stringWithFormat:S2AL(@"mods.import.failed"), f[0], err.localizedDescription ?: @""]]; continue; }
++            if (![fm moveItemAtURL:tmp toURL:dst error:&err]) { [notes addObject:[NSString stringWithFormat:@"นำเข้า %@ ไม่สำเร็จ (%@)", f[0], err.localizedDescription ?: @""]]; continue; }
+             [done addObject:f[0]];
+         }
+         if (scoped) [src stopAccessingSecurityScopedResource];
+     }
+     NSMutableArray *lines = [NSMutableArray array];
+-    if (done.count) [lines addObject:[NSString stringWithFormat:S2AL(@"mods.import.done"), [done componentsJoinedByString:@" · "]]];
++    if (done.count) [lines addObject:[NSString stringWithFormat:@"นำเข้าแล้ว %@", [done componentsJoinedByString:@" · "]]];
+     [lines addObjectsFromArray:notes];
+     _said = [lines componentsJoinedByString:@"\n"];
+     NSLog(@"mod 导入：%@", _said);
+diff --git a/pack/stage_inputs/shell.tsv b/pack/stage_inputs/shell.tsv
+index 709006d..46aefe8 100644
+--- a/pack/stage_inputs/shell.tsv
++++ b/pack/stage_inputs/shell.tsv
+@@ -6,6 +6,7 @@
+ 入	Makefile
+ 入	graphics/vulkan/cache/ComputeTranslationProfile.cs
+ 入	graphics/build.mk
++入	graphics/ds2_output.h
+ 入	graphics/loop
+ 入	graphics/metal/Makefile
+ 入	graphics/metal/cs
