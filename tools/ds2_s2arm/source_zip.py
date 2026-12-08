@@ -1,5 +1,5 @@
 """Read the directory of a Gofile ZIP or ZIP64 without storing game data."""
-import io
+import tempfile
 import re
 import zipfile
 from pathlib import PurePosixPath
@@ -45,14 +45,26 @@ def archive_names(url):
             tail = response.read(4)
             if tail != b"PK\x03\x04":
                 raise ValueError("Gofile returned a page or another file instead of ZIP bytes")
+            size = len(tail)
             # Some generated folder ZIPs only support a sequential download.
             while chunk := response.read(TAIL_BYTES):
+                size += len(chunk)
                 tail = (tail + chunk)[-TAIL_BYTES:]
         else:
             raise ValueError("Gofile returned an unexpected response to the ZIP request")
     try:
-        with zipfile.ZipFile(io.BytesIO(tail)) as archive:
-            return [PurePosixPath(item.filename).name for item in archive.infolist()
-                    if not item.is_dir() and item.file_size > 0 and "__MACOSX" not in PurePosixPath(item.filename).parts]
+        return directory_names(tail, size)
     except (zipfile.BadZipFile, OSError):
         raise ValueError("Could not read the ZIP or ZIP64 central directory") from None
+
+
+def directory_names(tail, size):
+    # ZIP64 locators contain absolute offsets. Preserve them in a sparse file
+    # while storing only the downloaded directory bytes.
+    with tempfile.TemporaryFile() as catalog:
+        catalog.seek(size - len(tail))
+        catalog.write(tail)
+        catalog.seek(0)
+        with zipfile.ZipFile(catalog) as archive:
+            return [PurePosixPath(item.filename).name for item in archive.infolist()
+                    if not item.is_dir() and item.file_size > 0 and "__MACOSX" not in PurePosixPath(item.filename).parts]
