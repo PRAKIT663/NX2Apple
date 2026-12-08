@@ -9,6 +9,7 @@ from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from tools.ds2_s2arm.check_inputs import SOURCES
+from tools.ds2_s2arm.source_zip import archive_names
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -53,7 +54,11 @@ def main():
         raise ValueError("The configured value contains no website address")
     if parts.scheme != "https":
         raise ValueError("The folder address must start with HTTPS")
-    if host in {"gofile.io", "www.gofile.io"}:
+    if ((host == "gofile.io" or host.endswith(".gofile.io")) and
+            parts.path.startswith("/download/") and parts.path.lower().endswith(".zip")):
+        print("Checking direct Gofile ZIP directory.", flush=True)
+        names = archive_names(url)
+    elif host in {"gofile.io", "www.gofile.io"}:
         match = re.fullmatch(r"/d/([A-Za-z0-9-]{6,64})/?", parts.path)
         if not match:
             raise ValueError("Expected a Gofile folder share link under /d/")
@@ -80,7 +85,7 @@ def main():
         if count != 1:
             raise ValueError(f"{role}: expected one matching file, found {count}")
         print(f"{role}: listed")
-    print("All five source filenames matched. File contents have not been downloaded.")
+    print("All five filenames matched. Package contents have not been validated.")
 
 
 if __name__ == "__main__":

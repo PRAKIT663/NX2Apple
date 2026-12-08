@@ -10,7 +10,7 @@ jobs:
   source:
     if: github.ref == 'refs/heads/experiment/s2arm-demon-slayer-2-a16'
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
         with:
