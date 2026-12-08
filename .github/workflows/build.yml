@@ -78,15 +78,14 @@ jobs:
           ditto "$resources/Engine" "$overlay/Engine"
           resources="$overlay"
           pack="$resources/Engine/pack"
-          chmod u+w "$pack" "$pack/cpatch.py"
+          chmod u+w "$pack" "$pack/cpatch.py" "$pack/stage_rewrite.sh"
           patch -d "$resources/Engine" -p1 < tools/naruto_s2arm/cadence-pack.patch
           cp tools/naruto_s2arm/native_fps.py cadence-reference/dm/tools/{nso_match,nso_code}.py "$pack/"
           "$resources/Runtime/python/bin/python3" -c 'import capstone, lz4.block'
-          mkdir "$RUNNER_TEMP/naruto-cadence-index"
+          mkdir "$pack/naruto-cadence-index"
           # The engine hashes index headers for its rewrite cache. No external FPS entry is needed.
           digest="$(shasum -a 256 tools/naruto_s2arm/native_fps.py | cut -d ' ' -f 1)"
-          printf 'title_id\tpath\trecipe_%s\n' "$digest" > "$RUNNER_TEMP/naruto-cadence-index/INDEX.tsv"
-          echo "S2A_CPATCH_DIRS=$RUNNER_TEMP/naruto-cadence-index" >> "$GITHUB_ENV"
+          printf 'title_id\tpath\trecipe_%s\n' "$digest" > "$pack/naruto-cadence-index/INDEX.tsv"
           echo "S2ARM_RESOURCES=$resources" >> "$GITHUB_ENV"
           python -m pip install -r tools/requirements-ipa.txt 'libarchive-c==5.3'
       - name: Validate archive credentials

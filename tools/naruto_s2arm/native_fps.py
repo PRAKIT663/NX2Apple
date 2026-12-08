@@ -1,4 +1,5 @@
 """Optional guest display cadence for the tested Storm 4 executable."""
+import re
 from pathlib import Path
 
 PATCH_ID = "fps:naruto-native-cadence"
@@ -25,9 +26,14 @@ def matched_writes(image):
     return writes
 
 
+def reviewed_build(build):
+    # The reference keys its fingerprints by the first 16 bytes of the NSO build ID.
+    return bool(re.fullmatch(BUILD_ID + r"(?:[0-9a-f]{2}){0,16}", build.lower()))
+
+
 def cadence_units(entries, exefs, read_segments, read_title, read_build):
     main = Path(exefs) / "main"
-    if read_title(main.with_name("main.npdm")) not in TITLE_IDS or read_build(main).lower() != BUILD_ID:
+    if read_title(main.with_name("main.npdm")) not in TITLE_IDS or not reviewed_build(read_build(main)):
         raise ValueError("Unrecognized Naruto build for native 60 FPS")
     from nso_match import Image
 

@@ -18,6 +18,33 @@ from tools.build_private_game_ipa import load_aes_zip, read_artifact_password, w
 ROOT = Path(os.environ["NARUTO_INPUT_DIR"]).resolve()
 
 
+def report_package_diagnostics(result):
+    patterns = {
+        "Unrecognized Naruto build": "unrecognized-game-build",
+        "Naruto display instruction mismatch": "display-instruction-mismatch",
+        "matching functions (need exactly one)": "display-function-match-failed",
+        "cannot read function boundaries": "unreadable-function-boundaries",
+        "undecodable function": "undecodable-game-function",
+        "No module named": "missing-python-module",
+        "No space left on device": "runner-disk-full",
+        "MemoryError": "runner-memory-exhausted",
+        "社区补丁出表出错": "patch-table-generation-failed",
+        "没报告本轮交付的 IPA": "exported-ipa-missing",
+        "main.npdm": "mentions-game-manifest",
+        "资源包缺清单": "resource-manifest-missing",
+    }
+    tags = set()
+    def classify(line):
+        tags.update(label for pattern, label in patterns.items() if pattern in line)
+
+    classify(json.dumps((result or {}).get("diagnostics", []), ensure_ascii=False))
+    for log in (ROOT / "private").rglob("*-ipa.log"):
+        with log.open(errors="replace") as reader:
+            for line in reader:
+                classify(line)
+    print("IPA diagnostic classifications:", ", ".join(sorted(tags)) or "unclassified", flush=True)
+
+
 def build():
     resources = Path(os.environ["S2ARM_RESOURCES"])
     engine = resources / "Engine"
@@ -51,6 +78,8 @@ def build():
                 status = process.wait()
         if status or not result or result.get("state") != "succeeded":
             codes = [d.get("code", "") for d in (result or {}).get("diagnostics", [])]
+            if operation == "ipa":
+                report_package_diagnostics(result)
             if operation == "import":
                 # Emit only recognized reader classifications, never raw package data or logs.
                 known = {"hash_mismatch", "ticket_missing", "keys_missing", "keys_wrong",

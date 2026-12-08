@@ -7,3 +7,11 @@
 +    candidates = cadence_units(scan(index_dirs, exefs, log), exefs, nso_image, program_id, module_bid)
 +    for c in adapt_families(candidates, exefs, log, root) + (scan_cheats(cheat_dirs, exefs, log, ship) if cheat_dirs else []):
          if c['id'] in excluded: continue
+--- a/pack/stage_rewrite.sh
++++ b/pack/stage_rewrite.sh
+@@ -76,2 +76,5 @@
+ CI=(); [ -n "${S2A_CPATCH_DIRS:-}" ] && IFS=: read -r -a CI <<< "$S2A_CPATCH_DIRS"   # 11-12 维护者：查到的补丁全部进包、缺省关、玩家自己开（10-30「玩家包不带上游补丁字节」作废）
++case "$PID" in
++  01006CF00CF60000|010084D00CF5E000) CI+=("$R/pack/naruto-cadence-index") ;;
++esac
+ CK=; if { [ ${#CI[@]} -gt 0 ] || [ -n "${S2A_CHEATS_DIRS:-}" ]; } && [ "${S2A_CPATCH:-}" != none ]; then

@@ -1,7 +1,7 @@
 import unittest
 from unittest.mock import Mock
 
-from .native_fps import BUILD_ID, PATCH_ID, cadence_units, matched_writes, verify_table
+from .native_fps import BUILD_ID, PATCH_ID, cadence_units, matched_writes, reviewed_build, verify_table
 
 
 class NativeCadenceTests(unittest.TestCase):
@@ -17,6 +17,12 @@ class NativeCadenceTests(unittest.TestCase):
         image.image[0x428] ^= 1
         with self.assertRaises(ValueError):
             matched_writes(image)
+
+    def test_build_id_uses_reference_prefix_and_valid_byte_suffix(self):
+        for suffix in ["", "12ab34cd", "ff" * 16]:
+            self.assertTrue(reviewed_build((BUILD_ID + suffix).upper()))
+        for invalid in [BUILD_ID[:-2], BUILD_ID + "1", BUILD_ID + "gz", BUILD_ID + "00" * 17]:
+            self.assertFalse(reviewed_build(invalid))
 
     def test_other_builds_do_not_read_game_code(self):
         read_segments = Mock()
