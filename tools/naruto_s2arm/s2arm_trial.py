@@ -11,6 +11,7 @@ import zipfile
 from pathlib import Path
 
 from tools.naruto_s2arm.preset_header import preset_bytes
+from tools.naruto_s2arm.native_fps import verify_table
 from tools.naruto_s2arm.skin_header import SKINS, sprite
 from tools.build_private_game_ipa import load_aes_zip, read_artifact_password, write_encrypted_zip
 
@@ -97,10 +98,13 @@ def build():
                 if len(infos) != 1 or ipa.testzip():
                     raise SystemExit("Invalid IPA contents")
                 info = infos[0]
+                app = info.rsplit("/", 1)[0]
+                table = f"{app}/Games/{game_id}/cpatch.tsv"
+                verify_table(ipa.read(table).decode("utf-8"))
                 binary_name = plistlib.loads(ipa.read(info))["CFBundleExecutable"]
                 binary = ipa.read(info.rsplit("/", 1)[0] + "/" + binary_name)
                 for marker in (b"NarutoActivation", b"openAuthorizedScene:options:", b"naruto-storm-4-a16",
-                               b"PortThaiHome", b"PortThaiLayoutEditor", b"bmDpadAt:", b"changeOutputHeight:", b"NarutoOutputHeight", b"NarutoTextureCompatibility", b"mods.toggle.", preset_bytes(),
+                               b"NarutoNativeCadenceV1", b"PortThaiHome", b"PortThaiLayoutEditor", b"bmDpadAt:", b"changeOutputHeight:", b"NarutoOutputHeight", b"NarutoTextureCompatibility", b"mods.toggle.", preset_bytes(),
                                *(sprite(name) for name in SKINS.values())):
                     if marker not in binary:
                         raise SystemExit("Exported executable is missing the Naruto gate or arcade controls")

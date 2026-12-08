@@ -1,0 +1,9 @@
+--- a/pack/cpatch.py
++++ b/pack/cpatch.py
+@@ -1698,3 +1698,5 @@
+     ship = []
+-    for c in adapt_families(scan(index_dirs, exefs, log), exefs, log, root) + (scan_cheats(cheat_dirs, exefs, log, ship) if cheat_dirs else []):
++    from native_fps import cadence_units
++    candidates = cadence_units(scan(index_dirs, exefs, log), exefs, nso_image, program_id, module_bid)
++    for c in adapt_families(candidates, exefs, log, root) + (scan_cheats(cheat_dirs, exefs, log, ship) if cheat_dirs else []):
+         if c['id'] in excluded: continue

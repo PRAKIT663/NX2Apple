@@ -26,6 +26,7 @@ jobs:
       - run: |
           python -m pip install 'jsonschema>=4,<5'
           python -m compileall -q tools/naruto_s2arm
+          python -m unittest tools.naruto_s2arm.test_native_fps
           python -m jsonschema -i tools/naruto_s2arm/naruto-a16.json upstream/ios/layouts/layout.schema.json
   port:
     needs: controls
@@ -45,6 +46,13 @@ jobs:
           KEYS_URL: ${{ secrets.KEYS_URL }}
         run: |
           : "${GAME_URL:?Set NARUTO_GAME_URL}" "${KEYS_URL:?Set KEYS_URL}"
+      - uses: actions/checkout@v4
+        with:
+          repository: seedds/nxnative
+          ref: 9cc58875fac0fe2b762dca9c4488d67db9837497
+          path: cadence-reference
+          sparse-checkout: dm/tools
+          persist-credentials: false
       - name: Prepare S2Arm v0.7.2 and Xcode
         shell: bash
         run: |
@@ -62,6 +70,23 @@ jobs:
           resources="${resources%/Engine/engine.json}"
           test -f "$resources/Engine/pack/jobs/main.py"
           test -x "$resources/Runtime/python/bin/python3"
+          overlay="$RUNNER_TEMP/naruto-resources"
+          mkdir -p "$overlay"
+          for item in "$resources"/*; do
+            if [[ "${item##*/}" != Engine ]]; then ln -s "$item" "$overlay/"; fi
+          done
+          ditto "$resources/Engine" "$overlay/Engine"
+          resources="$overlay"
+          pack="$resources/Engine/pack"
+          chmod u+w "$pack" "$pack/cpatch.py"
+          patch -d "$resources/Engine" -p1 < tools/naruto_s2arm/cadence-pack.patch
+          cp tools/naruto_s2arm/native_fps.py cadence-reference/dm/tools/{nso_match,nso_code}.py "$pack/"
+          "$resources/Runtime/python/bin/python3" -c 'import capstone, lz4.block'
+          mkdir "$RUNNER_TEMP/naruto-cadence-index"
+          # The engine hashes index headers for its rewrite cache. No external FPS entry is needed.
+          digest="$(shasum -a 256 tools/naruto_s2arm/native_fps.py | cut -d ' ' -f 1)"
+          printf 'title_id\tpath\trecipe_%s\n' "$digest" > "$RUNNER_TEMP/naruto-cadence-index/INDEX.tsv"
+          echo "S2A_CPATCH_DIRS=$RUNNER_TEMP/naruto-cadence-index" >> "$GITHUB_ENV"
           echo "S2ARM_RESOURCES=$resources" >> "$GITHUB_ENV"
           python -m pip install -r tools/requirements-ipa.txt 'libarchive-c==5.3'
       - name: Validate archive credentials

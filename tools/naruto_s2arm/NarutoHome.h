@@ -1,3 +1,4 @@
+#import "settings.h"
 static NSDictionary *bmReadLayout(void) {
     NSMutableDictionary *result = [bmDefaults() mutableCopy];
     NSDictionary *saved = [NSUserDefaults.standardUserDefaults dictionaryForKey:bmSavedLayout];
@@ -113,12 +114,24 @@ static NSInteger bmOutputHeight(void) {
     NSInteger value = [NSUserDefaults.standardUserDefaults integerForKey:PORT_OUTPUT_KEY];
     return [bmOutputChoices() containsObject:@(value)] ? value : nrDefaultHeight();
 }
+// Standalone exports store each game's settings under its bundled Games directory name.
+static NSString *nrGameID(void) {
+    NSString *root = [NSBundle.mainBundle.resourcePath stringByAppendingPathComponent:@"Games"];
+    for (NSString *name in [NSFileManager.defaultManager contentsOfDirectoryAtPath:root error:nil]) {
+        if ([@[@"01006CF00CF60000", @"010084D00CF5E000"] containsObject:name.uppercaseString]) return name.uppercaseString;
+    }
+    return nil;
+}
 @interface PortThaiHome : UIViewController
 @property(nonatomic,copy) dispatch_block_t onPlay;
 @end
 @implementation PortThaiHome
 - (void)viewDidLoad {
     [super viewDidLoad]; self.view.backgroundColor=[UIColor colorWithRed:.10 green:.11 blue:.23 alpha:1];
+    if (![NSUserDefaults.standardUserDefaults boolForKey:@"NarutoNativeCadenceV1"]) {
+        s2a_ios_set_fps60_for(nrGameID(), NO);
+        [NSUserDefaults.standardUserDefaults setBool:YES forKey:@"NarutoNativeCadenceV1"];
+    }
     UILabel *title=[UILabel new]; title.text=PORT_TITLE; title.font=[UIFont boldSystemFontOfSize:27]; title.textColor=UIColor.whiteColor;
     UIStackView *s=[[UIStackView alloc] initWithArrangedSubviews:@[title]]; s.axis=UILayoutConstraintAxisVertical;
     s.spacing=8; s.alignment=UIStackViewAlignmentCenter; s.translatesAutoresizingMaskIntoConstraints=NO;
@@ -158,6 +171,11 @@ static NSInteger bmOutputHeight(void) {
 }
 - (void)closeMods { [self dismissViewControllerAnimated:YES completion:nil]; }
 - (void)play {
+    BOOL fast = s2a_ios_fps60_on_for(nrGameID());
+    setenv("S2A_FPS60", fast ? "1" : "0", 1);
+    setenv("S2A_FPS", fast ? "60" : "30", 1);
+    setenv("S2A_FPS_PICK", "60", 1);
+    setenv("DM_PRESENT_FI", "0", 1);
     if ([NSUserDefaults.standardUserDefaults boolForKey:@"NarutoTextureCompatibility"])
         setenv("DM_TEST_NO_BC", "1", 1);
     if (self.onPlay) self.onPlay();
@@ -168,6 +186,12 @@ static NSInteger bmOutputHeight(void) {
         message:@"เลือกความละเอียดที่เกมใช้วาดภาพ ส่วนความละเอียดภาพออกเลือกได้ที่หน้าแรก"
         preferredStyle:UIAlertControllerStyleAlert];
     NSUserDefaults *prefs = s2a_ios_settings_defaults();
+    NSString *gid = nrGameID();
+    BOOL fast = s2a_ios_fps60_on_for(gid);
+    NSString *fpsTitle = fast ? @"เฟรมเรต 60 FPS (ทดลอง) · เปลี่ยนเป็น 30" : @"เฟรมเรต 30 FPS · ทดลอง 60 FPS";
+    [sheet addAction:[UIAlertAction actionWithTitle:fpsTitle style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+        s2a_ios_set_fps60_for(gid, !fast);
+    }]];
     BOOL compat = [NSUserDefaults.standardUserDefaults boolForKey:@"NarutoTextureCompatibility"];
     NSString *toggle = compat ? @"พื้นผิว: เข้ากันได้ → เปลี่ยนเป็นอัตโนมัติ" : @"พื้นผิว: อัตโนมัติ → ทดสอบถอดรหัส BC";
     [sheet addAction:[UIAlertAction actionWithTitle:toggle style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
