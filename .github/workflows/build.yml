@@ -4,6 +4,14 @@ on:
     branches: [experiment/s2arm-demon-slayer-2-a16]
     paths: ['tools/ds2_s2arm/**', 'tools/s2arm-shared/**', '.github/workflows/build.yml']
   workflow_dispatch:
+    inputs:
+      render_profile:
+        description: Initial render mode for this IPA (editable in the game menu)
+        type: choice
+        default: re4-a16
+        options:
+          - re4-a16
+          - engine
 permissions:
   contents: read
 concurrency:
@@ -32,6 +40,8 @@ jobs:
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/experiment/s2arm-demon-slayer-2-a16'
     runs-on: xcode-27
     timeout-minutes: 360
+    env:
+      DS2_RENDER_PROFILE: ${{ inputs.render_profile || 're4-a16' }}
     steps:
       - uses: actions/checkout@v4
         with:

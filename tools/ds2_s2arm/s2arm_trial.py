@@ -11,7 +11,7 @@ import zipfile
 from pathlib import Path
 
 from tools.ds2_s2arm.check_inputs import BASE_ID, check_catalog
-from tools.ds2_s2arm.preset_header import preset_bytes
+from tools.ds2_s2arm.preset_header import preset_bytes, render_marker, render_profile
 from tools.ds2_s2arm.skin_header import SKINS, sprite
 from tools.build_private_game_ipa import load_aes_zip, read_artifact_password, write_encrypted_zip
 
@@ -106,6 +106,10 @@ def build():
                 info = infos[0]
                 binary_name = plistlib.loads(ipa.read(info))["CFBundleExecutable"]
                 binary = ipa.read(info.rsplit("/", 1)[0] + "/" + binary_name)
+                profile = render_profile()
+                if render_marker(profile).encode("ascii") not in binary:
+                    raise SystemExit(f"Exported IPA does not contain the requested render profile: {profile}")
+                print(f"Verified initial render profile in exported IPA: {profile}")
                 for marker in (b"DemonSlayer2Activation", b"openAuthorizedScene:options:", b"demon-slayer-2",
                                b"PortThaiHome", b"PortThaiLayoutEditor", b"bmDpadAt:", b"changeOutputHeight:", b"DemonSlayer2OutputHeight", b"DemonSlayer2TextureCompatibility", b"mods.toggle.", b"[DS2] native-30 comparison:", preset_bytes(),
                                *(sprite(name) for name in SKINS.values())):

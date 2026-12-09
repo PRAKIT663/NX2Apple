@@ -117,20 +117,36 @@ static NSInteger bmOutputHeight(void) {
 typedef NS_ENUM(NSInteger, DS2RenderMode) {
     DS2RenderAutomatic,
     DS2RenderNative30,
-    DS2RenderSerial30
+    DS2RenderSerial30,
+    DS2RenderRE4A16
 };
 
 static NSString *const ds2RenderModeKey = @"DS2RenderMode";
 static NSArray<NSString *> *ds2RenderModeNames(void) {
-    return @[@"ตามการตั้งค่า S2Arm", @"30 FPS ปิดการสร้างเฟรม", @"30 FPS ปิดการสร้างเฟรม + ทดลองวาดแบบเธรดเดียว"];
+    return @[@"ตามการตั้งค่า S2Arm", @"30 FPS ปิดการสร้างเฟรม", @"30 FPS ปิดการสร้างเฟรม + ทดลองวาดแบบเธรดเดียว", @"RE4 A16 · Handheld"];
 }
 
 static DS2RenderMode ds2RenderMode(void) {
-    NSInteger value = [NSUserDefaults.standardUserDefaults integerForKey:ds2RenderModeKey];
-    return value == DS2RenderNative30 || value == DS2RenderSerial30 ? value : DS2RenderAutomatic;
+    NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+    if (![defaults objectForKey:ds2RenderModeKey])
+        return DS2_DEFAULT_RE4 ? DS2RenderRE4A16 : DS2RenderAutomatic;
+    NSInteger value = [defaults integerForKey:ds2RenderModeKey];
+    return value >= DS2RenderAutomatic && value <= DS2RenderRE4A16 ? (DS2RenderMode)value : DS2RenderAutomatic;
 }
 
 static void ds2ApplyRenderMode(DS2RenderMode mode) {
+    fprintf(stderr, "[DS2] %s; selected render mode %ld\n", DS2_RENDER_MARKER, (long)mode);
+    if (mode == DS2RenderRE4A16) {
+        setenv("S2A_DOCKED", "0", 1);
+        setenv("DM_PRESENT_FI", "0", 1);
+        setenv("S2A_SCALING_FILTER", "Bilinear", 1);
+        setenv("S2A_HDR", "off", 1);
+        setenv("S2A_HDR_SDR_MAP", "0", 1);
+        setenv("DM_NVN_ENC_THREAD", "1", 1);
+        setenv("DM_NVN_SHPRE", "1", 1);
+        [NSUserDefaults.standardUserDefaults registerDefaults:@{@"S2APerfHUD": @YES}];
+        return;
+    }
     if (mode == DS2RenderAutomatic) return;
     setenv("DM_PRESENT_FI", "0", 1);
     setenv("S2A_FPS60", "0", 1);
