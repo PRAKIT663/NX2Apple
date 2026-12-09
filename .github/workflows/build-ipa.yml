@@ -18,6 +18,7 @@ on:
         default: automatic
         options:
           - automatic
+          - re4-a16
           - performance
           - balanced
           - balanced_30

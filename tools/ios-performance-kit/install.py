@@ -34,7 +34,15 @@ THEMES = (
 # cannot be changed just because a preview scene can run at 60 fps.
 PERFORMANCE = {"automatic": ("auto", None), "performance": ("540", "60"),
                "balanced": ("720", "60"), "balanced_30": ("720", "30"), "quality": ("1080", "30"),
-               "battery": ("540", "30")}
+               "battery": ("540", "30"), "re4-a16": ("auto", None)}
+# iOS launcher defaults observed on A16. The game owns the shader tables,
+# the available settings and their prerequisites. Do not create missing rows.
+RE4_A16_DEFAULTS = {
+    "DM_OPMODE": "0", "DM_NVN_TEX_MIP_SKIP": "0", "DM_FRAMEGEN": "0",
+    "DM_PRESENT_UPSCALE": "off", "DM_PRESENT_SNAP": "0",
+    "DM_PSO_MTL4": "0", "DM_PSO_PREBUILD": "1", "DM_NVN_ENC_THREAD": "1",
+    "DM_NVN_PREFETCH": "1", "DM_SHOW_FPS": "1", "DM_METAL_HUD": "1",
+}
 MARKER = "NX2Apple generic runtime kit"
 
 
@@ -121,6 +129,23 @@ def settings_table(text, performance, theme):
             if fields[1] != "choice" or not any(o.startswith(value + "=") for o in fields[2].split(",")):
                 raise ValueError(f"The current engine does not offer {var}={value}")
             fields[3] = value + "|" + fields[3]   # iOS default only
+            existing[i] = "\t".join(fields)
+    if performance == "re4-a16":
+        for i, line in enumerate(existing):
+            fields = line.split("\t")
+            value = RE4_A16_DEFAULTS.get(fields[0])
+            if value is None:
+                continue
+            if fields[1] == "choice":
+                offered = {option.split("=", 1)[0] for option in fields[2].split(",")}
+            elif fields[1] == "toggle":
+                offered = {"1", "0"} if fields[2] == "-" else set(fields[2].split("/"))
+            else:
+                raise ValueError(f"Incompatible RE4 setting type: {fields[0]}")
+            if value not in offered:
+                raise ValueError(f"The current engine does not offer {fields[0]}={value}")
+            mac_default = fields[3].split("|")[-1]
+            fields[3] = f"{value}|{mac_default}"
             existing[i] = "\t".join(fields)
     for var, label, default, section, options, note in extra:
         values = ",".join(f"{a}={b}" for a, b in options) if options else "-"
