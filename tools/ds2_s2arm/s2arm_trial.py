@@ -107,7 +107,7 @@ def build():
                 binary_name = plistlib.loads(ipa.read(info))["CFBundleExecutable"]
                 binary = ipa.read(info.rsplit("/", 1)[0] + "/" + binary_name)
                 for marker in (b"DemonSlayer2Activation", b"openAuthorizedScene:options:", b"demon-slayer-2",
-                               b"PortThaiHome", b"PortThaiLayoutEditor", b"bmDpadAt:", b"changeOutputHeight:", b"DemonSlayer2OutputHeight", b"DemonSlayer2TextureCompatibility", b"mods.toggle.", preset_bytes(),
+                               b"PortThaiHome", b"PortThaiLayoutEditor", b"bmDpadAt:", b"changeOutputHeight:", b"DemonSlayer2OutputHeight", b"DemonSlayer2TextureCompatibility", b"mods.toggle.", b"[DS2] native-30 comparison:", preset_bytes(),
                                *(sprite(name) for name in SKINS.values())):
                     if marker not in binary:
                         raise SystemExit("Exported executable is missing the DemonSlayer2 gate or arcade controls")

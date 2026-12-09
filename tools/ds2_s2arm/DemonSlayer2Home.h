@@ -113,6 +113,33 @@ static NSInteger bmOutputHeight(void) {
     NSInteger value = [NSUserDefaults.standardUserDefaults integerForKey:PORT_OUTPUT_KEY];
     return [bmOutputChoices() containsObject:@(value)] ? value : nrDefaultHeight();
 }
+// Read at cold launch, before S2Arm initializes Metal and its presentation queue.
+typedef NS_ENUM(NSInteger, DS2RenderMode) {
+    DS2RenderAutomatic,
+    DS2RenderNative30,
+    DS2RenderSerial30
+};
+
+static NSString *const ds2RenderModeKey = @"DS2RenderMode";
+static NSArray<NSString *> *ds2RenderModeNames(void) {
+    return @[@"ตามการตั้งค่า S2Arm", @"30 FPS ปิดการสร้างเฟรม", @"30 FPS ปิดการสร้างเฟรม + ทดลองวาดแบบเธรดเดียว"];
+}
+
+static DS2RenderMode ds2RenderMode(void) {
+    NSInteger value = [NSUserDefaults.standardUserDefaults integerForKey:ds2RenderModeKey];
+    return value == DS2RenderNative30 || value == DS2RenderSerial30 ? value : DS2RenderAutomatic;
+}
+
+static void ds2ApplyRenderMode(DS2RenderMode mode) {
+    if (mode == DS2RenderAutomatic) return;
+    setenv("DM_PRESENT_FI", "0", 1);
+    setenv("S2A_FPS60", "0", 1);
+    setenv("S2A_FPS", "30", 1);
+    if (mode == DS2RenderSerial30) setenv("DM_NVN_ENC_THREAD", "0", 1);
+    fprintf(stderr, "[DS2] native-30 comparison: interpolation off, Metal encoding %s\n",
+            mode == DS2RenderSerial30 ? "serial" : "engine default");
+}
+
 @interface PortThaiHome : UIViewController
 @property(nonatomic,copy) dispatch_block_t onPlay;
 @end
@@ -158,6 +185,7 @@ static NSInteger bmOutputHeight(void) {
 }
 - (void)closeMods { [self dismissViewControllerAnimated:YES completion:nil]; }
 - (void)play {
+    ds2ApplyRenderMode(ds2RenderMode());
     if ([NSUserDefaults.standardUserDefaults boolForKey:@"DemonSlayer2TextureCompatibility"])
         setenv("DM_TEST_NO_BC", "1", 1);
     if (self.onPlay) self.onPlay();
@@ -173,6 +201,14 @@ static NSInteger bmOutputHeight(void) {
     [sheet addAction:[UIAlertAction actionWithTitle:toggle style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
         [NSUserDefaults.standardUserDefaults setBool:!compat forKey:@"DemonSlayer2TextureCompatibility"];
     }]];
+    NSArray<NSString *> *modes = ds2RenderModeNames();
+    DS2RenderMode currentMode = ds2RenderMode();
+    [modes enumerateObjectsUsingBlock:^(NSString *title, NSUInteger index, BOOL *stop) {
+        NSString *label = index == (NSUInteger)currentMode ? [@"✓ " stringByAppendingString:title] : title;
+        [sheet addAction:[UIAlertAction actionWithTitle:label style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+            [NSUserDefaults.standardUserDefaults setInteger:(NSInteger)index forKey:ds2RenderModeKey];
+        }]];
+    }];
     for (NSString *scale in @[@"0.5", @"0.75", @"1"]) {
         NSString *label = [NSString stringWithFormat:@"ความละเอียดภายใน %@×", scale];
         [sheet addAction:[UIAlertAction actionWithTitle:label style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
