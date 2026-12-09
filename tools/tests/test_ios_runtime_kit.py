@@ -121,8 +121,24 @@ class SyncedEngine(unittest.TestCase):
                         self.assertEqual(after[3], ('display' if fps == '60' else 'game') + '|' + before[3])
                 for key in ('DM_RENDER_SCALE', 'DM_TOUCH_SIZE', 'DM_TOUCH_STICK', 'DM_OPMODE',
                             'DM_PSO_MTL4', 'DM_NVN_TEX_MIP_SKIP', 'DM_PRESENT_UPSCALE'):
-                    self.assertEqual(next(r for r in table.splitlines() if r.startswith(key + '\t')),
-                                     next(r for r in modified.splitlines() if r.startswith(key + '\t')))
+                    before = next(r for r in table.splitlines() if r.startswith(key + '\t')).split('\t')
+                    after = parsed[key]
+                    if name == 're4-a16' and key in kit.RE4_A16_DEFAULTS:
+                        self.assertEqual(after[:3] + after[4:], before[:3] + before[4:])
+                        self.assertEqual(after[3], kit.RE4_A16_DEFAULTS[key] + '|' + before[3].split('|')[-1])
+                    else:
+                        self.assertEqual(after, before)
+
+    def test_re4_preserves_all_gates_and_platform_defaults(self):
+        source = (ENGINE / 'dm/games/settings.tsv').read_text()
+        updated = kit.settings_table(source, 're4-a16', 'ember').splitlines()
+        for original, new in zip(source.splitlines(), updated):
+            fields = original.split('\t')
+            if fields[0] in kit.RE4_A16_DEFAULTS:
+                fields[3] = kit.RE4_A16_DEFAULTS[fields[0]] + '|' + fields[3].split('|')[-1]
+            self.assertEqual(fields, new.split('\t'))
+        self.assertIn('needs=DM_PSO_MTL4=1', next(r for r in updated if r.startswith('DM_PSO_PREBUILD\t')))
+        self.assertTrue(any(r.startswith('DM_OPMODE\t') and r.split('\t')[3].startswith('0|') for r in updated))
 
     def test_real_settings_generator_emits_only_supported_rows(self):
         table = (ENGINE / 'dm/games/settings.tsv').read_text()
