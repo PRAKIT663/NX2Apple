@@ -11,7 +11,7 @@ import zipfile
 from tools.build_private_game_ipa import load_aes_zip, read_artifact_password, write_encrypted_zip
 
 
-def split(source, signing, data):
+def split(source, signing, data, *, external_image=None, expected_dlc=2):
     output = signing / "Naruto-Storm-4-Slim.ipa"
     with zipfile.ZipFile(source) as original, zipfile.ZipFile(output, "x") as slim:
         names = original.namelist()
@@ -35,11 +35,13 @@ def split(source, signing, data):
                 writer = slim.open(copy.copy(entry), "w", force_zip64=entry.file_size >= 2**31)
             with writer, original.open(entry) as reader:
                 shutil.copyfileobj(reader, writer, 1024 * 1024)
+    if external_image is not None:
+        os.link(external_image, data / "romfs.img")
     if not ((data / "romfs.img").is_file() or (data / "romfs").is_dir()):
         raise ValueError("Missing RomFS")
     dlc = [p for p in (data / "aoc").rglob("*") if p.is_file() and p.stat().st_size]
-    if len(dlc) != 2:
-        raise ValueError("Expected the two DLC payloads verified in run 102")
+    if len(dlc) != expected_dlc:
+        raise ValueError(f"Expected {expected_dlc} DLC files, found {len(dlc)}")
     with zipfile.ZipFile(output) as slim:
         if slim.testzip() is not None or not any(n.startswith(root + "msl/") for n in slim.namelist()):
             raise ValueError("Slim IPA or bundled shader verification failed")

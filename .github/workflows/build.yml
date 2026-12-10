@@ -2,7 +2,7 @@ name: NxNative - Generic IPA Builder
 
 on:
   push:
-    branches: [experiment/naruto-offline-activation-a16]
+    branches: [feature/naruto-131-re4-a16]
     paths: ['tools/naruto/**', '.github/workflows/build.yml']
   workflow_dispatch:
     inputs:
@@ -25,7 +25,7 @@ on:
         description: "Optional nxnative profile ID override (leave blank for automatic detection)"
         required: false
         type: string
-        default: "01006CF00CF60000"
+        default: ""
 
 permissions:
   contents: read
@@ -82,7 +82,7 @@ jobs:
       - name: Check DLC configuration
         if: inputs.include_dlc
         env:
-          HAS_DLC: ${{ secrets.DLC_URL != '' }}
+          HAS_DLC: ${{ secrets.NARUTO_DLC_URL != '' || secrets.DLC_URL != '' }}
         run: |
           if [[ "$HAS_DLC" != true ]]; then
             echo "::error::Set DLC_URL before building with DLC enabled."
@@ -185,9 +185,9 @@ jobs:
 
       - name: Download game files and keys
         env:
-          GAME_URL: ${{ secrets.Game_URL }}
-          UPDATE_URL: ${{ secrets.Update_URL }}
-          DLC_URL: ${{ inputs.include_dlc && secrets.DLC_URL || '' }}
+          GAME_URL: ${{ secrets.NARUTO_GAME_URL || secrets.Game_URL }}
+          UPDATE_URL: ${{ secrets.NARUTO_UPDATE_URL || secrets.Update_URL }}
+          DLC_URL: ${{ inputs.include_dlc && (secrets.NARUTO_DLC_URL || secrets.DLC_URL) || '' }}
           KEYS_URL: ${{ secrets.Keys_URL }}
         shell: bash
         run: |
@@ -515,7 +515,9 @@ jobs:
 
           python "$CHAIN_SCRIPT" --header
 
-      - name: Build unsigned IPA
+      - name: Build Naruto IPA with separate RomFS
+        env:
+          NARUTO_ROMFS_PATH_FILE: ${{ runner.temp }}/naruto-romfs.path
         shell: bash
         run: |
           set -euo pipefail
@@ -530,6 +532,7 @@ jobs:
             "$GAME_DIR" \
             -k "$WORK/prod.keys" \
             -o "$OUTPUT" \
+            --romfs separate --keep-extracted \
             --allow-other-metal
 
           if [[ ! -s "$OUTPUT" ]]; then
@@ -539,6 +542,9 @@ jobs:
 
           echo "IPA successfully created: $OUTPUT"
           ls -lh "$OUTPUT"
+
+      - name: Verify Naruto IPA and external image belong together
+        run: python3 naruto-config/tools/naruto/check_pair.py "$RUNNER_TEMP/NxNative.ipa" "$RUNNER_TEMP/naruto-romfs.path" "$GITHUB_WORKSPACE/dm/tools"
 
       - name: Verify DLC is included in the built app
         if: inputs.include_dlc
@@ -576,6 +582,7 @@ jobs:
         if: success() && !inputs.test_only
         working-directory: naruto-packager
         env:
+          WITH_DLC: ${{ inputs.include_dlc && 'true' || 'false' }}
           ARTIFACT_PASSWORD: ${{ secrets.ARTIFACT_PASSWORD }}
         shell: python
         run: |
@@ -591,11 +598,14 @@ jobs:
           import plistlib, re, zipfile
           from tools.naruto.split_ipa import split
           archive = root / "Naruto-Activation-IPA.zip"
+          game_data = root / "Naruto-Game-Data.zip"
           with tempfile.TemporaryDirectory(dir=root) as tmp:
               signing, data = Path(tmp) / "signing", Path(tmp) / "data"
               signing.mkdir()
               data.mkdir()
-              split(root / "NxNative.ipa", signing, data)
+              image = Path((root / "naruto-romfs.path").read_text())
+              split(root / "NxNative.ipa", signing, data, external_image=image,
+                    expected_dlc=2 if os.environ["WITH_DLC"] == "true" else 0)
               ipa = next(signing.glob("*.ipa"))
               with zipfile.ZipFile(ipa) as bundle:
                   info, = [n for n in bundle.namelist() if re.fullmatch(r"Payload/[^/]+\.app/Info\.plist", n)]
@@ -609,6 +619,22 @@ jobs:
                   check.setpassword(password)
                   if check.namelist() != [ipa.name] or check.testzip() is not None:
                       raise ValueError("Encrypted slim IPA verification failed")
+
+              write_encrypted_zip(data, game_data, password)
+              with load_aes_zip().AESZipFile(game_data) as check:
+                  check.setpassword(password)
+                  expected = {p.relative_to(data).as_posix() for p in data.rglob("*") if p.is_file()}
+                  if set(check.namelist()) != expected or check.testzip() is not None:
+                      raise ValueError("Game data ZIP verification failed")
+
+      - uses: actions/upload-artifact@v4
+        if: success() && !inputs.test_only
+        with:
+          name: Naruto-Game-Data
+          path: ${{ runner.temp }}/Naruto-Game-Data.zip
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: error
 
       - uses: actions/upload-artifact@v4
         if: success() && !inputs.test_only
