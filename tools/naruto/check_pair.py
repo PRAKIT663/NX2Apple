@@ -1,4 +1,5 @@
 """Check the game's external RomFS against the identity embedded by NxNative."""
+import json
 from pathlib import Path
 import re
 import sys
@@ -15,6 +16,13 @@ def check_pair(ipa, image, romfs):
         root = roots[0]
         if root + "romfs.img" in entries or any(n.startswith(root + "romfs/") for n in entries):
             raise ValueError("The IPA contains bundled game data")
+        for name in ("gl_shaders.tsv", "gl_shaders.metallib"):
+            if app.getinfo(root + "msl/gl/" + name).file_size == 0:
+                raise ValueError("Naruto UI shader resource is empty: " + name)
+        menu = json.loads(app.read(root + "dm/launcher.json"))
+        caps = next((row for row in menu["settings"] if row["env"] == "DM_FPS"), {})
+        if {key for key, _ in caps.get("options", [])} != {"0", "30", "60"}:
+            raise ValueError("The packaged launcher lacks the Naruto frame-rate choices")
         required = app.read(root + "romfs.id").decode("ascii")
     if not romfs.same_identity(required, romfs.identity(image)):
         raise ValueError("External RomFS differs from the identity in the IPA")

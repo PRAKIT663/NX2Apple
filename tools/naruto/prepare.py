@@ -23,6 +23,7 @@ subprocess.run(["git", "apply", "--check", here / "ios.patch"], cwd=engine, chec
 subprocess.run(["git", "apply", here / "ios.patch"], cwd=engine, check=True)
 subprocess.run(["git", "apply", here / "thai-menu.patch"], cwd=engine, check=True)
 subprocess.run(["git", "apply", here / "re4-a16.patch"], cwd=engine, check=True)
+subprocess.run(["git", "apply", here / "render-fps.patch"], cwd=engine, check=True)
 shutil.copyfile(here / "NarutoPadFiles.inc", source / "NarutoPadFiles.inc")
 (source / "NarutoArena.h").write_text("#define NR_ARENA_GROUPS @{" + ", ".join(items) + "}\n")
 

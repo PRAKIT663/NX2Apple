@@ -1,0 +1,453 @@
+diff --git a/dm/games/settings.tsv b/dm/games/settings.tsv
+index cafe65e..1a19f10 100644
+--- a/dm/games/settings.tsv
++++ b/dm/games/settings.tsv
+@@ -23,7 +23,7 @@ DM_FRAMEGEN	toggle	-	0	gfxapi:nvn	Game	สร้างเฟรมแทรก	S
+ DM_DYNAMIC_RESOLUTION	toggle	-	0	fixups:DYNAMIC_RESOLUTION	Game	ปรับความละเอียดอัตโนมัติ	Lets the game lower its resolution under load. Turn off to keep full resolution for the selected console mode.
+ DM_RENDER_SCALE	range	0.5:1.0:0.05	1.0	fixups:RENDER_SCALE	Game	สัดส่วนความละเอียดที่ใช้วาดภาพ		level=basic
+ DM_OPMODE	choice	1=ต่อแท่น,0=พกพา	0|DM_GAME_OPMODE	always	Game	โหมดเครื่องเกม		level=basic
+-DM_FPS	choice	0=อัตโนมัติ,30=30 fps	0	DM_GAME_FPS_CAP==1	Game	อัตราเฟรม	Auto follows the game (Dread: 60 in play, 30 in cutscenes); 30 runs the GPU less and keeps the phone cooler.	level=basic
++DM_FPS	choice	0=อัตโนมัติ,30=30 FPS,60=60 FPS	0	platform:ios&gfxapi:nvn	Game	จำกัดเฟรมเรต	เลือกเพดานเฟรมที่แสดง ฉากที่เกมกำหนดไว้ที่ 30 FPS จะคงจังหวะเดิม	level=basic
+ DM_DISPLAY_RES	choice	auto=อัตโนมัติ,720=720p,1080=1080p,1440=1440p,2160=4K	auto	vi-res	Game	ความละเอียดเมื่อออกทีวี	Higher renders more pixels: slower and warmer.	needs=DM_OPMODE=1
+ DM_PRESENT_UPSCALE	choice	off=มาตรฐาน,metalfx=MetalFX	off	always	Game	การขยายภาพ	Uses more GPU time and can increase heat.
+ DM_UPSCALER	choice	game=ตามเกม,metalfx=MetalFX	game	DM_GAME_UPSCALER_N!=0	Game	ระบบขยายภาพของเกม
+diff --git a/dm/gfx/gl/hle_gl.m b/dm/gfx/gl/hle_gl.m
+index 3faa971..b5b5956 100644
+--- a/dm/gfx/gl/hle_gl.m
++++ b/dm/gfx/gl/hle_gl.m
+@@ -729,7 +729,7 @@ static id<MTLTexture> win_color_attachment(void) {
+ // fmt: index into g_fmt. A swizzle only where Metal's default differs from GL's: Metal reads a channel a format lacks as 0 (alpha 1), as GL does, so only the luminance /
+ // alpha formats and DXT1 without alpha have one (Metal refuses a swizzle on a render target, and GL cannot render into those). Conversions on upload: CV_COPY (the bytes as given), CV_RGB8 (RGB → RGBA), CV_EXPAND_RG (RED/RG → RGBA), CV_565 / CV_4444 / CV_5551 (16-bit packed → RGBA8), CV_INDEX (8-bit colour
+ // indices through the glColorTable palette). bw / bh: block size of a compressed format, bytes: per texel or per block
+-enum { CV_COPY, CV_RGB8, CV_565, CV_4444, CV_5551, CV_INDEX, CV_SWAP_RB, CV_NONE, CV_EXPAND_RG };
++enum { CV_COPY, CV_RGB8, CV_565, CV_4444, CV_5551, CV_INDEX, CV_SWAP_RB, CV_NONE, CV_EXPAND_RG, CV_LEGACY_RGBA8, CV_TYPED_COLOR };
+ enum { K_COL, K_DEPTH, K_DS, K_BLOCK };
+ typedef struct { MTLPixelFormat pf; uint8_t bytes, bw, bh, kind; MTLTextureSwizzleChannels swz; const char *name; } fmt_t;
+ #define SWZ(r, g, b, a) {MTLTextureSwizzle##r, MTLTextureSwizzle##g, MTLTextureSwizzle##b, MTLTextureSwizzle##a}
+@@ -793,7 +793,9 @@ static int fmt_pick(GLint ifmt, GLenum format, GLenum type, int *cv) {
+         case GL_LUMINANCE: case 1: return F_L8;
+         case GL_ALPHA: return F_A8;
+         case GL_LUMINANCE_ALPHA: case 2: return F_LA8;
+-        case GL_RGBA16F: if (fl && !rg) { *cv = CV_NONE; } return F_RGBA16F;
++        case GL_RGBA16F:
++            if (fl && !rg && format != GL_RGB && format != GL_RGBA && format != GL_BGRA) *cv = CV_NONE;
++            return F_RGBA16F;
+         case GL_RGBA32F: return F_RGBA32F;
+         case GL_R16F: return F_R16F;
+         case GL_RG16F: return F_RG16F;
+@@ -871,6 +873,16 @@ static void *pixels_convert(const void *src, uint32_t w, uint32_t h, GLenum form
+         ((type >= GL_BYTE && type <= GL_FLOAT) || type == GL_HALF_FLOAT) &&
+         (f == F_RGBA8 || f == F_SRGBA8 || f == F_RGBA16 || f == F_RGBA16F || f == F_RGBA32F))
+         cv = CV_EXPAND_RG;
++    if (cv == CV_COPY && type == GL_UNSIGNED_BYTE && (f == F_RGBA8 || f == F_SRGBA8 || f == F_BGRA8)) {
++        if (format == GL_ALPHA || format == GL_LUMINANCE || format == GL_LUMINANCE_ALPHA)
++            cv = CV_LEGACY_RGBA8;
++        else if (format == GL_RGB && f == F_SRGBA8)
++            cv = CV_RGB8;
++    }
++    // Sized RGBA16F uploads need numeric conversion from float, including subimage updates.
++    if (cv == CV_COPY && f == F_RGBA16F && type == GL_FLOAT &&
++        (format == GL_RGB || format == GL_RGBA || format == GL_BGRA))
++        cv = CV_TYPED_COLOR;
+     const uint8_t *source = src;
+     // GL_UNPACK_SWAP_BYTES: each 2- or 4-byte element of the source in the other byte order (DOOM 3's light images are RGB565 stored big-endian), swapped into a copy
+     // of the rows as given, each row without its alignment padding
+@@ -887,6 +899,15 @@ static void *pixels_convert(const void *src, uint32_t w, uint32_t h, GLenum form
+             case CV_COPY: memcpy(d, s, umin((uint32_t)dp, (uint32_t)((size_t)w * comps * tbytes))); break;
+             case CV_SWAP_RB: for (uint32_t x = 0; x < w; x++) { d[4 * x] = s[4 * x + 2]; d[4 * x + 1] = s[4 * x + 1]; d[4 * x + 2] = s[4 * x]; d[4 * x + 3] = s[4 * x + 3]; } break;
+             case CV_RGB8: for (uint32_t x = 0; x < w; x++) { d[4 * x] = s[3 * x]; d[4 * x + 1] = s[3 * x + 1]; d[4 * x + 2] = s[3 * x + 2]; d[4 * x + 3] = 255; } break;
++            case CV_LEGACY_RGBA8:
++                for (uint32_t x = 0; x < w; x++) {
++                    const uint8_t *pixel = s + (size_t)x * comps;
++                    uint8_t luminance = format == GL_ALPHA ? 0 : pixel[0];
++                    d[4 * x] = d[4 * x + 1] = d[4 * x + 2] = luminance;
++                    d[4 * x + 3] = format == GL_LUMINANCE ? 255 : pixel[comps - 1];
++                }
++                break;
++            case CV_TYPED_COLOR:
+             case CV_EXPAND_RG:
+                 if (type == GL_UNSIGNED_BYTE && (f == F_RGBA8 || f == F_SRGBA8)) {
+                     for (uint32_t x = 0; x < w; x++) {
+@@ -2999,17 +3020,19 @@ static void teximg_impl(const teximg_args *a) {
+                 uint32_t lw = umax(1, t->w >> a->level), lh = umax(1, t->h >> a->level);
+                 if ((uint64_t)a->x + (uint64_t)a->w > lw || (uint64_t)a->y + (uint64_t)a->h > lh) { gl_error(GL_INVALID_VALUE); return; }
+                 if (!a->w || !a->h) return;
+-            } else if (!t || t->fmt < 0 || a->level < 0 || a->w <= 0 || a->h <= 0) return;
++            } else if (!t || t->fmt < 0 || a->w <= 0 || a->h <= 0) return;
++            else if (a->level < 0 || a->level >= MAXLV || a->x < 0 || a->y < 0) { gl_error(GL_INVALID_VALUE); return; }
+             int f = t->fmt, cv = sub_cv(f, a->format, a->type);   // the data is converted to the texture's format
+             const void *src = a->pixels;
+             size_t need = unpack_layout(a->w, a->h, a->format, a->type, f, cv, NULL, NULL, NULL);
+             if (!unpack_resolve(a->pixels, need, &src)) return;
+             size_t pitch; void *conv = pixels_convert(src, a->w, a->h, a->format, a->type, f, cv, &pitch);
+             if (!t->made) {   // into a level not made yet: patch the pending copy
+-                level_t *l = &t->pend[face][a->level < MAXLV ? a->level : 0];
+-                if (l->data && a->x + a->w <= (GLint)l->w && a->y + a->h <= (GLint)l->h && g_fmt[f].kind != K_BLOCK)
++                level_t *l = &t->pend[face][a->level];
++                if (l->size && (uint64_t)a->x + a->w <= l->w && (uint64_t)a->y + a->h <= l->h && g_fmt[f].kind != K_BLOCK) {
++                    if (!l->data) l->data = zalloc(l->size);
+                     for (GLsizei r = 0; r < a->h; r++) memcpy((uint8_t *)l->data + (a->y + r) * l->pitch + (size_t)a->x * g_fmt[f].bytes, (uint8_t *)conv + r * pitch, (size_t)a->w * g_fmt[f].bytes);
+-                else tex_make(t, 0);
++                } else tex_make(t, 0);
+             }
+             if (t->made && t->tex && a->level < t->levels) tex_write(t, face, a->level, a->x, a->y, 0, a->w, a->h, conv, pitch);
+             free(conv);
+diff --git a/dm/gfx/nvn/nvn_mtl.m b/dm/gfx/nvn/nvn_mtl.m
+index 4bac31e..376443d 100644
+--- a/dm/gfx/nvn/nvn_mtl.m
++++ b/dm/gfx/nvn/nvn_mtl.m
+@@ -26311,6 +26311,15 @@ static int b2tq_find_clean(const p_copy_b2t *c, size_t bytes, __strong id<MTLBuf
+     *out_off = e->off;
+     return 1;
+ }
++// Keep guest storage in its original format even when Metal samples a converted texture.
++static void finish_b2t(const p_copy_b2t *c, id<MTLTexture> t, unsigned level, unsigned layer0,
++                       int is3d, int nz, const tex_t *pair, uint64_t src, size_t row, size_t img) {
++    unsigned slice = (unsigned)c->r.zoffset;
++    gsb_store_buf(c->tex, level, is3d ? slice : layer0 + slice, (unsigned)nz, &c->r, src, row, img);
++    if (pair) bcp_after_to(c->tex, pair, level, layer0 + slice, &c->r);
++    if (level == 0) ua_note_write(c->tex, t, 0, 0);
++}
++
+ static void copy_b2t(const p_copy_b2t *c, uint32_t size) {
+     if (!c->tex) return;
+     id<MTLTexture> t = tex_mtl_all(c->tex); sparse_gpu_wrote(c->tex); tu_wrote(t);
+@@ -26354,8 +26363,10 @@ static void copy_b2t(const p_copy_b2t *c, uint32_t size) {
+         for (int z = 0; z < nz; z++) nvn_bc2astc((uint32_t)c->tex->d.format, src + mo + z * img, row, c->r.width, c->r.height, (uint8_t *)tb.contents + z * aimg, ap);
+         res_add(tb);
+         id<MTL4ComputeCommandEncoder> b = blit();
+-        for (int z = 0; z < nz; z++) enc_b_copy_buffer_texture(b, tb, z * aimg, ap, aimg, MTLSizeMake(c->r.width, c->r.height, 1), t, layer0 + c->r.zoffset + z, level, MTLOriginMake(c->r.xoffset, c->r.yoffset, 0));
++        if (is3d) enc_b_copy_buffer_texture(b, tb, 0, ap, aimg, MTLSizeMake(c->r.width, c->r.height, nz), t, 0, level, MTLOriginMake(c->r.xoffset, c->r.yoffset, c->r.zoffset));
++        else for (int z = 0; z < nz; z++) enc_b_copy_buffer_texture(b, tb, z * aimg, ap, aimg, MTLSizeMake(c->r.width, c->r.height, 1), t, layer0 + c->r.zoffset + z, level, MTLOriginMake(c->r.xoffset, c->r.yoffset, 0));
+         defer_obj_release(tb);
++        finish_b2t(c, t, level, layer0, is3d, nz, paired ? &pair : NULL, sb.gpuAddress + mo, row, img);
+         return;
+     }
+     if (bc_unpack(c->tex->d.format, &upf, &ubpp)) {   // No BC: the compressed blocks in the source are decompressed on the CPU into a temporary buffer, then copied pixel-wise into the decompressed-format texture
+@@ -26369,6 +26380,7 @@ static void copy_b2t(const p_copy_b2t *c, uint32_t size) {
+         if (is3d) enc_b_copy_buffer_texture(b, tb, 0, up, uimg, MTLSizeMake(c->r.width, c->r.height, nz), t, 0, level, MTLOriginMake(c->r.xoffset, c->r.yoffset, c->r.zoffset));
+         else for (int z = 0; z < nz; z++) enc_b_copy_buffer_texture(b, tb, z * uimg, up, uimg, MTLSizeMake(c->r.width, c->r.height, 1), t, layer0 + c->r.zoffset + z, level, MTLOriginMake(c->r.xoffset, c->r.yoffset, 0));
+         defer_obj_release(tb);   // Release after this submit has finished running (and remove from residency)
++        finish_b2t(c, t, level, layer0, is3d, nz, paired ? &pair : NULL, sb.gpuAddress + mo, row, img);
+         return;
+     }
+     // upstream's alignment staging (3fa4e26e) comes after our no-BC paths: they read the source on the CPU and return, and a GPU-staged copy would not be written yet
+@@ -26415,12 +26427,7 @@ static void copy_b2t(const p_copy_b2t *c, uint32_t size) {
+     else
+         for (int z = 0; z < nz; z++)
+             enc_b_copy_buffer_texture(b, sb, mo + (size_t)z * img, row, 0, MTLSizeMake(c->r.width, c->r.height, 1), t, layer0 + c->r.zoffset + z, level, MTLOriginMake(c->r.xoffset, c->r.yoffset, 0));
+-    // The copy writes the texture's storage too, as the hardware's does, when the CPU can read it: stored on the GPU after it, from the same source bytes (gsb_store_buf). Yoshi's Crafted
+-    // World's texture streamer (Unreal's RHIAsyncReallocateTexture2D) copies resident levels on the GPU into a texture it fills from the CPU, uploaded from its storage; Star Fox streams
+-    // BC7 arrays a level of a layer per copy; LEGO Star Wars: The Skywalker Saga fills BC6H volumes a slice per copy and moves them by copying their storage (GitHub #1856)
+-    gsb_store_buf(c->tex, level, is3d ? (unsigned)c->r.zoffset : layer0 + (unsigned)c->r.zoffset, (unsigned)nz, &c->r, gsrc, grow, gimg);
+-    if (paired) bcp_after_to(c->tex, &pair, level, layer0 + (unsigned)c->r.zoffset, &c->r);
+-    if (level == 0) ua_note_write(c->tex, t, 0, 0);
++    finish_b2t(c, t, level, layer0, is3d, nz, paired ? &pair : NULL, gsrc, grow, gimg);
+ }
+ 
+ // No BC + Legacy Device Pack: the game copies textures from files (already ASTC 4x4) whole into a BC3 texture array it creates itself (created as RGBA8 when there is no BC). On Switch the two formats have the same block size and
+@@ -28334,7 +28341,12 @@ void mtl_fps_set(int v) {   // 0 = auto, 30 / 60 = pinned; any thread
+     int old = mtl_fps_user(); atomic_store(&g_fps_user, v);
+     if (old != v) MLOG("frame rate switch: %s → %s (frame %llu)", old ? (old == 30 ? "30 fps" : "60 fps") : "Auto", v ? (v == 30 ? "30 fps" : "60 fps") : "Auto", (unsigned long long)atomic_load(&g_cur_frame));
+ }
+-int mtl_fps_target(void) { int u = mtl_fps_user(); if (u > 0) return u; int g = nvn_game_fps(); return g == 30 || g == 40 || g == 120 ? g : 60; }
++int mtl_fps_target(void) {
++    int cap = mtl_fps_user();
++    int hz = nvn_game_fps();
++    int native = hz == 30 || hz == 40 || hz == 120 ? hz : 60;
++    return cap > 0 && cap < native ? cap : native;
++}
+ // Hand a submission to the GPU in segments (DM_NVN_CUT=draw count, 0 = off; default 64): when the game holds back the next frame's submit until this frame's GPU work is done (The Legend of Zelda: Breath of the Wild: the main thread's nvnSyncWait on the fence of the frame just submitted),
+ // the GPU sits idle for the milliseconds the host spends translating inside the submit (in the shrine each frame is GPU 13 ms + translation 7 ms back to back). Each time this many draws have accumulated, the command buffer encoded so far is committed between two passes: the GPU runs the earlier passes while the CPU translates the later ones.
+ // Cut only when no encoder is open and no pass is deferred / merged / hoisted; commit this batch's uploads first (later draws use them). The fence signal and completion work stay on the last segment only: the queue executes in commit order and every encoder starts with a queue barrier
+@@ -31092,7 +31104,7 @@ static void link_sync(void) {   // Called every frame by the game's present thre
+     pthread_mutex_unlock(&g_pq_mu);
+     int tgt = mtl_fps_target();
+     int vrr120 = link_vrr_120();
+-    if (!g_present_link_env && want && tgt == 30 && !vrr120 && link_30hz() && !fg_on()) want = 3;   // 30 Hz power-saving mode when the link rate is automatic (not with frame generation, which shows a frame on every 60 Hz tick)
++    if (!g_present_link_env && want && tgt == 30 && !vrr120 && (mtl_fps_user() == 30 || link_30hz()) && !fg_on()) want = 3;   // 30 Hz power-saving mode when the link rate is automatic (not with frame generation, which shows a frame on every 60 Hz tick)
+     if (!g_present_link_env && want && tgt == 40) want = 2;   // 40 fps needs the 120 Hz link (3 ticks = 25 ms) when the link rate is automatic
+     if (want) front_screen_match(want == 3 ? 30 : want == 2 ? 120 : 60);   // the game's rate: a variable-refresh screen goes to a fixed-rate mode at a multiple where it has one
+     static int vrr_was; int vrr = want == 1 && vrr120;   // variable-refresh fullscreen that kept its mode: the 120 Hz link paces 60 and 30 fps (link_vrr_120)
+diff --git a/dm/gfx/tests/t_gl_imports.m b/dm/gfx/tests/t_gl_imports.m
+index bf79d76..bc41aae 100644
+--- a/dm/gfx/tests/t_gl_imports.m
++++ b/dm/gfx/tests/t_gl_imports.m
+@@ -1775,6 +1775,22 @@ static void test_rg_texture_uploads(void) {
+     h_glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+     h_glDeleteTextures(1, &name);
+ 
++    // A sparse glyph atlas may receive its first glyph before the other mip levels are defined.
++    h_glGenTextures(1, &name);
++    h_glBindTexture(GL_TEXTURE_2D, name);
++    h_glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 2, 2, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
++    const uint8_t mask[] = {128, 0, 0, 0, 255};
++    h_glTexSubImage2D(GL_TEXTURE_2D, 0, 1, 0, 1, 2, GL_ALPHA, GL_UNSIGNED_BYTE, mask);
++    level = &tex_of(name)->pend[0][0];
++    const uint8_t glyph[] = {0,0,0,0, 0,0,0,128, 0,0,0,0, 0,0,0,255};
++    assert(level->data && level->pitch == 8 && !memcmp(level->data, glyph, sizeof glyph));
++    const uint8_t la[] = {42, 96};
++    h_glTexImage2D(GL_TEXTURE_2D, 1, GL_RGBA8, 1, 1, 0, GL_LUMINANCE_ALPHA, GL_UNSIGNED_BYTE, la);
++    level = &tex_of(name)->pend[0][1];
++    const uint8_t grey[] = {42,42,42,96};
++    assert(level->data && !memcmp(level->data, grey, sizeof grey));
++    h_glDeleteTextures(1, &name);
++
+     const float float_rg[] = {0.25f, 0.75f};
+     const uint8_t rgba8[] = {64, 191, 0, 255};
+     const float rgba32f[] = {0.25f, 0.75f, 0, 1};
+@@ -1789,6 +1805,18 @@ static void test_rg_texture_uploads(void) {
+     memcpy(uploaded, level->data, sizeof uploaded);
+     for (int i = 0; i < 4; i++) assert(uploaded[i] == rgba32f[i]);
+     h_glDeleteTextures(1, &name);
++    h_glGenTextures(1, &name);
++    h_glBindTexture(GL_TEXTURE_2D, name);
++    const float hdr[] = {2.0f, -0.5f, 0.25f, 0.0f, 0.0f, 1.0f, 0.5f, 1.0f};
++    const _Float16 first[] = {2, -0.5, 0.25, 0, 0, 1, 0.5, 1};
++    h_glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA16F, 2, 1, 0, GL_RGBA, GL_FLOAT, hdr);
++    level = &tex_of(name)->pend[0][0];
++    assert(level->pitch == sizeof first && !memcmp(level->data, first, sizeof first));
++    const float rgb[] = {4, 0.25, -1};
++    const _Float16 updated[] = {2, -0.5, 0.25, 0, 4, 0.25, -1, 1};
++    h_glTexSubImage2D(GL_TEXTURE_2D, 0, 1, 0, 1, 1, GL_RGB, GL_FLOAT, rgb);
++    assert(!memcmp(level->data, updated, sizeof updated));
++    h_glDeleteTextures(1, &name);
+     puts("GL texture uploads: RED/RG expansion, typed components, row length and byte swapping: OK");
+ }
+ 
+diff --git a/dm/ios/Sources/front_ios.m b/dm/ios/Sources/front_ios.m
+index 5cfeac4..809f22f 100644
+--- a/dm/ios/Sources/front_ios.m
++++ b/dm/ios/Sources/front_ios.m
+@@ -366,8 +366,16 @@ void front_picture_shape(int w, int h) {   // front.h: the views take the presen
+ // The settings the in-game menu offers (GameMenu.swift, from the gamepad's menu button), each taking effect while the game runs; the launcher's other settings need the next start.
+ // value NULL: only whether env is one of them; otherwise apply it (GameMenu.swift has saved it and put it in the environment). Console mode changes as on a Switch put in or taken out of its
+ // dock (the operation mode change notification); while a TV shows the picture the game stays docked, and the choice applies when the TV is unplugged
++void mtl_fps_set(int v);
+ bool dm_setting_live(const char *env, const char *value) {
+     if (!env || !g_root.game) return false;
++    if (!strcmp(env, "DM_FPS")) {
++        if (value) {
++            if (strcmp(value, "0") && strcmp(value, "30") && strcmp(value, "60")) return false;
++            mtl_fps_set(atoi(value));
++        }
++        return true;
++    }
+     if (!strcmp(env, "DM_NARUTO_OUTPUT")) {
+         if (value) [g_root.game setNeedsLayout];
+         return true;
+diff --git a/dm/ios/tests/test_ipa_unsigned.py b/dm/ios/tests/test_ipa_unsigned.py
+index 7a86af8..33838a3 100644
+--- a/dm/ios/tests/test_ipa_unsigned.py
++++ b/dm/ios/tests/test_ipa_unsigned.py
+@@ -88,6 +88,8 @@ class UnsignedIpaTests(unittest.TestCase):
+             cases = [
+                 ('out_gl.ipa', {'GD': str(profile)}, True),
+                 ('out_no_capture.ipa', {'GD': str(empty_profile)}, False),
++                ('out_derived_gl.ipa', {'GD': str(empty_profile), 'DM_NARUTO_GL_PROFILE': GAME}, True),
++                ('out_other_program.ipa', {'GD': str(empty_profile), 'DM_NARUTO_GL_PROFILE': 'another'}, False),
+                 ('out_vk.ipa', {'GFXAPI': 'vulkan', 'GD': str(profile)}, False),
+             ]
+             for ipa_name, extra, expect_gl in cases:
+diff --git a/dm/ios/tools/build_ipa.sh b/dm/ios/tools/build_ipa.sh
+index 75bd23c..2dcb2e0 100755
+--- a/dm/ios/tools/build_ipa.sh
++++ b/dm/ios/tools/build_ipa.sh
+@@ -97,8 +97,8 @@ else [ -n "$V" ] && lib_has "$MSL_IOS/b-$V" || die "no iOS shader libraries $MSL
+   printf '%s\n' "$STAMP" | grep -qxF "$(printf 'game\t%s' "$GAME")" && printf '%s\n' "$STAMP" | grep -qxF "$(printf 'inputs\t%s' "$IN")" ||
+     die "the iOS shader libraries $MSL_IOS/b-$V are not a full build from this profile's current tables (inputs $IN; their stamp: $([ -n "$STAMP" ] && printf '%s\n' "$STAMP" | grep -v '^#' | tr '\n\t' '  ' || echo none)): build them again (IOSOUT=$MSL_IOS dmsh_build.py ...)"
+   head -1 "$GD/c1_full.tsv" 2> /dev/null | grep -Eq "^# chain b-$V inputs $IN( |$)" || die "$GD/c1_full.tsv is missing or not made from these libraries (chain $V, inputs $IN): a full dmsh_build.py run makes it and cb_extent.tsv"; fi
+-if [ "$GFXAPI" = nvn ] && [ -s "$GD/gl_capture.tsv" ]; then
+-  [ -f "$MSL_IOS/gl/gl_shaders.metallib" ] && [ -f "$MSL_IOS/gl/gl_shaders.tsv" ] || die "no supplemental GL shader library and table at $MSL_IOS/gl"
++if [ "$GFXAPI" = nvn ] && { [ -s "$GD/gl_capture.tsv" ] || [ "$GAME" = "${DM_NARUTO_GL_PROFILE:-}" ]; }; then
++  [ -s "$MSL_IOS/gl/gl_shaders.metallib" ] && [ -s "$MSL_IOS/gl/gl_shaders.tsv" ] || die "no supplemental GL shader library and table at $MSL_IOS/gl"
+ fi
+ }
+ check_program
+@@ -300,7 +300,7 @@ if [ -n "${PROGRAMS_TSV:-}" ]; then   # each program's shader libraries, RomFS,
+   while IFS= read -r row; do prog_set "$row"; SKIP+=(--skip "$P/p$PN")
+     if [ -f "$ROMFS" ]; then MAPS+=("$P/p$PN/romfs.img=$ROMFS"); else MAPS+=("$P/p$PN/romfs=$ROMFS"); fi
+     if [ "$MSLDIR" != none ]; then MAPS+=("$P/msl/p$PN/$MSLDIR=$MSL_IOS/$MSLDIR"); fi
+-    if [ "$GFXAPI" = nvn ] && [ -s "$GD/gl_capture.tsv" ]; then MAPS+=("$P/msl/p$PN/gl=$MSL_IOS/gl"); fi
++    if [ "$GFXAPI" = nvn ] && { [ -s "$GD/gl_capture.tsv" ] || [ "$GAME" = "${DM_NARUTO_GL_PROFILE:-}" ]; }; then MAPS+=("$P/msl/p$PN/gl=$MSL_IOS/gl"); fi
+     if [ -d "$(dirname "$ROMFS")/html" ]; then MAPS+=("$P/p$PN/html=$(dirname "$ROMFS")/html"); fi
+     if [ -d "$(dirname "$ROMFS")/jit" ]; then MAPS+=("$P/p$PN/jit=$(dirname "$ROMFS")/jit"); t "program $PN: nn::jit image $(dirname "$ROMFS")/jit"; fi   # beside its RomFS (loader.c dm_jit_serve_dir)
+     if [ -d "$(dirname "$ROMFS")/romfs_programs" ]; then MAPS+=("$P/p$PN/romfs_programs=$(dirname "$ROMFS")/romfs_programs"); fi   # the other programs' RomFS (hle_fs.c MountRom by program index)
+@@ -320,7 +320,7 @@ if [ -n "$AOC" ] && [ -d "$AOC" ]; then MAPS+=("$P/aoc=$AOC"); t "add-on content
+ if [ -n "${PSO:-}" ]; then MAPS+=("$P/pso=$PSO"); fi
+ if [ "$MSLDIR" != none ]; then MAPS+=("$P/msl/$MSLDIR=$MSL_IOS/$MSLDIR"); fi
+ MAPS+=("$P=$APP")
+-if [ "$GFXAPI" = nvn ] && [ -s "$GD/gl_capture.tsv" ]; then MAPS+=("$P/msl/gl=$MSL_IOS/gl"); fi
++if [ "$GFXAPI" = nvn ] && { [ -s "$GD/gl_capture.tsv" ] || [ "$GAME" = "${DM_NARUTO_GL_PROFILE:-}" ]; }; then MAPS+=("$P/msl/gl=$MSL_IOS/gl"); fi
+   if [ -d "$(dirname "$ROMFS")/html" ]; then MAPS+=("$P/html=$(dirname "$ROMFS")/html"); t "offline HTML pages: $(dirname "$ROMFS")/html"; fi   # beside its RomFS, where the host finds them (hle_web.c)
+   if [ -d "$(dirname "$ROMFS")/jit" ]; then MAPS+=("$P/jit=$(dirname "$ROMFS")/jit"); t "nn::jit image: $(dirname "$ROMFS")/jit"; fi
+   # the RomFS of the application's other programs (scripts/pack_nup.py: a Switch 2 Edition's Switch 1 program), which the game mounts by program index; in the app also with DM_COPY_ROMFS=NO (main.m)
+diff --git a/dm/tools/patch_nso.py b/dm/tools/patch_nso.py
+index d3b9967..3cc00f5 100644
+--- a/dm/tools/patch_nso.py
++++ b/dm/tools/patch_nso.py
+@@ -203,6 +203,11 @@ if NAME == 'main' and BUILD_ID not in PATCHES['FRAME_STEP']:
+ # Ordinary matched stubs do not declare a frame step. Keep their FPS dependency
+ # separate: finding the engine interval alone does not prove every consumer scales.
+ STUB_RULES = PATCHES['MATCH_STUBS'].get(os.path.basename(os.environ.get('DM_GAME', '').rstrip('/')), {}).get(NAME, [])
++# These Storm 4 releases share the display/input matcher. It checks four
++# function fingerprints and the original instructions before changing cadence.
++storm_profile = os.path.basename(os.environ.get('DM_GAME', '').rstrip('/'))
++if NAME == 'main' and storm_profile in ('01006CF00CF60000', '010084D00CF5E000') and not STUB_RULES:
++    STUB_RULES = PATCHES['MATCH_STUBS']['01003F800CF5C000']['main']
+ assert all(isinstance(r.get('fps_required', False), bool) for r in STUB_RULES), 'fps_required must be a bool'
+ NATIVE_FPS_BLOCKED = any(r.get('fps_required', False) for r in STUB_RULES)
+ STUB_MATCH = None
+diff --git a/dm/tools/tests/test_nsp_incremental.py b/dm/tools/tests/test_nsp_incremental.py
+index ba0a7c1..d0050d8 100644
+--- a/dm/tools/tests/test_nsp_incremental.py
++++ b/dm/tools/tests/test_nsp_incremental.py
+@@ -1416,6 +1416,51 @@ class LayerShaders(Base):
+                             self.assertEqual(len(runs), before + int(own))
+                             go(); self.assertEqual(len(runs), before + int(own))
+ 
++    def test_naruto_draw_shader_outputs(self):
++        profile = game.Game(self.src)
++        table = self.src / 'shader_map.tsv'
++        vertex, pixel = '0123456789abcdef', 'fedcba9876543210'
++        table.write_text(f'game.bin\t0\tvertex\t{vertex}\tmat\n'
++                         f'game.bin\t1\tpixel\t{pixel}\tmat\n')
++        files = {key + suffix: b'test' for key in (vertex, pixel) for suffix in ('_b.metallib', '_b.json')}
++        lib = self.tmp / 'libraries'
++        lib.mkdir()
++        for name, data in files.items():
++            (lib / name).write_bytes(data)
++        nsp.verify_naruto_draw_shaders(profile, lib)
++        (lib / (pixel + '_b.metallib')).unlink()
++        with self.assertRaisesRegex(nsp.BuildError, pixel):
++            nsp.verify_naruto_draw_shaders(profile, lib)
++        files[vertex + '_b.json'] = b''
++        image = str(lib) + '.img'
++        nsp.shader_lib.write(files, image)
++        with self.assertRaisesRegex(nsp.BuildError, vertex):
++            nsp.verify_naruto_draw_shaders(profile, lib)
++        files[vertex + '_b.json'] = b'{}'
++        nsp.shader_lib.write(files, image)
++        nsp.verify_naruto_draw_shaders(profile, lib)
++        table.write_text('# empty map\n')
++        with self.assertRaisesRegex(nsp.BuildError, 'shader map'):
++            nsp.verify_naruto_draw_shaders(profile, lib)
++
++    def test_naruto_capture_requires_each_translated_stage(self):
++        capture = self.tmp / 'capture'
++        capture.mkdir()
++        key = '0123456789abcdef'
++        for stage in ('vert', 'frag'):
++            (capture / f'{key}.{stage}').touch()
++        output = self.tmp / 'ios'
++        table = output / 'gl/gl_shaders.tsv'
++        table.parent.mkdir(parents=True)
++        with self.assertRaises(nsp.BuildError):
++            nsp.verify_naruto_gl_capture(capture, output)
++        table.write_text(f'# GL shader ABI 3\n{key}\tvert\tr:-1:0\tmain#0\n')
++        with self.assertRaisesRegex(nsp.BuildError, key + r'\.frag'):
++            nsp.verify_naruto_gl_capture(capture, output)
++        with table.open('a') as stream:
++            stream.write(f'{key}\tfrag\tr:-1:0\tmain#1\n')
++        nsp.verify_naruto_gl_capture(capture, output)
++
+     def test_gl_table_only_main_detects_missing_romfs_shaders(self):
+         tsv = self.tmp / 'gl_shaders.tsv'
+         self.assertFalse(nsp.gl_table_only_main(tsv))
+diff --git a/scripts/build_ipa_from_nsp.py b/scripts/build_ipa_from_nsp.py
+index d11a97b..c058795 100755
+--- a/scripts/build_ipa_from_nsp.py
++++ b/scripts/build_ipa_from_nsp.py
+@@ -2015,12 +2015,15 @@ def patch_files(repo, exe_dir, mods, game_id=None):
+     its MATCH_CUTS are SDK-wide and apply to builds it does not name, as engine_patches.py's (engine-wide) do. The patches.py of profiles in DM_GAMES_DIR (a provisional profile's) count too, as patch_nso.py loads them"""
+     ids = {build_id(exe_dir / m) for m in mods}
+     selected = Path(game_id).name if game_id else None
++    matching_profiles = {selected}
++    if selected in ('01006CF00CF60000', '010084D00CF5E000'):
++        matching_profiles.add('01003F800CF5C000')
+     extra = [p for d in os.environ.get('DM_GAMES_DIR', '').split(os.pathsep) if d for p in sorted(Path(d).glob('*/patches.py'))]
+     shared = [repo / 'dm/tools/sdk_patches.py', repo / 'dm/tools/engine_patches.py']   # their MATCH_CUTS apply to every game's module of a kind
+     files = {}
+     for p in shared + sorted((repo / 'dm/games').glob('*/patches.py')) + extra: files.setdefault(p.resolve(), p)
+     return [p for p in files.values()
+-            if p in shared or p.parent.name == selected or any(i in p.read_text(errors='replace') for i in ids)]
++            if p in shared or p.parent.name in matching_profiles or any(i in p.read_text(errors='replace') for i in ids)]
+ 
+ 
+ def _nrr_files(romfs):
+@@ -2517,6 +2520,43 @@ def capture_done(d, api):   # keys of the whole files in a capture folder
+     return {k for k in map(CAPTURES[api]['key'], names) if k}
+ 
+ 
++def verify_naruto_draw_shaders(game, library):
++    """Check the iPhone's translated drawing stages, also on shader cache hits."""
++    view = shader_lib.view(library)
++    stages = set()
++    missing = set()
++    for row in game.table('shader_map.tsv').read_text().splitlines():
++        fields = row.split('\t')
++        if len(fields) < 5 or not fields[0].endswith('.bin') or fields[2] not in ('pixel', 'vertex'):
++            continue
++        stage, key = fields[2:4]
++        stages.add(stage)
++        for suffix in ('_b.metallib', '_b.json'):
++            asset = view / (key + suffix)
++            if not asset.is_file() or not asset.stat().st_size:
++                missing.add(f'{stage} {asset.name}')
++    if stages != {'pixel', 'vertex'}:
++        raise BuildError('Naruto iOS shader map lacks a vertex or pixel stage')
++    if missing:
++        raise BuildError('Missing Naruto iOS draw shader outputs: ' + ', '.join(sorted(missing)))
++
++
++def verify_naruto_gl_capture(capture, output):
++    expected = capture_done(capture, 'gl')
++    table = Path(output) / 'gl/gl_shaders.tsv'
++    if not table.is_file():
++        raise BuildError(f'Missing translated Naruto UI shader table: {table}')
++    translated = set()
++    for row in table.read_text().splitlines():
++        fields = row.split('\t')
++        if len(fields) >= 4 and not row.startswith('#'):
++            translated.add(f'{fields[0]}.{fields[1]}')
++    missing = sorted(expected - translated)
++    if missing:
++        raise BuildError(f'{len(missing)} captured Naruto UI shader stages missing from {table}: '
++                         + ', '.join(missing[:8]) + '. See gl_shaders.log')
++
++
+ def gl_table_only_main(tsv):
+     """True when gl_shaders.tsv exists and every translated row came from main's embedded strings (no RomFS or capture path)."""
+     p = Path(tsv)
+@@ -4409,7 +4449,8 @@ def _main(args, cleanup):
+     glslc = gfx == 'nvn' and src['glslc_capture'][0]   # shaders the game compiles at run time, captured in the Mac host (capture_glslc)
+     vkcap = gfx == 'vulkan' and (src['vk_capture'][0] or bool(vk_want))   # SPIR-V shaders the game generates at run time, captured in the Mac host (capture_shaders)
+     glcap = gfx == 'gl' and not src.get('gl_fixed', (False,))[0] and (src['gl_capture'][0] or bool(gl_want))
+-    nvn_gl = gfx == 'nvn' and bool(gl_want)   # NVN presents, with run-time GLSL for a second renderer in the same program
++    naruto_ui = platform == 'ios' and app in (0x01006CF00CF60000, 0x010084D00CF5E000)
++    nvn_gl = gfx == 'nvn' and (bool(gl_want) or naruto_ui)   # NVN presents, with run-time GLSL for a second renderer in the same program
+     uedec = gfx == 'nvn' and src['ue_decode'][0]   # Unreal Engine shaders, Oodle-compressed in the paks' shader code archives, decoded in the Mac host (decode_ue_shaders)
+     if gfx == 'vulkan': say(f'Vulkan game ({src["graphics"][1]}): vk_shaders.py translates the shaders instead of the NVN shader chain')
+     if gfx == 'gl': say(f'OpenGL game ({src["graphics"][1]}): gl_shaders.py translates the shaders instead of the NVN shader chain')
+@@ -4528,11 +4569,21 @@ def _main(args, cleanup):
+         pkey = split_shaders(py, repo, [rfs.source(dirs[v]) for v in sv], [dirs[v] / 'ExeFS/main' for v in sv], sh / 'pkg', env, logs, g, own, oodle, dlc_roms, derive_dlc, derive_compute, glslc_play=play, write_tables=write_tables)
+         if observed_glslc is not None: check_glslc_coverage(observed_glslc, g)
+         seen = seen_keys(g, sh, seen_logs(work, app), seen_lists(work, app)) if seen_shaders else None
++        if nvn_gl and not mac:
++            # The headless GL capture starts the game's NVN renderer on macOS first.
++            build_shaders(py, repo, sh, xlate, env, logs, g, pkey, mac=True)
+         ios = build_shaders(py, repo, sh, xlate, env, logs, g, pkey, mac, seen, None if mac else ios_wants_pulling(g, ios_gpus(gpu_opt, g, default_gpu_opt), prepare_xcode, env))
++        if naruto_ui:
++            verify_naruto_draw_shaders(g, ios / f'b-{chain_of(repo)}')
+         if nvn_gl:
+             mac_out = ios if mac else sh / 'cache'
+             cap = capture_shaders(repo, game, patched, work, env, logs, g, 'gl', msl=mac_out, aoc=aoc)
++            if naruto_ui and {Path(key).suffix for key in capture_done(cap, 'gl')} != {'.vert', '.frag'}:
++                raise BuildError('Naruto UI capture must include both vertex and fragment shaders')
+             build_gl_shaders(py, repo, [cap], sh, env, logs, g, mac=mac, mac_out=mac_out)
++            if naruto_ui:
++                verify_naruto_gl_capture(cap, ios)
++                env = dict(env, DM_NARUTO_GL_PROFILE=g.id)
+     motion = MOTION if args.motion is None else args.motion
+     jit = uses_jit(game / 'ExeFS')
+     if jit and not mac and not mac_pack: capture_jit(py, repo, game, patched, work, env, logs, g)   # the iPhone runs no code made at run time: it serves the plugin's output from an image
