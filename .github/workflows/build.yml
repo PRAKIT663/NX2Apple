@@ -54,6 +54,7 @@ jobs:
           NARUTO_ACTIVATION_SEED=ci-fixture-only-ci-fixture-only-ci-fixture "$RUNNER_TEMP/issuer-test/bin/python" tools/naruto/activation.py header engine/dm/ios/Sources/NarutoIssuer.h
           python3 tools/naruto/prepare.py engine
           cd engine
+          python3 dm/tools/tests/test_nsp_incremental.py LayerShaders.test_naruto_draw_shader_outputs LayerShaders.test_naruto_capture_requires_each_translated_stage
           sdk="$(xcrun --sdk iphoneos --show-sdk-path)"
           flags=(-target arm64-apple-ios26.0 -isysroot "$sdk" -fobjc-arc -fmodules
                  -Idm/host/tests/memory_profile -Idm/ios/Sources -Idm/host)
