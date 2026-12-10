@@ -46,6 +46,7 @@ class Manifest(unittest.TestCase):
         self.app = self.tmp / 'NX2Apple-macOS-arm64.zip'; self.app.write_bytes(b'app bytes')
         self.env = dict(os.environ, **{R.KEY_ENV: self.secret})
         self.old_env = dict(os.environ)
+        os.environ.pop('GITHUB_REPOSITORY', None)
         os.environ[R.KEY_ENV] = self.secret
         self.addCleanup(self.restore)
 
@@ -79,6 +80,11 @@ class Manifest(unittest.TestCase):
         self.assertEqual(m['app'], {'asset': 'NX2Apple-macOS-arm64.zip', 'sha256': hashlib.sha256(b'app bytes').hexdigest(), 'size': 9})
         for a in (m['engine'], m['app']): self.assertRegex(a['sha256'], r'^[0-9a-f]{64}$')   # EngineManifest.isDigest
         self.assertRegex(m['engine_id'], r'^[0-9a-f]{40}-[0-9a-f]{12}$')
+
+    def test_github_actions_uses_the_current_repository_for_release_urls(self):
+        os.environ['GITHUB_REPOSITORY'] = 'example/nx-fork'
+        manifest = json.loads((self.publish() / 'latest.json').read_text())
+        self.assertEqual(manifest['sources'], ['https://github.com/example/nx-fork/releases/download/v0.8.0/'])
 
     def test_the_experimental_channel_has_no_app_and_its_own_source(self):
         out = self.publish(channel='experimental', tag='engine-experimental')
@@ -392,6 +398,7 @@ class ReleaseCandidate(unittest.TestCase):
         self.engine = self.zip('NX2Apple-engine.zip', EID)
         self.app = self.tmp / 'NX2Apple-macOS-arm64.zip'; self.app.write_bytes(b'app bytes')
         self.old_env = dict(os.environ)
+        os.environ.pop('GITHUB_REPOSITORY', None)
         os.environ.pop(R.KEY_ENV, None); os.environ.pop('GITHUB_ACTIONS', None)
         self.addCleanup(self.restore)
 
