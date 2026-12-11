@@ -1,61 +1,49 @@
-name: NxNative - Generic IPA Builder
+name: NxNative - Generic IPA Builder (Smash Ultimate 13.0.5 Thai, encrypted)
 
 on:
   workflow_dispatch:
-    inputs:
-      device:
-        description: "Choose the target device and texture support path"
-        required: true
-        type: choice
-        default: "iPhone 15 or older (BC fallback)"
-        options:
-          - "iPhone 15 or older (BC fallback)"
-          - "iPhone 15 Pro/Pro Max or newer (standard)"
-      profile_id:
-        description: "Optional nxnative profile ID override (leave blank for automatic detection)"
-        required: false
-        type: string
-        default: "0100AD80208A8000"
 
 permissions:
   contents: read
 
 jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check required repository settings without printing values
+        env:
+          ZIP_PASSWORD: ${{ secrets.ARTIFACT_PASSWORD }}
+          PATCH: ${{ secrets.SMASH_PATCH_URL }}
+          BASE: ${{ secrets.SMASH_GAME_URL }}
+          UPDATE: ${{ secrets.SMASH_UPDATE_URL }}
+          KEYS: ${{ secrets.Keys_URL }}
+        run: |
+          set -eu
+          : "${ZIP_PASSWORD:?Missing ARTIFACT_PASSWORD}"
+          : "${PATCH:?Missing SMASH_PATCH_URL}"
+          : "${BASE:?Missing SMASH_GAME_URL}"
+          : "${UPDATE:?Missing SMASH_UPDATE_URL}"
+          : "${KEYS:?Missing Keys_URL}"
   build:
+    needs: check
     runs-on: xcode-27
     timeout-minutes: 360
 
     steps:
       - name: Checkout BC fallback version
-        if: inputs.device == 'iPhone 15 or older (BC fallback)'
         uses: actions/checkout@v4
         with:
-          repository: mianmuhammadse/nxnative
-          ref: no-bc
+          persist-credentials: false
+          repository: mianmuhammadse/nxnative-nobc
+          ref: 38c93740036761ccc3d848739032d92c74ef411f # no-bc
 
-      - name: Checkout standard nxnative version
-        if: inputs.device == 'iPhone 15 Pro/Pro Max or newer (standard)'
+      - name: Check out the Thai patch integration
         uses: actions/checkout@v4
         with:
-          repository: seedds/nxnative
-          ref: main
-
-      - name: Free up disk space on macOS runner
-        run: |
-          sudo rm -rf \
-            /Applications/Xcode.app/Contents/Developer/Platforms/Watch*.platform \
-            /Applications/Xcode.app/Contents/Developer/Platforms/AppleTV*.platform \
-            /Applications/Xcode.app/Contents/Developer/Platforms/XR*.platform \
-            /Library/Developer/CoreSimulator \
-            /Users/runner/Library/Android \
-            /Users/runner/Library/Developer/CoreSimulator \
-            /usr/local/share/dotnet \
-            /Users/runner/.nuget \
-            /Users/runner/.cocoapods \
-            "/Applications/Microsoft Edge.app" \
-            "/Applications/Google Chrome.app" || true
-          brew cleanup -s || true
-          df -h
+          path: smash-integration
+          persist-credentials: false
+          sparse-checkout: tools/apply_smash_thai.py
+          sparse-checkout-cone-mode: false
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -73,13 +61,26 @@ jobs:
           set -euo pipefail
           brew install xcodegen zstd spirv-cross unar glslang
           python -m pip install --upgrade pip
-          python -m pip install lz4 capstone fonttools backports.zstd gdown zbic
+          python -m pip install lz4 "capstone>=5,<6" fonttools backports.zstd gdown zbic
+
+      - name: Check pinned builder, game profile and Apple toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          python scripts/build_ipa_from_nsp.py --help >/dev/null
+          xcrun --sdk iphoneos --show-sdk-path
+          if ! xcrun --sdk iphoneos metal --version >/dev/null 2>&1; then
+            xcodebuild -downloadComponent MetalToolchain
+            xcrun --sdk iphoneos metal --version
+          fi
+          test -s dm/games/01006A800016E000/game.tsv
 
       - name: Download game files and keys
         env:
-          GAME_URL: ${{ secrets.Game_URL }}
-          UPDATE_URL: ${{ secrets.Update_URL }}
-          DLC_URL: ${{ secrets.DLC_URL }}
+          GAME_URL: ${{ secrets.SMASH_GAME_URL }}
+          UPDATE_URL: ${{ secrets.SMASH_UPDATE_URL }}
+          PATCH_URL: ${{ secrets.SMASH_PATCH_URL }}
+          DLC_URL: ""
           KEYS_URL: ${{ secrets.Keys_URL }}
         shell: bash
         run: |
@@ -139,6 +140,8 @@ jobs:
             file "$output"
           }
 
+          : "${UPDATE_URL:?Set SMASH_UPDATE_URL to the 13.0.5 update before running this branch}"
+          download_file "$PATCH_URL" "$WORK/patch.zip"
           download_file "$GAME_URL" "$WORK/game.download"
           download_file "$KEYS_URL" "$WORK/prod.keys"
 
@@ -259,150 +262,24 @@ jobs:
 
           test -s "$WORK/prod.keys"
 
-      - name: Detect game title ID and select shader profile
-        env:
-          PROFILE_OVERRIDE: ${{ inputs.profile_id }}
+      - name: Apply the Thai patch to the updated image during extraction
         shell: bash
         run: |
-          set -euo pipefail
-          GAME_DIR="$RUNNER_TEMP/GameFiles"
-          DETECTED_ID=""
-
-          if [[ -z "${PROFILE_OVERRIDE:-}" ]]; then
-            DETECTED_ID="$(python - "$GAME_DIR" <<'PY'
-          import re
-          import struct
-          import sys
+          set -eu
+          python - <<'PYHOOK'
           from pathlib import Path
-
-          root = Path(sys.argv[1])
-          extensions = {".nsp", ".xci", ".nsz", ".xcz"}
-
-          def pfs0_names(path: Path):
-              try:
-                  with path.open("rb") as f:
-                      header = f.read(16)
-                      if len(header) != 16 or header[:4] != b"PFS0":
-                          return []
-                      count, string_size = struct.unpack_from("<II", header, 4)
-                      if count > 100000 or string_size > 100000000:
-                          return []
-                      entries = f.read(count * 0x18)
-                      strings = f.read(string_size)
-                      if len(entries) != count * 0x18:
-                          return []
-
-                      names = []
-                      for i in range(count):
-                          offset = struct.unpack_from("<I", entries, i * 0x18 + 0x10)[0]
-                          if offset >= len(strings):
-                              continue
-                          end = strings.find(b"\0", offset)
-                          if end >= 0:
-                              names.append(strings[offset:end].decode(errors="replace"))
-                      return names
-              except (OSError, struct.error):
-                  return []
-
-          candidates = set()
-          for path in root.iterdir():
-              if not path.is_file() or path.suffix.lower() not in extensions:
-                  continue
-
-              for name in pfs0_names(path):
-                  match = re.fullmatch(r"([0-9A-Fa-f]{16})[0-9A-Fa-f]{16}\.tik", name)
-                  if match:
-                      title_id = int(match.group(1), 16)
-                      if (title_id & 0xFFF) == 0:
-                          candidates.add(f"{title_id:016X}")
-
-              match = re.search(r"\[([0-9A-Fa-f]{16})\]", path.name)
-              if match:
-                  title_id = int(match.group(1), 16)
-                  if (title_id & 0xFFF) == 0:
-                      candidates.add(f"{title_id:016X}")
-
-          if len(candidates) != 1:
-              raise SystemExit(
-                  f"Could not uniquely identify the base game's title ID. Candidates found: {sorted(candidates)}."
-              )
-
-          print(next(iter(candidates)))
-          PY
-            )"
-          fi
-
-          PROFILE_ID="$(echo "${PROFILE_OVERRIDE:-$DETECTED_ID}" | tr -d '[:space:]' | tr '[:lower:]' '[:upper:]')"
-          if [[ ! "$PROFILE_ID" =~ ^[0-9A-F]{16}$ ]]; then
-            echo "::error::Profile ID must be exactly 16 hexadecimal characters."
-            exit 1
-          fi
-
-          echo "Detected base title ID: $DETECTED_ID"
-          echo "Shader profile ID: $PROFILE_ID"
-          echo "DM_GAME=$PROFILE_ID" >> "$GITHUB_ENV"
-          echo "DETECTED_TITLE_ID=$DETECTED_ID" >> "$GITHUB_ENV"
-
-      - name: Sync Peanuts game profile, tools, and patches
-        env:
-          PEANUTS_REPO_URL: "https://github.com/igawa6/peanuts-native.git"
-        shell: bash
-        run: |
-          set -euo pipefail
-          PEANUTS_TMP="/tmp/peanuts"
-          rm -rf "$PEANUTS_TMP"
-
-          echo "Syncing game profile $DM_GAME and toolchain from peanuts-native..."
-          git clone --depth 1 "$PEANUTS_REPO_URL" "$PEANUTS_TMP"
-
-          GAME_SRC="$PEANUTS_TMP/dm/games/$DM_GAME"
-          if [[ ! -d "$GAME_SRC" ]]; then
-            echo "::error::Game profile folder not found in peanuts-native: dm/games/$DM_GAME"
-            exit 1
-          fi
-
-          mkdir -p dm/games dm/tools dm/gfx/tools dm/third_party scripts
-          cp -rf "$GAME_SRC" dm/games/
-          cp -rf "$PEANUTS_TMP/dm/peanuts" dm/
-          cp -rf "$PEANUTS_TMP/dm/tools/." dm/tools/
-          cp -rf "$PEANUTS_TMP/dm/gfx/tools/." dm/gfx/tools/
-          cp -rf "$PEANUTS_TMP/dm/third_party/ooz" dm/third_party/
-          find "$PEANUTS_TMP" \( -name "uepak.py" -o -name "shader_split.py" \) -exec cp -f {} scripts/ \;
-
-          rm -rf "$PEANUTS_TMP"
-
-          sh dm/third_party/ooz/build.sh /tmp/unoodle clang++
-
-          python - <<'PY'
-          from pathlib import Path
-
-          patches = {
-              Path("dm/tools/romfs_image.py"): (
-                  'ARTIFACTS = frozenset({"icon_DarkMode.dat", "icon_LightMode.dat", "control.nacp", "legal_info.xml"})'
-              ),
-              Path("dm/tools/romfs.py"): (
-                  "def reuse_descriptors(*a, **kw): return None"
-              ),
-          }
-
-          for path, line in patches.items():
-              if not path.exists():
-                  raise SystemExit(f"Target file for patch not found: {path}")
-              content = path.read_text(encoding="utf-8")
-              if line not in content:
-                  path.write_text(content.rstrip() + "\n\n" + line + "\n", encoding="utf-8")
-                  print(f"Patched {path}")
-              else:
-                  print(f"Already patched {path}")
-          PY
-
-          CHAIN_SCRIPT="$(find . -name dmsh_chain.py -type f -print -quit)"
-          if [[ -z "$CHAIN_SCRIPT" ]]; then
-            echo "::error::Could not find dmsh_chain.py"
-            exit 1
-          fi
-
-          python "$CHAIN_SCRIPT" --header
+          p = Path("scripts/build_ipa_from_nsp.py")
+          src = p.read_text()
+          anchor = "    game = dirs[pkg_ver]\n"
+          if src.count(anchor) != 1:
+              raise SystemExit("The pinned extraction entry point changed")
+          patch = """    if app != 0x01006A800016E000 or game.name != 'v2031616':
+                  raise BuildError('Expected Smash Ultimate with update 13.0.5')
+              subprocess.run([sys.executable, str(repo / 'smash-integration/tools/apply_smash_thai.py'), str(game / 'RomFS.img'), str(Path(os.environ['RUNNER_TEMP']) / 'nxnative/patch.zip')], check=True)
+          """
+          p.write_text(src.replace(anchor, anchor + patch))
+          PYHOOK
+          python -m py_compile scripts/build_ipa_from_nsp.py
 
       - name: Build unsigned IPA
         shell: bash
@@ -412,14 +289,12 @@ jobs:
           GAME_DIR="$RUNNER_TEMP/GameFiles"
           OUTPUT="$RUNNER_TEMP/NxNative.ipa"
 
-          export DM_OODLE_OOZ="/tmp/unoodle"
-          export DM_UE_DECODE=""
 
           python scripts/build_ipa_from_nsp.py \
             "$GAME_DIR" \
             -k "$WORK/prod.keys" \
             -o "$OUTPUT" \
-            --allow-other-metal
+            --keep-extracted --romfs separate --work-dir "$RUNNER_TEMP/smash-work" --allow-other-metal
 
           if [[ ! -s "$OUTPUT" ]]; then
             echo "::error::IPA build did not produce an output file."
@@ -429,30 +304,54 @@ jobs:
           echo "IPA successfully created: $OUTPUT"
           ls -lh "$OUTPUT"
 
-      - name: Upload IPA
-        if: success()
-        uses: actions/upload-artifact@v4
-        with:
-          name: NxNative-IPA-${{ inputs.device == 'iPhone 15 or older (BC fallback)' && 'BC-Fallback' || 'Standard' }}
-          path: ${{ runner.temp }}/NxNative.ipa
-          if-no-files-found: error
-          retention-days: 7
-
-      - name: Upload build logs if available
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: NxNative-Build-Logs
-          path: |
-            ${{ runner.temp }}/GameFiles/*_build/logs/
-            ${{ runner.temp }}/GameFiles/*_survey/
-          if-no-files-found: ignore
-          retention-days: 7
-
-      - name: Clean up downloaded files and keys
-        if: always()
+      - name: Pack and verify password-protected IPA and game data
+        env:
+          ZIP_PASSWORD: ${{ secrets.ARTIFACT_PASSWORD }}
         shell: bash
         run: |
-          rm -rf \
-            "$RUNNER_TEMP/nxnative" \
-            "$RUNNER_TEMP/GameFiles"
+          set -euo pipefail
+          python -m pip install pyzipper==0.3.6
+          python - <<'PYZIP'
+          import os
+          from pathlib import Path
+          import pyzipper
+          import zipfile
+          tmp = Path(os.environ["RUNNER_TEMP"])
+          password = os.environ["ZIP_PASSWORD"].encode()
+          ipa = tmp / "NxNative.ipa"
+          image = tmp / "smash-work/extract/v2031616/RomFS.img"
+          with zipfile.ZipFile(ipa) as z:
+              if not any(n.endswith(".app/romfs.id") for n in z.namelist()):
+                  raise SystemExit("The IPA does not contain the external RomFS identifier")
+          for source, member, target in [(ipa,"Smash-Thai.ipa","Smash-Thai-IPA.zip"),(image,"romfs.img","Smash-Thai-GameData.zip")]:
+              if not source.is_file() or source.stat().st_size == 0:
+                  raise SystemExit("Missing required build output: " + member)
+              with pyzipper.AESZipFile(tmp/target,"w",compression=pyzipper.ZIP_STORED,encryption=pyzipper.WZ_AES,allowZip64=True) as archive:
+                  archive.setpassword(password)
+                  archive.setencryption(pyzipper.WZ_AES,nbits=256)
+                  archive.write(source,member)
+              with pyzipper.AESZipFile(tmp/target) as archive:
+                  entry = archive.getinfo(member)
+                  assert entry.flag_bits & 1 and entry.wz_aes_strength == 3
+                  assert entry.file_size == source.stat().st_size
+                  archive.setpassword(password)
+                  if archive.testzip() is not None:
+                      raise SystemExit("Encrypted archive failed verification")
+          PYZIP
+
+      - name: Upload encrypted IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: Smash-Thai-IPA
+          path: ${{ runner.temp }}/Smash-Thai-IPA.zip
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+      - name: Upload encrypted game data
+        uses: actions/upload-artifact@v4
+        with:
+          name: Smash-Thai-GameData
+          path: ${{ runner.temp }}/Smash-Thai-GameData.zip
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
