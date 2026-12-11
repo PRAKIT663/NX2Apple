@@ -45,8 +45,17 @@ jobs:
             -DSPDLOG_FMT_EXTERNAL -DSPDLOG_COMPILED_LIB -Iruntime/include \
             -I"$RUNNER_TEMP/rex-headers/linux-amd64/include" \
             -c runtime/src/kernel/xam/xam_user.cpp -o out/xam_user.o
-          xcrun lipo -verify_arch arm64 out/xam_user.o
-          xcrun vtool -show-build out/xam_user.o | grep -E 'platform +IOS$'
+          xcrun lipo out/xam_user.o -verify_arch arm64
+          xcrun otool -l out/xam_user.o > "$RUNNER_TEMP/profile-load-commands"
+          grep -Ei 'platform[[:space:]]+(2|ios|iphoneos)[[:space:]]*
+          xcrun nm -gU out/xam_user.o > "$RUNNER_TEMP/profile-symbols"
+          grep -q 'XamUserReadProfileSettings' "$RUNNER_TEMP/profile-symbols"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sims3-profile-module-ios-arm64
+          path: out/xam_user.o
+          if-no-files-found: error
+ "$RUNNER_TEMP/profile-load-commands"
           xcrun nm -gU out/xam_user.o > "$RUNNER_TEMP/profile-symbols"
           grep -q 'XamUserReadProfileSettings' "$RUNNER_TEMP/profile-symbols"
       - uses: actions/upload-artifact@v4
