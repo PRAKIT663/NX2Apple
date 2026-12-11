@@ -1,0 +1,43 @@
+
+#include <algorithm>
+#include <array>
+#include <cassert>
+#include <cstdint>
+#include <limits>
+#include <string>
+#include <vector>
+#include <fstream>
+#include <iterator>
+struct UserProfile {
+ struct Setting {enum class Type{BINARY=6,WSTRING=4}; union Key{uint32_t value;struct{uint32_t id:14,unk:2,size:12,type:4;};};Type type;bool is_set;};
+ struct BinarySetting:Setting {std::vector<uint8_t> value;};
+ struct UnicodeSetting:Setting {std::u16string value;};
+ BinarySetting bin{{Setting::Type::BINARY,true},{}};
+ Setting* GetSetting(uint32_t){return &bin;}
+};
+struct Kernel {UserProfile p;UserProfile* user_profile(){return &p;}} kernel;
+#define REX_KERNEL_STATE() (&kernel)
+struct X_USER_PROFILE_SETTING {uint8_t bytes[40];};
+struct X_USER_READ_PROFILE_SETTINGS {uint8_t bytes[8];};
+constexpr int X_ERROR_INVALID_PARAMETER=87, X_ERROR_INSUFFICIENT_BUFFER=122;
+int check(uint32_t setting_count,uint32_t* setting_ids,uint32_t* buffer_size_ptr,bool buffer){
+ auto buffer_size=*buffer_size_ptr;
+// INSERT_PATCHED_SIZE_CALCULATION
+ return 0;
+}
+int main(){
+ kernel.p.bin.value.resize(1024);
+ uint32_t ids[]={0x63E83FFD,0x63E83FFE,0x63E83FFF};
+ for(uint32_t count: {1u,3u}){
+ uint32_t size=0;
+ assert(check(count,ids,&size,false)==122);
+ auto full=size;
+ assert(full==8+count*(40+1024));
+ size=full-1;
+ assert(check(count,ids,&size,true)==122 && size==full);
+ assert(check(count,ids,&size,true)==0);
+ }
+ kernel.p.bin.value.resize(512);
+ uint32_t size=0;
+ assert(check(1,ids,&size,false)==122 && size==8+40+1000);
+}

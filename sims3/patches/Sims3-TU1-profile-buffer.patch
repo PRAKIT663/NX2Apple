@@ -1,0 +1,103 @@
+--- a/src/kernel/xam/xam_user.cpp
++++ b/src/kernel/xam/xam_user.cpp
+@@ -12,7 +12,10 @@
+ // Disable warnings about unused parameters for kernel functions
+ #pragma GCC diagnostic ignored "-Wunused-parameter"
+ 
++#include <algorithm>
++#include <array>
+ #include <cstring>
++#include <limits>
+ 
+ #include <rex/cvar.h>
+ #include <rex/kernel/xam/private.h>
+@@ -179,32 +182,40 @@
+     return X_ERROR_INVALID_PARAMETER;
+   }
+ 
+-  uint32_t needed_header_size = 0;
+-  uint32_t needed_data_size = 0;
++  const auto& user_profile = REX_KERNEL_STATE()->user_profile();
++  std::array<UserProfile::Setting*, 32> settings{};
++  const uint32_t needed_header_size =
++      sizeof(X_USER_READ_PROFILE_SETTINGS) + setting_count * sizeof(X_USER_PROFILE_SETTING);
++  uint64_t needed_size = needed_header_size;
+   for (uint32_t i = 0; i < setting_count; ++i) {
+-    needed_header_size += sizeof(X_USER_PROFILE_SETTING);
+-    UserProfile::Setting::Key setting_key;
+-    setting_key.value = static_cast<uint32_t>(setting_ids[i]);
+-    switch (static_cast<UserProfile::Setting::Type>(setting_key.type)) {
+-      case UserProfile::Setting::Type::WSTRING:
+-      case UserProfile::Setting::Type::BINARY:
+-        needed_data_size += setting_key.size;
+-        break;
+-      default:
+-        break;
+-    }
+-  }
+-  if (xuids) {
+-    needed_header_size *= xuid_count;
+-    needed_data_size *= xuid_count;
++    UserProfile::Setting::Key key;
++    key.value = static_cast<uint32_t>(setting_ids[i]);
++    auto* setting = settings[i] = user_profile->GetSetting(key.value);
++    using Type = UserProfile::Setting::Type;
++    const auto key_type = static_cast<Type>(key.type);
++    uint64_t reserved = key_type == Type::BINARY || key_type == Type::WSTRING ? key.size : 0;
++    // Append writes the stored payload, which can exceed the size in the key.
++    if (setting && setting->is_set) {
++      if (setting->type == Type::BINARY) {
++        const auto& bytes = static_cast<const UserProfile::BinarySetting*>(setting)->value;
++        reserved = std::max<uint64_t>(reserved, bytes.size());
++      } else if (setting->type == Type::WSTRING) {
++        const auto& value = static_cast<const UserProfile::UnicodeSetting*>(setting)->value;
++        if (!value.empty()) {
++          if (value.size() >= std::numeric_limits<uint32_t>::max() / sizeof(char16_t)) {
++            return X_ERROR_INVALID_PARAMETER;
++          }
++          reserved = std::max<uint64_t>(reserved, (value.size() + 1) * sizeof(char16_t));
++        }
++      }
++    }
++    if (reserved > std::numeric_limits<uint32_t>::max() - needed_size) {
++      return X_ERROR_INVALID_PARAMETER;
++    }
++    needed_size += reserved;
+   }
+-  needed_header_size += sizeof(X_USER_READ_PROFILE_SETTINGS);
+-
+-  uint32_t needed_size = needed_header_size + needed_data_size;
+   if (!buffer || buffer_size < needed_size) {
+-    if (!buffer_size) {
+-      *buffer_size_ptr = needed_size;
+-    }
++    *buffer_size_ptr = static_cast<uint32_t>(needed_size);
+     return X_ERROR_INSUFFICIENT_BUFFER;
+   }
+ 
+@@ -221,7 +232,6 @@
+     return X_ERROR_NO_SUCH_USER;
+   }
+ 
+-  const auto& user_profile = REX_KERNEL_STATE()->user_profile();
+ 
+   // First call asks for size (fill buffer_size_ptr).
+   // Second call asks for buffer contents with that size.
+@@ -231,7 +241,7 @@
+   bool any_missing = false;
+   for (uint32_t i = 0; i < setting_count; ++i) {
+     auto setting_id = static_cast<uint32_t>(setting_ids[i]);
+-    auto setting = user_profile->GetSetting(setting_id);
++    auto setting = settings[i];
+     if (!setting) {
+       any_missing = true;
+       REXKRNL_ERROR(
+@@ -259,7 +269,7 @@
+                                             buffer_size, needed_header_size);
+   for (uint32_t n = 0; n < setting_count; ++n) {
+     uint32_t setting_id = setting_ids[n];
+-    auto setting = user_profile->GetSetting(setting_id);
++    auto setting = settings[n];
+ 
+     std::memset(out_setting, 0, sizeof(X_USER_PROFILE_SETTING));
+     out_setting->from = !setting || !setting->is_set ? 0 : setting->is_title_specific() ? 2 : 1;

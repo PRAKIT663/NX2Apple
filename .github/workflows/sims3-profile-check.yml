@@ -1,0 +1,32 @@
+name: Check Sims3 profile patch
+on:
+  workflow_dispatch:
+  push:
+    branches: [sims3-tu1-profile-fix]
+    paths:
+      - '.github/workflows/sims3-profile-check.yml'
+      - 'sims3/patches/**'
+      - 'sims3/tests/**'
+permissions:
+  contents: read
+jobs:
+  profile-check:
+    runs-on: macos-15
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: rexglue/rexglue-sdk
+          ref: f5337cdc947ff6d4c4196737e2c807a48f2a1fc2
+          path: runtime
+          persist-credentials: false
+      - name: Apply matching runtime patch
+        working-directory: runtime
+        run: |
+          git apply --check ../sims3/patches/Sims3-TU1-profile-buffer.patch
+          git apply ../sims3/patches/Sims3-TU1-profile-buffer.patch
+      - name: Check profile buffer size calculation on the host
+        run: python3 sims3/tests/check_capacity.py runtime
