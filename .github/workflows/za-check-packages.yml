@@ -1,0 +1,70 @@
+name: Check Pokémon Z-A source packages
+on:
+  workflow_dispatch:
+  push:
+    branches: [pokemon-za-generic]
+    paths: [.github/workflows/za-check-packages.yml]
+permissions: {}
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Check Gofile package headers
+        env:
+          BASE_URL: ${{ secrets.POKEMON_ZA_GAME_URL }}
+          UPDATE_URL: ${{ secrets.POKEMON_ZA_UPDATE_URL }}
+        run: |
+          python3 - <<'PY'
+          import os
+          import struct
+          import urllib.error
+          import urllib.parse
+          import urllib.request
+
+          def gofile(url):
+              p = urllib.parse.urlsplit(url)
+              return p.scheme == "https" and (p.hostname == "gofile.io" or (p.hostname or "").endswith(".gofile.io"))
+
+          class GofileRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, req, fp, code, msg, headers, newurl):
+                  if not gofile(newurl):
+                      raise ValueError("unexpected redirect")
+                  return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+          def check(url, expected):
+              if not url:
+                  return "secret is empty", False
+              if not gofile(url):
+                  return "configured URL is not a Gofile HTTPS link", False
+              req = urllib.request.Request(url, headers={"Range":"bytes=0-262143", "User-Agent":"Mozilla/5.0"})
+              with urllib.request.build_opener(GofileRedirect).open(req, timeout=25) as response:
+                  data = response.read(262144)
+              if data[:4] != b"PFS0":
+                  if b"<html" in data[:2048].lower() or b"<!doctype html" in data[:2048].lower():
+                      return "Gofile returned a web page; package bytes unavailable", False
+                  return "response does not start with an NSP package header", False
+              if len(data) < 16:
+                  return "truncated NSP header", False
+              entries, names_size = struct.unpack_from("<II", data, 4)
+              names_start = 16 + entries * 24
+              if not entries or names_start + names_size > len(data):
+                  return "NSP header received; title ID unverified", True
+              names = data[names_start:names_start + names_size].lower().split(b"\0")
+              tickets = [n[:16] for n in names if len(n) == 36 and n.endswith(b".tik")]
+              if tickets and expected.lower().encode() not in tickets:
+                  return "NSP ticket does not match expected title ID", False
+              return ("NSP header and expected ticket ID confirmed" if tickets else "NSP header confirmed; no ticket to verify title ID"), True
+
+          passed = True
+          for key, expected in (("BASE_URL", "0100F43008C44000"), ("UPDATE_URL", "0100F43008C44800")):
+              try:
+                  status, ok = check(os.getenv(key, "").strip(), expected)
+              except urllib.error.HTTPError as error:
+                  status, ok = f"Gofile returned HTTP {error.code}", False
+              except Exception:
+                  status, ok = "could not read the Gofile response", False
+              print(key + ": " + status)
+              passed = passed and ok
+          raise SystemExit(0 if passed else 1)
+          PY
