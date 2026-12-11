@@ -1,0 +1,599 @@
+name: NxNative - Generic IPA Builder (Pokemon Z-A, encrypted)
+
+on:
+  push:
+    branches: [pokemon-za-generic]
+    paths: ['.github/workflows/za-encrypted.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check required repository settings without printing values
+        env:
+          ZIP_PASSWORD: ${{ secrets.ARTIFACT_PASSWORD }}
+          BASE: ${{ secrets.POKEMON_ZA_GAME_URL }}
+          UPDATE: ${{ secrets.POKEMON_ZA_UPDATE_URL }}
+          KEYS: ${{ secrets.Keys_URL }}
+        run: |
+          set -eu
+          : "${ZIP_PASSWORD:?Missing ARTIFACT_PASSWORD}"
+          : "${BASE:?Missing POKEMON_ZA_GAME_URL}"
+          : "${UPDATE:?Missing POKEMON_ZA_UPDATE_URL}"
+          : "${KEYS:?Missing Keys_URL}"
+  build:
+    needs: check
+    runs-on: xcode-27
+    timeout-minutes: 360
+
+    steps:
+      - name: Checkout BC fallback version
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          repository: mianmuhammadse/nxnative-nobc
+          ref: 38c93740036761ccc3d848739032d92c74ef411f # no-bc
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Set up .NET SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: Install dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          brew install xcodegen zstd spirv-cross unar glslang
+          python -m pip install --upgrade pip
+          python -m pip install lz4 capstone fonttools backports.zstd gdown zbic
+
+      - name: Download game files and keys
+        env:
+          GAME_URL: ${{ secrets.POKEMON_ZA_GAME_URL }}
+          UPDATE_URL: ${{ secrets.POKEMON_ZA_UPDATE_URL }}
+          DLC_URL: ""
+          KEYS_URL: ${{ secrets.Keys_URL }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          WORK="$RUNNER_TEMP/nxnative"
+          mkdir -p "$WORK"
+
+          download_file() {
+            local url="$1"
+            local output="$2"
+            local file_id
+
+            if [[ -z "${url:-}" ]]; then
+              echo "::error::A required download URL is empty."
+              exit 1
+            fi
+
+            if [[ "$url" == *"gofile.io"* ]]; then
+              echo "Downloading $(basename "$output") from Gofile..."
+              curl -L --fail --retry 3 -A "Mozilla/5.0" -o "$output" "$url"
+            else
+              file_id="$(python - "$url" <<'PY'
+          import re
+          import sys
+          from urllib.parse import parse_qs, urlparse
+
+          url = sys.argv[1].strip()
+          parsed = urlparse(url)
+          query = parse_qs(parsed.query)
+          file_id = None
+
+          if parsed.netloc.lower() in ("drive.google.com", "www.drive.google.com"):
+              match = re.search(r"/file/d/([^/]+)", parsed.path)
+              if match:
+                  file_id = match.group(1)
+              elif query.get("id"):
+                  file_id = query["id"][0]
+
+          if not file_id and re.fullmatch(r"[-A-Za-z0-9_]{20,}", url):
+              file_id = url
+
+          if not file_id:
+              raise SystemExit("Could not extract a Google Drive file ID.")
+
+          print(file_id)
+          PY
+              )"
+              echo "Downloading $(basename "$output")..."
+              gdown "$file_id" -O "$output"
+            fi
+
+            if [[ ! -s "$output" ]]; then
+              echo "::error::Downloaded file is empty."
+              exit 1
+            fi
+
+            file "$output"
+          }
+
+          : "${UPDATE_URL:?Set POKEMON_ZA_UPDATE_URL to the 2.0.2 update before running this branch}"
+          download_file "$GAME_URL" "$WORK/game.download"
+          download_file "$KEYS_URL" "$WORK/prod.keys"
+
+          if [[ -n "${UPDATE_URL:-}" ]]; then
+            download_file "$UPDATE_URL" "$WORK/update.download"
+          else
+            echo "No UPDATE_URL configured; continuing without an update."
+          fi
+
+          if [[ -n "${DLC_URL:-}" ]]; then
+            download_file "$DLC_URL" "$WORK/dlc.download"
+          else
+            echo "No DLC_URL configured; continuing without DLC."
+          fi
+
+          chmod 600 "$WORK/prod.keys"
+
+      - name: Extract RAR archives or accept direct game packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          WORK="$RUNNER_TEMP/nxnative"
+          GAME_DIR="$RUNNER_TEMP/GameFiles"
+          mkdir -p "$GAME_DIR"
+
+          python - "$WORK" "$GAME_DIR" <<'PY'
+          import shutil
+          import subprocess
+          import sys
+          from pathlib import Path
+
+          work = Path(sys.argv[1])
+          game_dir = Path(sys.argv[2])
+          package_extensions = {".nsp", ".xci", ".nsz", ".xcz"}
+          rar_signatures = (b"Rar!\x1a\x07\x00", b"Rar!\x1a\x07\x01\x00")
+
+          def validate_package(path: Path):
+              with path.open("rb") as f:
+                  magic = f.read(4)
+                  f.seek(0x100)
+                  xci_magic = f.read(4)
+
+              suffix = path.suffix.lower()
+              if suffix in (".nsp", ".nsz") and magic != b"PFS0":
+                  raise SystemExit(f"Invalid {suffix} package signature: {path.name}")
+              if suffix in (".xci", ".xcz") and xci_magic != b"HEAD":
+                  raise SystemExit(f"Invalid {suffix} package signature: {path.name}")
+
+          def add_package(source: Path, label: str):
+              target = game_dir / source.name
+              if target.exists():
+                  raise SystemExit("Duplicate package filename: " + source.name)
+
+              validate_package(source)
+              shutil.copy2(source, target)
+              print(f"Added {label}: {target.name} ({target.stat().st_size:,} bytes)")
+
+          def process_download(label: str):
+              source = work / f"{label}.download"
+              if not source.exists():
+                  print(f"No {label} download; skipping.")
+                  return
+
+              with source.open("rb") as f:
+                  signature = f.read(8)
+                  f.seek(0x100)
+                  xci_sig = f.read(4)
+
+              is_rar = any(signature.startswith(magic) for magic in rar_signatures)
+              if is_rar:
+                  extract_dir = work / f"extracted-{label}"
+                  extract_dir.mkdir(parents=True, exist_ok=True)
+                  print(f"{label}: RAR archive detected; extracting.")
+                  subprocess.run(["unar", "-o", str(extract_dir), str(source)], check=True)
+
+                  packages = sorted(
+                      p for p in extract_dir.rglob("*")
+                      if p.is_file() and p.suffix.lower() in package_extensions
+                  )
+                  if not packages:
+                      raise SystemExit(f"No NSP/XCI/NSZ/XCZ packages found in the {label} RAR archive.")
+
+                  for package in packages:
+                      add_package(package, label)
+              else:
+                  print(f"{label}: not a RAR archive; checking as a direct package.")
+                  if signature[:4] == b"PFS0":
+                      extension = ".nsp"
+                  elif xci_sig == b"HEAD":
+                      extension = ".xci"
+                  else:
+                      raise SystemExit(
+                          f"{label} is not a recognized RAR archive or direct NSP/XCI package."
+                      )
+
+                  target = game_dir / f"{label}{extension}"
+                  if target.exists():
+                      raise SystemExit(f"Output package already exists: {target.name}")
+
+                  shutil.move(str(source), str(target))
+                  validate_package(target)
+                  print(f"Added direct package: {target.name} ({target.stat().st_size:,} bytes)")
+
+          for item in ("game", "update", "dlc"):
+              process_download(item)
+
+          packages = sorted(
+              p for p in game_dir.iterdir()
+              if p.is_file() and p.suffix.lower() in package_extensions
+          )
+          if not packages:
+              raise SystemExit("No game packages were prepared.")
+
+          print("\n=== Prepared game packages ===")
+          for package in packages:
+              print(f"{package.name}: {package.stat().st_size:,} bytes")
+          PY
+
+          test -s "$WORK/prod.keys"
+
+      - name: Detect game title ID and select shader profile
+        env:
+          PROFILE_OVERRIDE: "0100F43008C44000"
+        shell: bash
+        run: |
+          set -euo pipefail
+          GAME_DIR="$RUNNER_TEMP/GameFiles"
+          DETECTED_ID=""
+
+          if [[ -z "${PROFILE_OVERRIDE:-}" ]]; then
+            DETECTED_ID="$(python - "$GAME_DIR" <<'PY'
+          import re
+          import struct
+          import sys
+          from pathlib import Path
+
+          root = Path(sys.argv[1])
+          extensions = {".nsp", ".xci", ".nsz", ".xcz"}
+
+          def pfs0_names(path: Path):
+              try:
+                  with path.open("rb") as f:
+                      header = f.read(16)
+                      if len(header) != 16 or header[:4] != b"PFS0":
+                          return []
+                      count, string_size = struct.unpack_from("<II", header, 4)
+                      if count > 100000 or string_size > 100000000:
+                          return []
+                      entries = f.read(count * 0x18)
+                      strings = f.read(string_size)
+                      if len(entries) != count * 0x18:
+                          return []
+
+                      names = []
+                      for i in range(count):
+                          offset = struct.unpack_from("<I", entries, i * 0x18 + 0x10)[0]
+                          if offset >= len(strings):
+                              continue
+                          end = strings.find(b"\0", offset)
+                          if end >= 0:
+                              names.append(strings[offset:end].decode(errors="replace"))
+                      return names
+              except (OSError, struct.error):
+                  return []
+
+          candidates = set()
+          for path in root.iterdir():
+              if not path.is_file() or path.suffix.lower() not in extensions:
+                  continue
+
+              for name in pfs0_names(path):
+                  match = re.fullmatch(r"([0-9A-Fa-f]{16})[0-9A-Fa-f]{16}\.tik", name)
+                  if match:
+                      title_id = int(match.group(1), 16)
+                      if (title_id & 0xFFF) == 0:
+                          candidates.add(f"{title_id:016X}")
+
+              match = re.search(r"\[([0-9A-Fa-f]{16})\]", path.name)
+              if match:
+                  title_id = int(match.group(1), 16)
+                  if (title_id & 0xFFF) == 0:
+                      candidates.add(f"{title_id:016X}")
+
+          if len(candidates) != 1:
+              raise SystemExit(
+                  f"Could not uniquely identify the base game's title ID. Candidates found: {sorted(candidates)}."
+              )
+
+          print(next(iter(candidates)))
+          PY
+            )"
+          fi
+
+          PROFILE_ID="$(echo "${PROFILE_OVERRIDE:-$DETECTED_ID}" | tr -d '[:space:]' | tr '[:lower:]' '[:upper:]')"
+          if [[ ! "$PROFILE_ID" =~ ^[0-9A-F]{16}$ ]]; then
+            echo "::error::Profile ID must be exactly 16 hexadecimal characters."
+            exit 1
+          fi
+
+          if [[ "$PROFILE_ID" != "0100F43008C44000" ]]; then
+            echo "::error::This branch expects the Pokémon Legends Z-A base profile 0100F43008C44000."
+            exit 1
+          fi
+
+          echo "Detected base title ID: $DETECTED_ID"
+          echo "Shader profile ID: $PROFILE_ID"
+          echo "DM_GAME=$PROFILE_ID" >> "$GITHUB_ENV"
+          echo "DETECTED_TITLE_ID=$DETECTED_ID" >> "$GITHUB_ENV"
+
+      - name: Sync Peanuts game profile, tools, and patches
+        env:
+          PEANUTS_REPO_URL: "https://github.com/igawa6/peanuts-native.git"
+        shell: bash
+        run: |
+          set -euo pipefail
+          PEANUTS_TMP="$(mktemp -d "$RUNNER_TEMP/za-peanuts.XXXXXXXX")"
+
+          echo "Syncing game profile $DM_GAME and toolchain from peanuts-native..."
+          git -C "$PEANUTS_TMP" init -q
+          git -C "$PEANUTS_TMP" fetch --depth 1 "$PEANUTS_REPO_URL" 0aa7a8dbda9d9314033239b3be1ef3b5f0c78775
+          git -C "$PEANUTS_TMP" checkout -q FETCH_HEAD
+
+          GAME_SRC="$PEANUTS_TMP/dm/games/$DM_GAME"
+          if [[ ! -d "$GAME_SRC" ]]; then
+            echo "::error::Game profile folder not found in peanuts-native: dm/games/$DM_GAME"
+            exit 1
+          fi
+
+          mkdir -p dm/games dm/tools dm/gfx/tools dm/third_party scripts
+          cp -rf "$GAME_SRC" dm/games/
+          cp -rf "$PEANUTS_TMP/dm/peanuts" dm/
+          cp -rf "$PEANUTS_TMP/dm/tools/." dm/tools/
+          cp -rf "$PEANUTS_TMP/dm/gfx/tools/." dm/gfx/tools/
+          cp -rf "$PEANUTS_TMP/dm/third_party/ooz" dm/third_party/
+          find "$PEANUTS_TMP" \( -name "uepak.py" -o -name "shader_split.py" \) -exec cp -f {} scripts/ \;
+
+          rm -rf "$PEANUTS_TMP"
+
+          sh dm/third_party/ooz/build.sh /tmp/unoodle clang++
+
+          python - <<'PY'
+          from pathlib import Path
+
+          patches = {
+              Path("dm/tools/romfs_image.py"): (
+                  'ARTIFACTS = frozenset({"icon_DarkMode.dat", "icon_LightMode.dat", "control.nacp", "legal_info.xml"})'
+              ),
+              Path("dm/tools/romfs.py"): (
+                  "def reuse_descriptors(*a, **kw): return None"
+              ),
+          }
+
+          for path, line in patches.items():
+              if not path.exists():
+                  raise SystemExit(f"Target file for patch not found: {path}")
+              content = path.read_text(encoding="utf-8")
+              if line not in content:
+                  path.write_text(content.rstrip() + "\n\n" + line + "\n", encoding="utf-8")
+                  print(f"Patched {path}")
+              else:
+                  print(f"Already patched {path}")
+          PY
+
+          CHAIN_SCRIPT="$(find . -name dmsh_chain.py -type f -print -quit)"
+          if [[ -z "$CHAIN_SCRIPT" ]]; then
+            echo "::error::Could not find dmsh_chain.py"
+            exit 1
+          fi
+
+          python "$CHAIN_SCRIPT" --header
+
+      - name: Apply Z-A controls and launcher settings
+        shell: bash
+        run: |
+          git apply --whitespace=nowarn - <<'ZA_PATCH'
+          --- a/dm/ios/Sources/DmGamepad.m
+          +++ b/dm/ios/Sources/DmGamepad.m
+          @@ -356,7 +356,7 @@
+                   static dispatch_once_t once;
+                   dispatch_once(&once, ^{
+                       // each colour carries its own low opacity instead of lowering the whole view's alpha (that would add an off-screen pass for the full-screen layer)
+          -            k_idle = [UIColor colorWithWhite:1 alpha:0.14]; k_on = [UIColor colorWithWhite:1 alpha:0.45]; k_line = [UIColor colorWithWhite:1 alpha:0.38];
+          +            k_idle = [UIColor colorWithWhite:1 alpha:0.14]; k_on = [UIColor colorWithWhite:1 alpha:0.45]; k_line = [UIColor colorWithRed:1 green:0.73 blue:0.35 alpha:0.78];
+                       k_ringFill = [UIColor colorWithWhite:1 alpha:0.06]; k_text = [UIColor colorWithWhite:1 alpha:0.6]; k_textOn = [UIColor colorWithWhite:0 alpha:0.7];
+                   });
+                   _controls = [CALayer layer]; [self.layer addSublayer:_controls];
+          @@ -483,11 +483,11 @@
+           }
+           - (void)applyOpacity {   // scale each leaf layer's colors directly so _controls.opacity stays 1 (no full-screen off-screen compositing pass)
+               CGFloat op = _padOpacity / 100.0;
+          -    _cIdle = [UIColor colorWithWhite:1 alpha:0.14 * op];
+          -    _cOn = [UIColor colorWithWhite:1 alpha:0.45 * op];
+          -    _cLine = [UIColor colorWithWhite:1 alpha:0.38 * op];
+          +    _cIdle = [UIColor colorWithRed:0.12 green:0.08 blue:0.05 alpha:0.44 * op];
+          +    _cOn = [UIColor colorWithRed:1 green:0.74 blue:0.32 alpha:0.88 * op];
+          +    _cLine = [UIColor colorWithRed:1 green:0.73 blue:0.35 alpha:0.78 * op];
+               _cRingFill = [UIColor colorWithWhite:1 alpha:0.06 * op];
+          -    _cText = [UIColor colorWithWhite:1 alpha:0.6 * op];
+          +    _cText = [UIColor colorWithWhite:1 alpha:0.94 * op];
+               _cTextOn = [UIColor colorWithWhite:0 alpha:0.7 * op];
+               float sh = (float)(0.2 * op);
+               [CATransaction begin]; [CATransaction setDisableActions:YES];
+          @@ -495,6 +495,17 @@
+               _knob.strokeColor = _cLine.CGColor; _knob.shadowOpacity = sh;
+               ((CAShapeLayer *)_knob.sublayers.firstObject).strokeColor = _cLine.CGColor;
+               for (int b = 0; b < B_N; b++) { _key[b].strokeColor = _cLine.CGColor; _key[b].shadowOpacity = sh; }
+          +    // Red, blue, amber and mint rings preserve the Switch letter labels.
+          +    UIColor *rings[] = {
+          +        [UIColor colorWithRed:1 green:0.42 blue:0.38 alpha:0.92 * op],
+          +        [UIColor colorWithRed:0.42 green:0.75 blue:1 alpha:0.92 * op],
+          +        [UIColor colorWithRed:1 green:0.77 blue:0.30 alpha:0.92 * op],
+          +        [UIColor colorWithRed:0.38 green:0.93 blue:0.66 alpha:0.92 * op]
+          +    };
+          +    for (int b = B_A; b <= B_Y; ++b) {
+          +        _key[b].strokeColor = rings[b - B_A].CGColor;
+          +        _key[b].lineWidth = 2;
+          +    }
+               [CATransaction commit];
+               [self refresh];
+           }
+          --- a/dm/ios/Sources/GameMenu.swift
+          +++ b/dm/ios/Sources/GameMenu.swift
+          @@ -12,13 +12,13 @@
+           
+               var english: String {
+                   switch self {
+          -        case .moreSettings: return "More settings on the start screen"
+          -        case .controllerLayout: return "Controller layout"
+          -        case .tap: return "Tap"
+          -        case .fixedSetting: return "Set in env.txt"
+          -        case .screenshot: return "Take Screenshot"
+          -        case .touchControls: return "Touch controls"
+          -        case .editTouchControls: return "Edit Touch Controls"
+          +        case .moreSettings: return "ตั้งค่าเพิ่มเติมที่หน้าเริ่มเกม"
+          +        case .controllerLayout: return "ผังปุ่มควบคุม"
+          +        case .tap: return "แตะหน้าจอ"
+          +        case .fixedSetting: return "กำหนดไว้ใน env.txt"
+          +        case .screenshot: return "ถ่ายภาพหน้าจอ"
+          +        case .touchControls: return "ปุ่มสัมผัส"
+          +        case .editTouchControls: return "แก้ไขปุ่มสัมผัส"
+                   }
+               }
+           
+          --- a/dm/games/settings.tsv
+          +++ b/dm/games/settings.tsv
+          @@ -17,35 +17,35 @@
+           #   label, note  the setting's name and the line under it (may be empty; only for a setting with a cost: latency, memory, heat)
+           #   meta      optional, key=value pairs separated by ; (settings.py META lists the keys; docs/frontends.md, The settings list, describes them):
+           #             level=basic  a setting a front end shows first;  needs=<VAR>=<value>  a sub-setting, drawn only while the row that sets <VAR> has that value
+          -DM_FPS_TARGET	choice	30=30 fps,40=40 fps?fixups:FRAME_STEP_120,60=60 fps,120=120 fps?DM_GAME_FPS_MAX==120	DM_GAME_FPS_TARGET	DM_GAME_FPS_TARGET!=0	Game	Frame rate		level=basic
+          +DM_FPS_TARGET	choice	30=30 fps,40=40 fps?fixups:FRAME_STEP_120,60=60 fps,120=120 fps?DM_GAME_FPS_MAX==120	DM_GAME_FPS_TARGET	DM_GAME_FPS_TARGET!=0	Game	อัตราเฟรมเป้าหมาย		level=basic
+           DM_VARIABLE_STEP	toggle	-	0	fixups:FRAME_STEP_VARIABLE	Game	Variable frame rate	Advances the game by the time each frame took. Heavy scenes can run between 30 and 60 fps.	needs=DM_FPS_TARGET=60
+          -DM_FRAMEGEN	toggle	-	0	gfxapi:nvn	Game	Frame generation	Shows 60 frames a second while the game draws 30 by synthesizing a frame between each two presents. Less work and heat than 60 fps, with more input delay than real 60; fast motion can smear.	needs=DM_FPS_TARGET=30
+          +DM_FRAMEGEN	toggle	-	0	gfxapi:nvn	Game	สร้างเฟรมแทรก	Shows 60 frames a second while the game draws 30 by synthesizing a frame between each two presents. Less work and heat than 60 fps, with more input delay than real 60; fast motion can smear.	needs=DM_FPS_TARGET=30
+           DM_DYNAMIC_RESOLUTION	toggle	-	0	fixups:DYNAMIC_RESOLUTION	Game	Dynamic resolution	Lets the game lower its resolution under load. Turn off to keep full resolution for the selected console mode.
+          -DM_RENDER_SCALE	range	0.5:1.0:0.05	1.0	fixups:RENDER_SCALE	Game	Render scale		level=basic
+          -DM_OPMODE	choice	1=Docked,0=Handheld	DM_GAME_OPMODE	always	Game	Console mode		level=basic
+          +DM_RENDER_SCALE	range	0.5:1.0:0.05	1.0	fixups:RENDER_SCALE	Game	สเกลการเรนเดอร์		level=basic
+          +DM_OPMODE	choice	1=Docked,0=Handheld	1	always	Game	โหมดคอนโซล		level=basic
+           DM_FPS	choice	0=Auto,30=30 fps	0	DM_GAME_FPS_CAP==1	Game	Frame rate	Auto follows the game (Dread: 60 in play, 30 in cutscenes); 30 runs the GPU less and keeps the phone cooler.	level=basic
+           DM_DISPLAY_RES	choice	auto=Automatic,720=720p,1080=1080p,1440=1440p,2160=4K	auto	vi-res	Game	TV resolution	Higher renders more pixels: slower and warmer.	needs=DM_OPMODE=1
+           DM_PRESENT_UPSCALE	choice	off=Standard,metalfx=MetalFX	off	always	Game	Upscaling	Uses more GPU time and can increase heat.
+           DM_UPSCALER	choice	game=Game's own,metalfx=MetalFX	game	DM_GAME_UPSCALER_N!=0	Game	Game's upscaler
+           DM_HDR	choice	0=Off,1=BT.2446,2=Game's HDR?vi-hdr	0	always	Game	HDR	Brighter picture on an HDR (EDR) screen. A brighter screen uses more power.
+           DM_NVN_ANISO	choice	0=Game default,2=2x,4=4x,8=8x,16=16x	0	platform:mac&gfxapi:nvn	Game	Texture filtering	Sharper ground and walls seen at an angle. 16x costs little on a Mac.
+          -DM_LANG	choice	languages	build:DM_LANG	languages>1	Game	Game language		level=basic
+          +DM_LANG	choice	languages	build:DM_LANG	languages>1	Game	ภาษาของเกม		level=basic
+           DM_FULLSCREEN	choice	0=Window,1=Fullscreen	0	platform:mac	Game	Display mode		level=basic
+           DM_PAUSE_ON_FOCUS_LOSS	toggle	-	0	platform:mac	Game	Pause when the game window loses focus	Suspends the game, graphics, and audio until its window is active again.
+          -DM_VIEWPORT_CUSTOM	toggle	-	0	platform:ios	Game	Custom viewport	Sizes and moves the landscape picture while keeping its shape and the touch controls in place.
+          +DM_VIEWPORT_CUSTOM	toggle	-	0	platform:ios	Game	ปรับกรอบภาพเอง	Sizes and moves the landscape picture while keeping its shape and the touch controls in place.
+           DM_VIEWPORT_SCALE	range	0.60:1.00:0.05	1.00	platform:ios	Game	Picture size	Relative to Fit, in landscape.	needs=DM_VIEWPORT_CUSTOM=1
+           DM_VIEWPORT_X	range	-1.00:1.00:0.25	0	platform:ios	Game	Horizontal position	Negative moves left; positive moves right.	needs=DM_VIEWPORT_CUSTOM=1
+           DM_VIEWPORT_Y	range	-1.00:1.00:0.25	0	platform:ios	Game	Vertical position	Negative moves up; positive moves down.	needs=DM_VIEWPORT_CUSTOM=1
+          -DM_ROTATION	choice	auto=Automatic,landscape=Landscape,portrait=Portrait	auto	platform:ios	Game	Rotation
+          -DM_SHOW_FPS	toggle	-	build:DM_SHOW_FPS	platform:ios	Game	Frame-rate counter
+          -DM_TOUCH_HAPTICS	toggle	-	1	platform:ios	Controls	Touch feedback
+          +DM_ROTATION	choice	auto=Automatic,landscape=Landscape,portrait=Portrait	auto	platform:ios	Game	การหมุนหน้าจอ
+          +DM_SHOW_FPS	toggle	-	1	platform:ios	Game	แสดง FPS
+          +DM_TOUCH_HAPTICS	toggle	-	0	platform:ios	Controls	สั่นเมื่อแตะปุ่ม
+           DM_MENU_BUTTON	choice	dim=Dimmed,fade=Auto-hide,off=Off	dim	platform:ios	Controls	Menu button
+           DM_MOTION	toggle	-	1	platform:ios	Controls	Motion controls	Tilt and gyro aiming; hold L3 and R3 for one second to recenter. Shaking works either way.
+           DM_RUMBLE	toggle	-	1	always	Controls	Game rumble		level=basic
+           DM_RUMBLE_GAIN	range	0:16:0.5	1.0	always	Controls	Rumble strength		needs=DM_RUMBLE=1
+           DM_RUMBLE_MIN	range	0:0.9:0.05	0	always	Controls	Rumble cutoff
+           DM_PAD_PRESS_TO_JOIN	toggle	-	0	always	Controls	Press a button to join
+          -DM_PAD_LETTERS	toggle	-	0	always	Controls	Buttons by letter
+          +DM_PAD_LETTERS	toggle	-	0	always	Controls	จับคู่ปุ่มจอยตามตัวอักษร
+           DM_KBD_PLAYER	choice	default=Shared,separate=Separate,each=Per keyboard	default	platform:mac	Controls	Keyboard mode	Shared: All keyboards and the first controller play as one player. Separate: All keyboards share one separate player, joining on their first mapped key press. Per keyboard: Each physical keyboard joins as its own player on its first mapped key press. Combine with Press a button to join to choose player order across keyboards and controllers. Per keyboard requires macOS Input Monitoring (applied after restarting the app; uses Separate until granted).
+           DM_PAD_BACKGROUND	toggle	-	0	platform:mac	Controls	Controllers in the background	Controllers keep playing the game while another window is in front. The keyboard and the mouse still stop.
+           DM_STICK_DEADZONE_L	choice	default=Default,0=Off,5=5%,10=10%,15=15%,20=20%,25=25%,30=30%,40=40%,50=50%	default	always	Controls	Left stick dead zone
+          @@ -61,5 +61,5 @@
+           DM_PSO_WARM_MAX	choice	0=No limit,3000=3000,6000=6000,12000=12000,20000=20000,30000=30000	0	gfxapi:nvn	Performance	Startup shader limit	Caps how many shaders prepare before the first frame (your device's list warms first and memory limits still stop prewarm early even with No limit). Lower values save startup time and memory, with more shader compilation during play.
+           DM_NVN_ENC_THREAD	toggle	-	1	gfxapi:nvn	Performance	Encode thread
+           DM_FPS_HOLD	toggle	on/off	DM_GAME_FPS_HOLD	DM_GAME_FPS_TARGET!=0	Performance	Hold frames when late
+          -DM_METAL_HUD	toggle	-	0	always	Performance	Performance HUD
+          +DM_METAL_HUD	toggle	-	1	always	Performance	แสดงประสิทธิภาพ
+           
+          ZA_PATCH
+
+      - name: Build unsigned IPA
+        shell: bash
+        run: |
+          set -euo pipefail
+          WORK="$RUNNER_TEMP/nxnative"
+          GAME_DIR="$RUNNER_TEMP/GameFiles"
+          OUTPUT="$RUNNER_TEMP/NxNative.ipa"
+
+          export DM_OODLE_OOZ="/tmp/unoodle"
+          export DM_UE_DECODE=""
+
+          python scripts/build_ipa_from_nsp.py \
+            "$GAME_DIR" \
+            -k "$WORK/prod.keys" \
+            -o "$OUTPUT" \
+            --romfs separate --work-dir "$RUNNER_TEMP/za-work" --allow-other-metal
+
+          if [[ ! -s "$OUTPUT" ]]; then
+            echo "::error::IPA build did not produce an output file."
+            exit 1
+          fi
+
+          echo "IPA successfully created: $OUTPUT"
+          ls -lh "$OUTPUT"
+
+      - name: Pack and verify password-protected IPA and game data
+        env:
+          ZIP_PASSWORD: ${{ secrets.ARTIFACT_PASSWORD }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip install pyzipper==0.3.6
+          python - <<'PYZIP'
+          import os
+          from pathlib import Path
+          import pyzipper
+          import zipfile
+          tmp = Path(os.environ["RUNNER_TEMP"])
+          password = os.environ["ZIP_PASSWORD"].encode()
+          ipa = tmp / "NxNative.ipa"
+          image = tmp / "za-work/extract/v393216/RomFS.img"
+          with zipfile.ZipFile(ipa) as z:
+              if not any(n.endswith(".app/romfs.id") for n in z.namelist()):
+                  raise SystemExit("The IPA does not contain the external RomFS identifier")
+          for source, member, target in [(ipa,"Pokemon-ZA.ipa","Pokemon-ZA-IPA.zip"),(image,"romfs.img","Pokemon-ZA-GameData.zip")]:
+              if not source.is_file() or source.stat().st_size == 0:
+                  raise SystemExit("Missing required build output: " + member)
+              with pyzipper.AESZipFile(tmp/target,"w",compression=pyzipper.ZIP_STORED,encryption=pyzipper.WZ_AES,allowZip64=True) as archive:
+                  archive.setpassword(password)
+                  archive.setencryption(pyzipper.WZ_AES,nbits=256)
+                  archive.write(source,member)
+              with pyzipper.AESZipFile(tmp/target) as archive:
+                  entry = archive.getinfo(member)
+                  assert entry.flag_bits & 1 and entry.wz_aes_strength == 3
+                  assert entry.file_size == source.stat().st_size
+                  archive.setpassword(password)
+                  if archive.testzip() is not None:
+                      raise SystemExit("Encrypted archive failed verification")
+          PYZIP
+
+      - name: Upload encrypted IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: Pokemon-ZA-IPA
+          path: ${{ runner.temp }}/Pokemon-ZA-IPA.zip
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+      - name: Upload encrypted game data
+        uses: actions/upload-artifact@v4
+        with:
+          name: Pokemon-ZA-GameData
+          path: ${{ runner.temp }}/Pokemon-ZA-GameData.zip
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
