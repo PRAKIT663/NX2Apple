@@ -54,7 +54,31 @@ jobs:
           set -euo pipefail
           brew install xcodegen zstd spirv-cross unar glslang
           python -m pip install --upgrade pip
-          python -m pip install lz4 capstone fonttools backports.zstd gdown zbic
+          python -m pip install lz4 "capstone>=5,<6" fonttools backports.zstd gdown zbic
+
+      - name: Check pinned builder, game profile and Apple toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          python scripts/build_ipa_from_nsp.py --help >/dev/null
+          xcrun --sdk iphoneos --show-sdk-path
+          if ! xcrun --sdk iphoneos metal --version >/dev/null 2>&1; then
+            xcodebuild -downloadComponent MetalToolchain
+            xcrun --sdk iphoneos metal --version
+          fi
+          python - <<'PYPROFILE'
+          from pathlib import Path
+          import runpy
+          p = Path("dm/games/0100F43008C44000/patches.py")
+          scope = runpy.run_path(str(p))
+          name = "Legends Z-A native 60 fps mode"
+          assert sum(c["name"] == name for c in scope["MATCH_CUTS"]["main"]) == 1
+          with p.open("a") as f:
+              f.write("\n# This iPhone 15 build uses the game's original frame clock.\n")
+              f.write("MATCH_CUTS['main'] = [c for c in MATCH_CUTS['main'] if c['name'] != 'Legends Z-A native 60 fps mode']\n")
+              f.write("BINDING = [b for b in BINDING if b.get('what') != 'Legends Z-A native 60 fps mode']\n")
+          assert all(c["name"] != name for c in runpy.run_path(str(p))["MATCH_CUTS"]["main"])
+          PYPROFILE
 
       - name: Download game files and keys
         env:
@@ -330,68 +354,6 @@ jobs:
           echo "DM_GAME=$PROFILE_ID" >> "$GITHUB_ENV"
           echo "DETECTED_TITLE_ID=$DETECTED_ID" >> "$GITHUB_ENV"
 
-      - name: Sync Peanuts game profile, tools, and patches
-        env:
-          PEANUTS_REPO_URL: "https://github.com/igawa6/peanuts-native.git"
-        shell: bash
-        run: |
-          set -euo pipefail
-          PEANUTS_TMP="$(mktemp -d "$RUNNER_TEMP/za-peanuts.XXXXXXXX")"
-
-          echo "Syncing game profile $DM_GAME and toolchain from peanuts-native..."
-          git -C "$PEANUTS_TMP" init -q
-          git -C "$PEANUTS_TMP" fetch --depth 1 "$PEANUTS_REPO_URL" 0aa7a8dbda9d9314033239b3be1ef3b5f0c78775
-          git -C "$PEANUTS_TMP" checkout -q FETCH_HEAD
-
-          GAME_SRC="$PEANUTS_TMP/dm/games/$DM_GAME"
-          if [[ ! -d "$GAME_SRC" ]]; then
-            echo "::error::Game profile folder not found in peanuts-native: dm/games/$DM_GAME"
-            exit 1
-          fi
-
-          mkdir -p dm/games dm/tools dm/gfx/tools dm/third_party scripts
-          cp -rf "$GAME_SRC" dm/games/
-          cp -rf "$PEANUTS_TMP/dm/peanuts" dm/
-          cp -rf "$PEANUTS_TMP/dm/tools/." dm/tools/
-          cp -rf "$PEANUTS_TMP/dm/gfx/tools/." dm/gfx/tools/
-          cp -rf "$PEANUTS_TMP/dm/third_party/ooz" dm/third_party/
-          find "$PEANUTS_TMP" \( -name "uepak.py" -o -name "shader_split.py" \) -exec cp -f {} scripts/ \;
-
-          rm -rf "$PEANUTS_TMP"
-
-          sh dm/third_party/ooz/build.sh /tmp/unoodle clang++
-
-          python - <<'PY'
-          from pathlib import Path
-
-          patches = {
-              Path("dm/tools/romfs_image.py"): (
-                  'ARTIFACTS = frozenset({"icon_DarkMode.dat", "icon_LightMode.dat", "control.nacp", "legal_info.xml"})'
-              ),
-              Path("dm/tools/romfs.py"): (
-                  "def reuse_descriptors(*a, **kw): return None"
-              ),
-          }
-
-          for path, line in patches.items():
-              if not path.exists():
-                  raise SystemExit(f"Target file for patch not found: {path}")
-              content = path.read_text(encoding="utf-8")
-              if line not in content:
-                  path.write_text(content.rstrip() + "\n\n" + line + "\n", encoding="utf-8")
-                  print(f"Patched {path}")
-              else:
-                  print(f"Already patched {path}")
-          PY
-
-          CHAIN_SCRIPT="$(find . -name dmsh_chain.py -type f -print -quit)"
-          if [[ -z "$CHAIN_SCRIPT" ]]; then
-            echo "::error::Could not find dmsh_chain.py"
-            exit 1
-          fi
-
-          python "$CHAIN_SCRIPT" --header
-
       - name: Apply Z-A controls and launcher settings
         shell: bash
         run: |
@@ -528,8 +490,6 @@ jobs:
           GAME_DIR="$RUNNER_TEMP/GameFiles"
           OUTPUT="$RUNNER_TEMP/NxNative.ipa"
 
-          export DM_OODLE_OOZ="/tmp/unoodle"
-          export DM_UE_DECODE=""
 
           python scripts/build_ipa_from_nsp.py \
             "$GAME_DIR" \
