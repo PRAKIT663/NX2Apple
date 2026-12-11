@@ -1,4 +1,4 @@
-name: Check Sims3 profile patch
+name: Build Sims3 iOS profile module
 on:
   workflow_dispatch:
   push:
@@ -30,3 +30,27 @@ jobs:
           git apply ../sims3/patches/Sims3-TU1-profile-buffer.patch
       - name: Check profile buffer size calculation on the host
         run: python3 sims3/tests/check_capacity.py runtime
+
+      - name: Get the matching SDK dependency headers
+        run: |
+          curl --fail --location --retry 3 --output "$RUNNER_TEMP/rex-sdk.zip" https://github.com/rexglue/rexglue-sdk/releases/download/v0.10.0/rexglue-sdk-0.10.0-linux-amd64.zip
+          (cd "$RUNNER_TEMP" && echo "0388edb3f8fb1444f1b0ad5d440cb02d9690ac20a76b04fd6b7dcc19f59328a6  rex-sdk.zip" | shasum -a 256 -c -)
+          unzip -q "$RUNNER_TEMP/rex-sdk.zip" 'linux-amd64/include/*' -d "$RUNNER_TEMP/rex-headers"
+      - name: Compile the patched runtime module for iPhone
+        run: |
+          mkdir -p out
+          xcrun --sdk iphoneos clang++ -arch arm64 -miphoneos-version-min=16.0 \
+            -isysroot "$(xcrun --sdk iphoneos --show-sdk-path)" \
+            -std=c++23 -O2 -fno-strict-aliasing -DNDEBUG '-DREXGLUE_BUILD_CONFIG="Release"' \
+            -DSPDLOG_FMT_EXTERNAL -DSPDLOG_COMPILED_LIB -Iruntime/include \
+            -I"$RUNNER_TEMP/rex-headers/linux-amd64/include" \
+            -c runtime/src/kernel/xam/xam_user.cpp -o out/xam_user.o
+          xcrun lipo -verify_arch arm64 out/xam_user.o
+          xcrun vtool -show-build out/xam_user.o | grep -E 'platform +IOS$'
+          xcrun nm -gU out/xam_user.o > "$RUNNER_TEMP/profile-symbols"
+          grep -q 'XamUserReadProfileSettings' "$RUNNER_TEMP/profile-symbols"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sims3-profile-module-ios-arm64
+          path: out/xam_user.o
+          if-no-files-found: error
