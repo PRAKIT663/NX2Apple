@@ -512,13 +512,12 @@ jobs:
            DM_KBD_PLAYER	choice	default=Shared,separate=Separate,each=Per keyboard	default	platform:mac	Controls	Keyboard mode	Shared: All keyboards and the first controller play as one player. Separate: All keyboards share one separate player, joining on their first mapped key press. Per keyboard: Each physical keyboard joins as its own player on its first mapped key press. Combine with Press a button to join to choose player order across keyboards and controllers. Per keyboard requires macOS Input Monitoring (applied after restarting the app; uses Separate until granted).
            DM_PAD_BACKGROUND	toggle	-	0	platform:mac	Controls	Controllers in the background	Controllers keep playing the game while another window is in front. The keyboard and the mouse still stop.
            DM_STICK_DEADZONE_L	choice	default=Default,0=Off,5=5%,10=10%,15=15%,20=20%,25=25%,30=30%,40=40%,50=50%	default	always	Controls	Left stick dead zone
-          @@ -61,5 +61,5 @@
+          @@ -61,4 +61,4 @@
            DM_PSO_WARM_MAX	choice	0=No limit,3000=3000,6000=6000,12000=12000,20000=20000,30000=30000	0	gfxapi:nvn	Performance	Startup shader limit	Caps how many shaders prepare before the first frame (your device's list warms first and memory limits still stop prewarm early even with No limit). Lower values save startup time and memory, with more shader compilation during play.
            DM_NVN_ENC_THREAD	toggle	-	1	gfxapi:nvn	Performance	Encode thread
            DM_FPS_HOLD	toggle	on/off	DM_GAME_FPS_HOLD	DM_GAME_FPS_TARGET!=0	Performance	Hold frames when late
           -DM_METAL_HUD	toggle	-	0	always	Performance	Performance HUD
           +DM_METAL_HUD	toggle	-	1	always	Performance	แสดงประสิทธิภาพ
-           
           ZA_PATCH
 
       - name: Build unsigned IPA
