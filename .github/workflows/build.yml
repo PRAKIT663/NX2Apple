@@ -2,12 +2,16 @@ name: NxNative - Generic IPA Builder (Smash Ultimate 13.0.5 Thai, encrypted)
 
 on:
   workflow_dispatch:
+  push:
+    branches: [smash-13.0.5-thai]
+    paths: [.github/workflows/build.yml]
 
 permissions:
   contents: read
 
 jobs:
   check:
+    if: github.event_name == 'workflow_dispatch' || endsWith(github.event.head_commit.message, '[build-smash]')
     runs-on: ubuntu-latest
     steps:
       - name: Check required repository settings without printing values
@@ -18,12 +22,19 @@ jobs:
           UPDATE: ${{ secrets.SMASH_UPDATE_URL }}
           KEYS: ${{ secrets.Keys_URL }}
         run: |
-          set -eu
-          : "${ZIP_PASSWORD:?Missing ARTIFACT_PASSWORD}"
-          : "${PATCH:?Missing SMASH_PATCH_URL}"
-          : "${BASE:?Missing SMASH_GAME_URL}"
-          : "${UPDATE:?Missing SMASH_UPDATE_URL}"
-          : "${KEYS:?Missing Keys_URL}"
+          missing=0
+          check_setting() {
+            if [ -z "$2" ]; then
+              echo "::error::Missing repository secret $1"
+              missing=1
+            fi
+          }
+          check_setting ARTIFACT_PASSWORD "$ZIP_PASSWORD"
+          check_setting SMASH_PATCH_URL "$PATCH"
+          check_setting SMASH_GAME_URL "$BASE"
+          check_setting SMASH_UPDATE_URL "$UPDATE"
+          check_setting Keys_URL "$KEYS"
+          exit "$missing"
   build:
     needs: check
     runs-on: xcode-27
@@ -45,10 +56,13 @@ jobs:
           sparse-checkout: |
             tools/apply_smash_thai.py
             tools/smash-handheld.patch
+            tools/smash-output.patch
           sparse-checkout-cone-mode: false
 
       - name: Apply Smash handheld controls
-        run: git apply --check smash-integration/tools/smash-handheld.patch && git apply smash-integration/tools/smash-handheld.patch
+        run: |
+          git apply --check smash-integration/tools/smash-handheld.patch smash-integration/tools/smash-output.patch
+          git apply smash-integration/tools/smash-handheld.patch smash-integration/tools/smash-output.patch
 
       - name: Set up Python
         uses: actions/setup-python@v5
