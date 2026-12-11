@@ -244,7 +244,7 @@ jobs:
                   raise SystemExit("Duplicate package filename: " + source.name)
 
               validate_package(source)
-              shutil.copy2(source, target)
+              shutil.move(source, target)
               print(f"Added {label}: {target.name} ({target.stat().st_size:,} bytes)")
 
           def process_download(label: str):
@@ -274,6 +274,8 @@ jobs:
 
                   for package in packages:
                       add_package(package, label)
+                  source.unlink()
+                  shutil.rmtree(extract_dir)
               else:
                   print(f"{label}: not a RAR archive; checking as a direct package.")
                   if signature[:4] == b"PFS0":
@@ -325,7 +327,19 @@ jobs:
                   raise BuildError('Expected Smash Ultimate with update 13.0.5')
               subprocess.run([sys.executable, str(repo / 'smash-integration/tools/apply_smash_thai.py'), str(game / 'RomFS.img'), str(Path(os.environ['RUNNER_TEMP']) / 'nxnative/patch.zip')], check=True)
           """
-          p.write_text(src.replace(anchor, anchor + patch))
+          src = src.replace(anchor, anchor + patch)
+          guard = "    if not prepare_xcode and free_gb(out_ipa.parent) < 5:"
+          if src.count(guard) != 1:
+              raise SystemExit("The pinned IPA packing step changed")
+          cleanup = """    staged = Path(os.environ['RUNNER_TEMP']) / 'GameFiles'
+              if nsp_dir != staged.resolve() or not (game / 'RomFS.img').is_file():
+                  raise BuildError('Expected the runner staging directory and merged RomFS')
+              for package in staged.iterdir():
+                  if package.is_file() and package.suffix.lower() in {'.nsp', '.xci', '.nsz', '.xcz'}:
+                      package.unlink()
+              say(f'Before IPA packaging: {free_gb(out_ipa.parent):.1f} GB available')
+          """
+          p.write_text(src.replace(guard, cleanup + guard))
           PYHOOK
           python -m py_compile scripts/build_ipa_from_nsp.py
 
@@ -349,6 +363,10 @@ jobs:
             exit 1
           fi
 
+          # Keep both deliverables on this volume. The rest of this CI-only work tree is no longer needed.
+          mv "$RUNNER_TEMP/smash-work/extract/v2031616/RomFS.img" "$RUNNER_TEMP/Smash-Thai-RomFS.img"
+          rm -rf "$RUNNER_TEMP/smash-work"
+          df -h "$RUNNER_TEMP"
           echo "IPA successfully created: $OUTPUT"
           ls -lh "$OUTPUT"
 
@@ -367,7 +385,7 @@ jobs:
           tmp = Path(os.environ["RUNNER_TEMP"])
           password = os.environ["ZIP_PASSWORD"].encode()
           ipa = tmp / "NxNative.ipa"
-          image = tmp / "smash-work/extract/v2031616/RomFS.img"
+          image = tmp / "Smash-Thai-RomFS.img"
           with zipfile.ZipFile(ipa) as z:
               if not any(n.endswith(".app/romfs.id") for n in z.namelist()):
                   raise SystemExit("The IPA does not contain the external RomFS identifier")
