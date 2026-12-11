@@ -42,8 +42,13 @@ jobs:
         with:
           path: smash-integration
           persist-credentials: false
-          sparse-checkout: tools/apply_smash_thai.py
+          sparse-checkout: |
+            tools/apply_smash_thai.py
+            tools/smash-handheld.patch
           sparse-checkout-cone-mode: false
+
+      - name: Apply Smash handheld controls
+        run: git apply --check smash-integration/tools/smash-handheld.patch && git apply smash-integration/tools/smash-handheld.patch
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -62,6 +67,35 @@ jobs:
           brew install xcodegen zstd spirv-cross unar glslang
           python -m pip install --upgrade pip
           python -m pip install lz4 "capstone>=5,<6" fonttools backports.zstd gdown zbic
+
+      - name: Fetch the pinned peanuts-native Smash archive reader
+        uses: actions/checkout@v4
+        with:
+          repository: igawa6/peanuts-native
+          ref: 0aa7a8dbda9d9314033239b3be1ef3b5f0c78775
+          path: peanuts-source
+          persist-credentials: false
+          sparse-checkout: dm/gfx/tools/smash_arc.py
+          sparse-checkout-cone-mode: false
+
+      - name: Integrate and check the Smash archive reader
+        shell: bash
+        run: |
+          set -euo pipefail
+          cp peanuts-source/dm/gfx/tools/smash_arc.py dm/gfx/tools/smash_arc.py
+          python - <<'PYTHON'
+          import sys
+          from pathlib import Path
+
+          sys.path.insert(0, str(Path("dm/gfx/tools").resolve()))
+          import smash_arc
+
+          original = b"Smash archive reader test"
+          packed = smash_arc.zstd_mod().compress(original)
+          entry = (0, 0, len(packed), len(original), 0)
+          if smash_arc.read(packed, entry) != original:
+              raise SystemExit("Smash archive decompression check failed")
+          PYTHON
 
       - name: Check pinned builder, game profile and Apple toolchain
         shell: bash
