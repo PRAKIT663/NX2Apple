@@ -1,0 +1,75 @@
+diff --git a/dm/games/settings.tsv b/dm/games/settings.tsv
+index 7ceeb2c..7e3a7c2 100644
+--- a/dm/games/settings.tsv
++++ b/dm/games/settings.tsv
+@@ -25,6 +25,7 @@ DM_RENDER_SCALE	range	0.5:1.0:0.05	1.0	fixups:RENDER_SCALE	Game	Render scale		le
+ DM_OPMODE	choice	1=Docked,0=Handheld	DM_GAME_OPMODE	always	Game	Console mode		level=basic
+ DM_FPS	choice	0=Auto,30=30 fps	0	DM_GAME_FPS_CAP==1	Game	Frame rate	Auto follows the game (Dread: 60 in play, 30 in cutscenes); 30 runs the GPU less and keeps the phone cooler.	level=basic
+ DM_DISPLAY_RES	choice	auto=Automatic,720=720p,1080=1080p,1440=1440p,2160=4K	auto	vi-res	Game	TV resolution	Higher renders more pixels: slower and warmer.	needs=DM_OPMODE=1
++DM_SMASH_OUTPUT_HEIGHT	choice	480=480p,540=540p,720=720p,1080=1080p	540	platform:ios	Game	ความละเอียดภาพออก	ความสูงเป้าหมายของภาพที่ส่งขึ้นจอ ตามขนาดจอที่มี	level=basic
+ DM_PRESENT_UPSCALE	choice	off=Standard,metalfx=MetalFX	off	always	Game	Upscaling	Uses more GPU time and can increase heat.
+ DM_UPSCALER	choice	game=Game's own,metalfx=MetalFX	game	DM_GAME_UPSCALER_N!=0	Game	Game's upscaler
+ DM_HDR	choice	0=Off,1=BT.2446,2=Game's HDR?vi-hdr	0	always	Game	HDR	Brighter picture on an HDR (EDR) screen. A brighter screen uses more power.
+diff --git a/dm/ios/Sources/Launcher.swift b/dm/ios/Sources/Launcher.swift
+index 513914b..28c1581 100644
+--- a/dm/ios/Sources/Launcher.swift
++++ b/dm/ios/Sources/Launcher.swift
+@@ -162,10 +162,26 @@ private struct LauncherView: View {
+                 .font(.system(.title, design: .rounded).weight(.bold)).multilineTextAlignment(.center).lineLimit(3)
+             Text(([Self.publisher] + ["Ver. \((info("CFBundleShortVersionString") as? String) ?? "1.0")"]).compactMap { $0 }.joined(separator: " · "))
+                 .font(.callout).foregroundStyle(.secondary).lineLimit(1)
++            Menu("โหมดภาพ") {
++                Button("ลื่น") { setSmashGraphics(docked: false, metalFX: false) }
++                Button("สมดุล") { setSmashGraphics(docked: false, metalFX: true) }
++                Button("ภาพคม") { setSmashGraphics(docked: true, metalFX: false) }
++                Button("กำหนดเอง") { openAdvanced() }
++            }
+             playButton
+         }
+     }
+ 
++    private func setSmashGraphics(docked: Bool, metalFX: Bool) {
++        let choices = ["DM_OPMODE": docked ? "1" : "0", "DM_PRESENT_UPSCALE": metalFX ? "metalfx" : "off",
++                       "DM_HDR": "0", "DM_FRAMEGEN": "0"]
++        for setting in m.settings where !m.fixed.contains(setting.env) {
++            if let choice = choices[setting.env], setting.accepts(choice) {
++                m.values[setting.env] = choice
++            }
++        }
++    }
++
+     private var settingsPane: some View {
+         ZStack {
+             if inAdvanced {
+diff --git a/dm/ios/Sources/front_ios.m b/dm/ios/Sources/front_ios.m
+index d0de7a6..fd97f12 100644
+--- a/dm/ios/Sources/front_ios.m
++++ b/dm/ios/Sources/front_ios.m
+@@ -70,11 +70,18 @@ static void front_ios_audio_watch(void);
+     CAMetalLayer *l = (CAMetalLayer *)self.layer;
+     UIScreen *screen = self.window.windowScene.screen;
+     CGFloat scale = screen ? screen.nativeScale : MAX(self.traitCollection.displayScale, 1);
++    const char *choice = getenv("DM_SMASH_OUTPUT_HEIGHT");
++    int height = choice ? atoi(choice) : 540;
++    if (height != 480 && height != 540 && height != 720 && height != 1080) height = 540;
++    if (self.bounds.size.height > 0) scale = MIN(scale, height / self.bounds.size.height);
+     if (self.maxPixelWidth > 0) scale = MIN(scale, self.maxPixelWidth / MAX(self.bounds.size.width, 1));
+     l.contentsScale = scale;
+     screen_refresh();   // an iPad window moved to another display lays out again (the display scale trait above)
+     CGSize px = CGSizeMake(self.bounds.size.width * l.contentsScale, self.bounds.size.height * l.contentsScale);
+-    if (!CGSizeEqualToSize(l.drawableSize, px)) { l.drawableSize = px; dm_fstep_settle(); }
++    px = CGSizeMake(MAX(1, round(px.width)), MAX(1, round(px.height)));
++    if (!CGSizeEqualToSize(l.drawableSize, px)) {
++        LOG("Smash output target %dp, drawable %.0fx%.0f", height, px.width, px.height);
++        l.drawableSize = px; dm_fstep_settle(); }
+ }
+ @end
+ static void tv_attach(void);
+@@ -218,6 +225,7 @@ static void launcher_done(void) { [g_root startGame]; }
+     [self.view addSubview:self.pad];
+     const char *fps = getenv("DM_SHOW_FPS");
+     [self showFPS:fps ? atoi(fps) != 0 : [[NSBundle.mainBundle objectForInfoDictionaryKey:@"DMShowFPS"] boolValue]];
++    [self.game setNeedsLayout];
+     [self.view setNeedsLayout]; [self.view layoutIfNeeded];
+     UIApplication.sharedApplication.idleTimerDisabled = YES;
+     tv_attach();   // a TV connected while the launcher showed
