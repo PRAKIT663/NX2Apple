@@ -1,0 +1,149 @@
+diff --git a/dm/games/01006A800016E000/game.tsv b/dm/games/01006A800016E000/game.tsv
+index 9e6056b..1dbbe2e 100644
+--- a/dm/games/01006A800016E000/game.tsv
++++ b/dm/games/01006A800016E000/game.tsv
+@@ -35,6 +35,8 @@ mem_stack	0x10000000
+ app_pool	0xCD500000
+ sys_resource	0x1000000
+ 
++op_mode	handheld
++
+ # ---- Graphics ----
+ # The game sets the near=0 NVN depth mode (nvnDeviceSetDepthMode; the host logs "depth mode: near=0, vertex shaders use the main0_z entry"): offline pipeline bases take the main0_z
+ # vertex entries. Without the key the bundled archive (1,317 MB) was made for near=-w and refused at start, and a Mac built the bases of all 31,148 shader pairs before the first frame (397 s)
+diff --git a/dm/ios/Sources/DmGamepad.m b/dm/ios/Sources/DmGamepad.m
+index 134cf81..b41ca60 100644
+--- a/dm/ios/Sources/DmGamepad.m
++++ b/dm/ios/Sources/DmGamepad.m
+@@ -268,6 +268,8 @@ static int cp_handle_key(GCKeyCode code, BOOL pressed);   // Controller applet p
+ @implementation DmGamepad {
+     NSMapTable<UITouch *, NSNumber *> *_owner;     // touch → control (with the key for C_BTN or the stick for C_STICK, << 8)
+     UITouch *_stick[2]; CGPoint _stickNow[2];      // the touch holding each stick and where it is now (0 left, 1 right)
++    CAShapeLayer *_smashRing;
++    CATextLayer *_smashLabel;
+     CGPoint _rCentre;                              // the right stick's centre: where its touch landed, dragged along past K_RSTICK_R
+     uint64_t _faceBits, _dpadBits, _btnBits;
+     NSMapTable<UITouch *, NSNumber *> *_faceOf;    // which keys each touch on the diamond currently holds
+@@ -361,6 +363,8 @@ static BOOL parseMenuPosition(NSString *value, CGPoint *out) {
+         });
+         _controls = [CALayer layer]; [self.layer addSublayer:_controls];
+         _ring = shape(_controls); _ring.fillColor = k_ringFill.CGColor;
++        _smashRing = shape(_controls);
++        _smashLabel = label(_controls, @"R");
+         _knob = shape(_controls);
+         CAShapeLayer *in = [CAShapeLayer layer]; in.fillColor = nil; in.strokeColor = k_line.CGColor; in.lineWidth = 1.5;   // inner ring of the knob
+         [_knob addSublayer:in];
+@@ -492,6 +496,8 @@ static BOOL parseMenuPosition(NSString *value, CGPoint *out) {
+     float sh = (float)(0.2 * op);
+     [CATransaction begin]; [CATransaction setDisableActions:YES];
+     _ring.fillColor = _cRingFill.CGColor; _ring.strokeColor = _cLine.CGColor; _ring.shadowOpacity = sh;
++    _smashRing.fillColor = _cRingFill.CGColor;
++    _smashRing.strokeColor = _smashLabel.foregroundColor = _cLine.CGColor;
+     _knob.strokeColor = _cLine.CGColor; _knob.shadowOpacity = sh;
+     ((CAShapeLayer *)_knob.sublayers.firstObject).strokeColor = _cLine.CGColor;
+     for (int b = 0; b < B_N; b++) { _key[b].strokeColor = _cLine.CGColor; _key[b].shadowOpacity = sh; }
+@@ -550,6 +556,7 @@ static BOOL parseMenuPosition(NSString *value, CGPoint *out) {
+ - (void)applyLayout {   // show / hide controls for Tap mode and per-control toggles
+     [CATransaction begin]; [CATransaction setDisableActions:YES];
+     for (int b = 0; b < B_N; b++) _key[b].hidden = _tap || (b >= B_LEFT ? !self.dpadOn : (isClick(b) && !self.stickClicksOn));
++    _smashRing.hidden = _smashLabel.hidden = _tap || !self.rightStickOn || !self.smashLandscape;
+     _ring.hidden = _knob.hidden = _tap || !self.leftStickOn;
+     [CATransaction commit];
+     if (_tap) [self editEnd];
+@@ -605,6 +612,14 @@ static BOOL parseMenuPosition(NSString *value, CGPoint *out) {
+ }
+ static CGPoint side(CGRect s, int right, CGFloat dx, CGFloat y) { return CGPointMake(right ? CGRectGetMaxX(s) - dx : CGRectGetMinX(s) + dx, y); }
+ - (BOOL)portraitControls { return _layout.separated && self.bounds.size.height > self.bounds.size.width; }
++- (BOOL)smashLandscape {
++    return !_layout.separated && self.bounds.size.width > self.bounds.size.height;
++}
++- (CGPoint)smashAnchorX:(CGFloat)x y:(CGFloat)y {
++    CGRect safe = self.safe;
++    return CGPointMake(CGRectGetMinX(safe) + x * safe.size.width,
++                       CGRectGetMinY(safe) + y * safe.size.height);
++}
+ - (CGPoint)portraitThumbCenter:(BOOL)right {
+     CGRect s = self.safe;
+     return CGPointMake(CGRectGetMinX(s) + s.size.width * (right ? 0.72 : 0.28),
+@@ -613,10 +628,14 @@ static CGPoint side(CGRect s, int right, CGFloat dx, CGFloat y) { return CGPoint
+ // The built-in places (in points, before the player's arrangement), then the arranged ones every other method uses: a group keeps its shape and
+ // moves as one, scaled about its own centre (see "Arranging the controls" below)
+ - (CGPoint)faceCenterBase { CGRect s = self.corner; CGFloat u = self.u;
++    if (self.smashLandscape) return [self smashAnchorX:.83 y:.53];
++
+     if (self.portraitControls) return [self portraitThumbCenter:YES];
+     CGFloat edge = _layout.separated ? K_FACE_GAP * u + MAX(K_FACE_R * u * 1.25, 22) : 0;
+     return side(s, 1, MAX(K_FACE_X * u, edge), CGRectGetMaxY(s) - MAX(K_PAD_Y * u, edge)); }
+ - (CGPoint)stickHomeBase {
++    if (self.smashLandscape) return [self smashAnchorX:.16 y:.59];
++
+     if (self.portraitControls) {
+         CGPoint p = [self portraitThumbCenter:NO];
+         if (self.dpadOn) p.x -= K_DPAD_R * self.u + 6 * self.u;
+@@ -626,6 +645,8 @@ static CGPoint side(CGRect s, int right, CGFloat dx, CGFloat y) { return CGPoint
+     return side(s, 0, K_STICK_X * self.u, CGRectGetMaxY(s) - K_PAD_Y * self.u);
+ }
+ - (CGPoint)dpadCenterBase {
++    if (self.smashLandscape && self.leftStickOn) return [self smashAnchorX:.25 y:.84];
++
+     if (self.portraitControls) {
+         CGPoint p = [self portraitThumbCenter:NO];
+         if (self.leftStickOn) p.x += K_STICK_R * self.u + 6 * self.u;
+@@ -636,11 +657,17 @@ static CGPoint side(CGRect s, int right, CGFloat dx, CGFloat y) { return CGPoint
+     return side(s, 0, K_LOW_X * u, CGRectGetMaxY(s) - K_LOW_Y * u);
+ }
+ - (CGPoint)dropCenterBase:(int)b { CGRect s = self.safe; CGFloat u = self.u; BOOL z = b == B_ZL || b == B_ZR;
++    if (self.smashLandscape) return [self smashAnchorX:(b == B_ZL ? .11 : b == B_L ? .22 : b == B_R ? .78 : .89) y:.13];
++
+     CGFloat edge = _layout.separated ? 22 : 0;
+     return side(s, b == B_ZR || b == B_R, MAX((z ? K_ZL_X : K_L_X) * u, edge), CGRectGetMinY(s) + MAX((z ? K_ZL_Y : K_L_Y) * u, edge)); }
+ - (CGPoint)clickCenterBase:(int)b { CGRect s = self.safe; CGFloat u = self.u; CGFloat edge = _layout.separated ? 22 : 0;
++    if (self.smashLandscape) return [self smashAnchorX:(b == B_RS ? .94 : .06) y:.37];
++
+     return side(s, b == B_RS, MAX(K_CLICK_X * u, edge), CGRectGetMinY(s) + MAX(K_ZL_Y * u, edge)); }
+-- (CGPoint)pillCenterBase:(int)b { CGRect s = self.safe; CGFloat u = self.u;   // − on the left, + on the right
++- (CGPoint)pillCenterBase:(int)b { CGRect s = self.safe; CGFloat u = self.u;
++    if (self.smashLandscape) return [self smashAnchorX:(b == B_PLUS ? .61 : .39) y:.09];
++      // − on the left, + on the right
+     return CGPointMake(CGRectGetMidX(s) + (b == B_PLUS ? K_PILL_DX : -K_PILL_DX) * u, CGRectGetMinY(s) + MAX(K_PILL_Y * u, _layout.separated ? 14 : 0)); }
+ 
+ - (CGPoint)faceCenter { return [self groupAnchor:G_FACE]; }
+@@ -651,9 +678,14 @@ static CGPoint side(CGRect s, int right, CGFloat dx, CGFloat y) { return CGPoint
+     if (_swapFace) b ^= 1;   // B_A(0)<->B_B(1), B_X(2)<->B_Y(3): Switch positions <-> Xbox positions
+     switch (b) { case B_A: return CGPointMake(c.x + g, c.y); case B_B: return CGPointMake(c.x, c.y + g); case B_X: return CGPointMake(c.x, c.y - g); default: return CGPointMake(c.x - g, c.y); } }
+ - (CGPoint)stickHome { return [self groupAnchor:G_STICK]; }
+-- (CGPoint)stickCentre:(int)i { return i ? _rCentre : _floating && _stick[0] ? _lCentre : self.stickHome; }
++- (CGPoint)stickCentre:(int)i { return i && self.smashLandscape ? [self smashAnchorX:.65 y:.74] : i ? _rCentre : _floating && _stick[0] ? _lCentre : self.stickHome; }
+ - (CGFloat)stickR:(int)i { return i ? K_RSTICK_R * self.u : K_STICK_R * self.u * [self groupScale:G_STICK]; }
+-- (BOOL)inRightArea:(CGPoint)p { CGRect b = _layout.controls; return p.x >= CGRectGetMaxX(b) - b.size.width * K_RSWIPE; }
++- (BOOL)inRightArea:(CGPoint)p {
++    if (self.smashLandscape) {
++        CGPoint center = [self stickCentre:1];
++        return hypot(p.x - center.x, p.y - center.y) <= [self stickR:1];
++    }
++    CGRect b = _layout.controls; return p.x >= CGRectGetMaxX(b) - b.size.width * K_RSWIPE; }
+ - (BOOL)floatZone:(CGPoint)p { return p.x < CGRectGetMidX(_layout.controls); }   // where a touch on no control takes the floating stick
+ - (CGPoint)dpadCenter { return [self groupAnchor:G_DPAD]; }
+ - (CGFloat)dpadR { return (self.leftStickOn ? K_DPAD_R : K_STICK_R) * self.u * [self groupScale:G_DPAD]; }   // D-pad alone expands to the left stick's size (upstream a724b12da)
+@@ -677,7 +709,9 @@ static int groupOf(int b) {   // the group a key moves with
+ - (CGFloat)clickR:(int)b { return K_CLICK_R * self.u * [self groupScale:groupOf(b)]; }
+ - (CGRect)pillRect:(int)b { CGFloat k = self.u * [self groupScale:groupOf(b)], w = K_PILL_W * k, h = K_PILL_H * k; CGPoint c = [self groupAnchor:groupOf(b)];
+     return CGRectMake(c.x - w / 2, c.y - h / 2, w, h); }
+-- (CGPoint)defaultMenuCenter { CGRect s = self.safe; return CGPointMake(CGRectGetMidX(s), CGRectGetMinY(s) + MAX(K_PILL_Y * self.u, _layout.separated ? 14 : 0)); }
++- (CGPoint)defaultMenuCenter { CGRect s = self.safe;
++    if (self.smashLandscape) return [self smashAnchorX:.50 y:.09];
++    return CGPointMake(CGRectGetMidX(s), CGRectGetMinY(s) + MAX(K_PILL_Y * self.u, _layout.separated ? 14 : 0)); }
+ - (CGFloat)menuHitRadius { return MAX(K_MENU_R * self.u * 1.6, 22); }
+ - (CGRect)menuTravelArea {   // inset by the drawn button radius so the gear stays inside safe and top-centre remains reachable
+     CGRect safe = self.safe;
+@@ -1059,6 +1093,10 @@ static void placeLabel(CATextLayer *t, CGPoint c, CGFloat fs) {
+     _menu.frame = CGRectMake(mc.x - mr, mc.y - mr, 2 * mr, 2 * mr); _menu.layer.cornerRadius = mr;
+     _menu.layer.shadowPath = [UIBezierPath bezierPathWithOvalInRect:_menu.bounds].CGPath;
+     [_menu setImage:[UIImage systemImageNamed:@"gearshape.fill" withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:13 * u weight:UIImageSymbolWeightSemibold]] forState:UIControlStateNormal];
++    CGPoint right = [self stickCentre:1];
++    setPath(_smashRing, circlePath(right, [self stickR:1]));
++    placeLabel(_smashLabel, right, 20 * u);
++    _smashRing.hidden = _smashLabel.hidden = _tap || !self.rightStickOn || !self.smashLandscape;
+     setPath(_ring, circlePath(self.stickHome, [self stickR:0]));
+     CGFloat k = K_KNOB_R * u * [self groupScale:G_STICK]; _knob.bounds = CGRectMake(0, 0, 2 * k, 2 * k);
+     setPath(_knob, circlePath(CGPointMake(k, k), k));
