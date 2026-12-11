@@ -40,6 +40,45 @@ jobs:
           repository: seedds/nxnative
           ref: main
 
+      - name: Prepare Thai text overlay
+        shell: bash
+        env:
+          OVERLAY_URL: ${{ secrets.POKEMON_ZA_THAI_URL }}
+        run: |
+          set -euo pipefail
+          : "${OVERLAY_URL:?The Thai translation ZIP for version 2.0.2 is not ready.}"
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --retry 2 --output "$RUNNER_TEMP/za-th.zip" "$OVERLAY_URL"
+          python3 - <<'PY'
+          import os
+          import shutil
+          from pathlib import Path, PurePosixPath
+          from zipfile import ZipFile
+
+          temp = Path(os.environ["RUNNER_TEMP"])
+          output = temp / "za-th-romfs"
+          output.mkdir()
+          roots = set()
+          with ZipFile(temp / "za-th.zip") as archive:
+              for entry in archive.infolist():
+                  path = PurePosixPath(entry.filename)
+                  if entry.is_dir() or "__MACOSX" in path.parts or path.name.startswith("."):
+                      continue
+                  if path.is_absolute() or ".." in path.parts or "\\" in entry.filename:
+                      raise SystemExit("Invalid path in translation ZIP")
+                  if "romfs" not in path.parts[:-1]:
+                      continue
+                  root_end = path.parts.index("romfs") + 1
+                  roots.add(path.parts[:root_end])
+                  if len(roots) > 1:
+                      raise SystemExit("Found multiple romfs directories in translation ZIP")
+                  target = output.joinpath(*path.parts[root_end:])
+                  target.parent.mkdir(parents=True, exist_ok=True)
+                  with archive.open(entry) as source, target.open("xb") as dest:
+                      shutil.copyfileobj(source, dest)
+          if not any(p.is_file() and p.stat().st_size for p in output.rglob("*")):
+              raise SystemExit("No translation files in the romfs directory")
+          PY
+
       - name: Free up disk space on macOS runner
         run: |
           sudo rm -rf \
@@ -425,12 +464,43 @@ jobs:
             "$GAME_DIR" \
             -k "$WORK/prod.keys" \
             -o "$OUTPUT" \
+            --romfs-overlay "$RUNNER_TEMP/za-th-romfs" \
             --allow-other-metal
 
           if [[ ! -s "$OUTPUT" ]]; then
             echo "::error::IPA build did not produce an output file."
             exit 1
           fi
+
+          python3 - "$OUTPUT" <<'PY'
+          import hashlib
+          import os
+          import re
+          import sys
+          from pathlib import Path
+          from zipfile import ZipFile
+
+          source = Path(os.environ["RUNNER_TEMP"]) / "za-th-romfs"
+          with ZipFile(sys.argv[1]) as ipa:
+              roots = {m.group(0) for name in ipa.namelist()
+                       if (m := re.match(r"Payload/[^/]+\.app/mods/[0-9]+/", name))}
+              for root in sorted(roots):
+                  for path in source.rglob("*"):
+                      if not path.is_file():
+                          continue
+                      try:
+                          packed = ipa.open(root + path.relative_to(source).as_posix())
+                      except KeyError:
+                          break
+                      with path.open("rb") as original, packed:
+                          if hashlib.file_digest(original, "sha256").digest() != hashlib.file_digest(packed, "sha256").digest():
+                              break
+                  else:
+                      print("Verified the translation overlay in the IPA.")
+                      break
+              else:
+                  raise SystemExit("The packed IPA does not match the translation overlay")
+          PY
 
           echo "IPA successfully created: $OUTPUT"
           ls -lh "$OUTPUT"
