@@ -15,7 +15,7 @@ on:
         description: "Optional nxnative profile ID override (leave blank for automatic detection)"
         required: false
         type: string
-        default: "0100AD80208A8000"
+        default: "0100F43008C44000"
 
 permissions:
   contents: read
@@ -30,8 +30,8 @@ jobs:
         if: inputs.device == 'iPhone 15 or older (BC fallback)'
         uses: actions/checkout@v4
         with:
-          repository: mianmuhammadse/nxnative
-          ref: no-bc
+          repository: mianmuhammadse/nxnative-nobc
+          ref: 38c93740036761ccc3d848739032d92c74ef411f # no-bc
 
       - name: Checkout standard nxnative version
         if: inputs.device == 'iPhone 15 Pro/Pro Max or newer (standard)'
@@ -77,9 +77,9 @@ jobs:
 
       - name: Download game files and keys
         env:
-          GAME_URL: ${{ secrets.Game_URL }}
-          UPDATE_URL: ${{ secrets.Update_URL }}
-          DLC_URL: ${{ secrets.DLC_URL }}
+          GAME_URL: ${{ secrets.POKEMON_ZA_GAME_URL }}
+          UPDATE_URL: ${{ secrets.POKEMON_ZA_UPDATE_URL }}
+          DLC_URL: ""
           KEYS_URL: ${{ secrets.Keys_URL }}
         shell: bash
         run: |
@@ -139,6 +139,7 @@ jobs:
             file "$output"
           }
 
+          : "${UPDATE_URL:?Set POKEMON_ZA_UPDATE_URL to the 2.0.2 update before running this branch}"
           download_file "$GAME_URL" "$WORK/game.download"
           download_file "$KEYS_URL" "$WORK/prod.keys"
 
@@ -335,6 +336,11 @@ jobs:
           PROFILE_ID="$(echo "${PROFILE_OVERRIDE:-$DETECTED_ID}" | tr -d '[:space:]' | tr '[:lower:]' '[:upper:]')"
           if [[ ! "$PROFILE_ID" =~ ^[0-9A-F]{16}$ ]]; then
             echo "::error::Profile ID must be exactly 16 hexadecimal characters."
+            exit 1
+          fi
+
+          if [[ "$PROFILE_ID" != "0100F43008C44000" ]]; then
+            echo "::error::This branch expects the Pokémon Legends Z-A base profile 0100F43008C44000."
             exit 1
           fi
 
