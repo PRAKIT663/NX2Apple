@@ -1,0 +1,51 @@
+"""Collect Storm 4 GL sources on a headless virtual Mac before the iOS NVN build."""
+from builder import once
+
+
+def apply(engine):
+    packer = engine / 'scripts/build_ipa_from_nsp.py'
+    code = packer.read_text()
+    anchor = "    PROG.set(step='booting the game', done=0, total=len(want) if want else None, unit='shaders')\n    say(f'booting the game in the Mac host to capture the {C"
+    code = once(code, anchor, """    if api == 'gl' and env.get('V2_PROBE') == 'source':
+        # Use the existing source collector. Compile every stage offline below.
+        henv.pop('DM_GL_CAPTURE_COMPILER', None)
+        henv['DM_PSO_PREPARE'] = '0'
+        profile = repo / 'dm/games/01003F800CF5C000/gl_capture.tsv'
+        want = {line.strip() for line in profile.read_text().splitlines() if line.strip() and not line.startswith('#')}
+        if len(want) != 387:
+            raise BuildError('Changed Storm 4 GLSL manifest')
+""" + anchor)
+    code = once(code, '        if nvn_gl and not mac:\n', """        if naruto_ui and nvn_gl:
+            cap = capture_shaders(repo, game, patched, work, dict(env, V2_PROBE='source'), logs, g, 'gl', aoc=aoc)
+            say('V2 collected the full 387-stage UI manifest')
+        elif nvn_gl and not mac:
+""")
+    code = once(code, "            cap = capture_shaders(repo, game, patched, work, env, logs, g, 'gl', msl=mac_out, aoc=aoc)",
+                """            if not naruto_ui:
+                cap = capture_shaders(repo, game, patched, work, env, logs, g, 'gl', msl=mac_out, aoc=aoc)""")
+    compile(code, str(packer), 'exec')
+    packer.write_text(code)
+
+    # Only the dedicated headless Mac source collection process gets V2_PROBE.
+    # No Metal 4 allocator or command queue is available on virtual Macs.
+    # Keep logical queue completion, GL waits and presentation receipts active.
+    queue = engine / 'dm/gfx/nvn/nvn_queue.inc'
+    anchor = '        if(n->kind==NQ_COMMANDS || n->kind==NQ_PRESENT || wait_gl) {'
+    queue.write_text(once(queue.read_text(), anchor, '''#if TARGET_OS_OSX
+        if (getenv("V2_PROBE") && getenv("DM_GL_CAPTURE")) {
+            if (wait_gl) dm_gl_wait_serial(n->wait_fence, UINT64_MAX);
+            if (n->kind == NQ_PRESENT) {
+                mtl_tex_unpin(n->texture.serial);
+                void dm_vi_frame_ticket(uint64_t,uint64_t);
+                dm_vi_frame_ticket(j->frame+1,0);
+            }
+        } else
+#endif
+''' + anchor))
+    metal = engine / 'dm/gfx/nvn/nvn_mtl.m'
+    anchor = '    g_dev = MTLCreateSystemDefaultDevice();'
+    metal.write_text(once(metal.read_text(), anchor, '''#if TARGET_OS_OSX
+    if (getenv("V2_PROBE") && getenv("DM_GL_CAPTURE"))
+        atomic_store_explicit(&g_classic_ok, 1, memory_order_relaxed);
+#endif
+''' + anchor))

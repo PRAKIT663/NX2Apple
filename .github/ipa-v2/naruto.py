@@ -22,6 +22,8 @@ def read(env):
 
 
 def configure(engine, tmp, p, height):
+    import gl_probe
+    gl_probe.apply(engine)
     table = engine / 'dm/games/settings.tsv'
     text = once(table.read_text(), '540=540p,720=720p,-1=', '540=540p,720=720p,1080=1080p,-1=')
     defaults = {'DM_NARUTO_OUTPUT': height, 'DM_SHOW_FPS': str(int(p.fps)), 'DM_METAL_HUD': '0'}
@@ -53,11 +55,18 @@ def build(tmp, p):
     # Print only known stage names, never download addresses or raw packer output.
     stages = ['game profile', 'Extracting', 'Building', 'shaders ready', 'Naruto UI capture',
               'gl_shaders.py', 'Xcode', 'IPA created', 'No space left on device',
-              'not enough free space', 'Naruto UI', 'Traceback', 'BuildError']
+              'not enough free space', 'Naruto UI', 'Traceback', 'BuildError', 'full 387-stage UI manifest',
+              'mac_host_build.log', 'gl_capture.log', 'gl_shaders.log', 'ipa.log',
+              'Missing Naruto iOS draw shader outputs', 'Missing translated Naruto',
+              'GL shader capture', 'Apple silicon', 'No Metal device', 'nvn_queue.inc',
+              'nvn_mtl.m', 'undefined symbols', 'No such file', 'fatal error',
+              'DM_ENV_FILE', 'less than 5 GB', 'not enough', 'xcodebuild', 'glslang']
     with (tmp/'packer.log').open('wb') as log:
         with subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as proc:
             for line in proc.stdout:
                 log.write(line)
+                for match in re.findall(rb'captured only [0-9]{1,4} run-time shaders|[0-9]{1,4} of [0-9]{1,4} shaders ready|Mac host \(exit -?[0-9]{1,3}\)|[0-9]{1,4} captured Naruto UI shader stages missing|(?:nvn_queue.inc|nvn_mtl.m|hle_gl.m|build_ipa_from_nsp.py):[0-9]{1,5}', line):
+                    print('Stage |', match.decode(), flush=True)
                 for stage in stages[:]:
                     if stage.lower().encode() in line.lower():
                         print('Packer marker |', stage, flush=True)
