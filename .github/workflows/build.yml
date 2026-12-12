@@ -1,9 +1,9 @@
-name: NxNative - Generic IPA Builder (Smash Ultimate 13.0.5 Thai, encrypted)
+name: NxNative - Smash Ultimate 13.0.5 Thai (Activation V2, encrypted IPA)
 
 on:
   workflow_dispatch:
   push:
-    branches: [smash-13.0.5-thai]
+    branches: [smash-activation-v2]
     paths: [.github/workflows/build.yml]
 
 permissions:
@@ -57,12 +57,15 @@ jobs:
             tools/apply_smash_thai.py
             tools/smash-handheld.patch
             tools/smash-output.patch
+            .github/ipa-v2/SmashActivation.h
+            .github/ipa-v2/smash.py
           sparse-checkout-cone-mode: false
 
-      - name: Apply Smash handheld controls
+      - name: Install Smash touch preset and Cloudflare activation
         run: |
           git apply --check smash-integration/tools/smash-handheld.patch smash-integration/tools/smash-output.patch
           git apply smash-integration/tools/smash-handheld.patch smash-integration/tools/smash-output.patch
+          python3 smash-integration/.github/ipa-v2/smash.py install .
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -363,14 +366,13 @@ jobs:
             exit 1
           fi
 
-          # Keep both deliverables on this volume. The rest of this CI-only work tree is no longer needed.
-          mv "$RUNNER_TEMP/smash-work/extract/v2031616/RomFS.img" "$RUNNER_TEMP/Smash-Thai-RomFS.img"
+          python smash-integration/.github/ipa-v2/smash.py verify "$OUTPUT"
           rm -rf "$RUNNER_TEMP/smash-work"
           df -h "$RUNNER_TEMP"
           echo "IPA successfully created: $OUTPUT"
           ls -lh "$OUTPUT"
 
-      - name: Pack and verify password-protected IPA and game data
+      - name: Pack and verify password-protected IPA
         env:
           ZIP_PASSWORD: ${{ secrets.ARTIFACT_PASSWORD }}
         shell: bash
@@ -381,43 +383,30 @@ jobs:
           import os
           from pathlib import Path
           import pyzipper
-          import zipfile
           tmp = Path(os.environ["RUNNER_TEMP"])
           password = os.environ["ZIP_PASSWORD"].encode()
           ipa = tmp / "NxNative.ipa"
-          image = tmp / "Smash-Thai-RomFS.img"
-          with zipfile.ZipFile(ipa) as z:
-              if not any(n.endswith(".app/romfs.id") for n in z.namelist()):
-                  raise SystemExit("The IPA does not contain the external RomFS identifier")
-          for source, member, target in [(ipa,"Smash-Thai.ipa","Smash-Thai-IPA.zip"),(image,"romfs.img","Smash-Thai-GameData.zip")]:
-              if not source.is_file() or source.stat().st_size == 0:
-                  raise SystemExit("Missing required build output: " + member)
-              with pyzipper.AESZipFile(tmp/target,"w",compression=pyzipper.ZIP_STORED,encryption=pyzipper.WZ_AES,allowZip64=True) as archive:
-                  archive.setpassword(password)
-                  archive.setencryption(pyzipper.WZ_AES,nbits=256)
-                  archive.write(source,member)
-              with pyzipper.AESZipFile(tmp/target) as archive:
-                  entry = archive.getinfo(member)
-                  assert entry.flag_bits & 1 and entry.wz_aes_strength == 3
-                  assert entry.file_size == source.stat().st_size
-                  archive.setpassword(password)
-                  if archive.testzip() is not None:
-                      raise SystemExit("Encrypted archive failed verification")
+          source, member, target = ipa, "Smash-Activation.ipa", "Smash-Activation-IPA.zip"
+          if not source.is_file() or source.stat().st_size == 0:
+              raise SystemExit("Missing required build output: " + member)
+          with pyzipper.AESZipFile(tmp/target,"w",compression=pyzipper.ZIP_STORED,encryption=pyzipper.WZ_AES,allowZip64=True) as archive:
+              archive.setpassword(password)
+              archive.setencryption(pyzipper.WZ_AES,nbits=256)
+              archive.write(source,member)
+          with pyzipper.AESZipFile(tmp/target) as archive:
+              entry = archive.getinfo(member)
+              assert entry.flag_bits & 1 and entry.wz_aes_strength == 3
+              assert entry.file_size == source.stat().st_size
+              archive.setpassword(password)
+              if archive.testzip() is not None:
+                  raise SystemExit("Encrypted archive failed verification")
           PYZIP
 
       - name: Upload encrypted IPA
         uses: actions/upload-artifact@v4
         with:
-          name: Smash-Thai-IPA
-          path: ${{ runner.temp }}/Smash-Thai-IPA.zip
-          if-no-files-found: error
-          compression-level: 0
-          retention-days: 7
-      - name: Upload encrypted game data
-        uses: actions/upload-artifact@v4
-        with:
-          name: Smash-Thai-GameData
-          path: ${{ runner.temp }}/Smash-Thai-GameData.zip
+          name: Smash-Activation-IPA
+          path: ${{ runner.temp }}/Smash-Activation-IPA.zip
           if-no-files-found: error
           compression-level: 0
           retention-days: 7
