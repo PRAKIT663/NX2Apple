@@ -7,10 +7,10 @@ on:
         description: "Choose the target device and texture support path"
         required: true
         type: choice
-        default: "iPhone 15 or older (BC fallback)"
+        default: "iPhone 13 - 15 / 15 Plus (BC fallback)"
         options:
-          - "iPhone 15 or older (BC fallback)"
-          - "iPhone 15 Pro/Pro Max or newer (standard)"
+          - "iPhone 13 - 15 / 15 Plus (BC fallback)"
+          - "iPhone 15 Pro or newer (standard)"
       profile_id:
         description: "Optional nxnative profile ID override (leave blank for automatic detection)"
         required: false
@@ -27,14 +27,14 @@ jobs:
 
     steps:
       - name: Checkout BC fallback version
-        if: inputs.device == 'iPhone 15 or older (BC fallback)'
+        if: inputs.device == 'iPhone 13 - 15 / 15 Plus (BC fallback)'
         uses: actions/checkout@v4
         with:
           repository: mianmuhammadse/nxnative
           ref: no-bc
 
       - name: Checkout standard nxnative version
-        if: inputs.device == 'iPhone 15 Pro/Pro Max or newer (standard)'
+        if: inputs.device == 'iPhone 15 Pro or newer (standard)'
         uses: actions/checkout@v4
         with:
           repository: seedds/nxnative
@@ -415,11 +415,20 @@ jobs:
           export DM_OODLE_OOZ="/tmp/unoodle"
           export DM_UE_DECODE=""
 
+          LOG_DIR="$RUNNER_TEMP/build-logs"
+          mkdir -p "$LOG_DIR"
+          echo "Device option: ${{ inputs.device }}" | tee "$LOG_DIR/build_ipa.log"
+          echo "Shader profile: $DM_GAME" | tee -a "$LOG_DIR/build_ipa.log"
+
           python scripts/build_ipa_from_nsp.py \
             "$GAME_DIR" \
             -k "$WORK/prod.keys" \
             -o "$OUTPUT" \
-            --allow-other-metal
+            --allow-other-metal 2>&1 | tee -a "$LOG_DIR/build_ipa.log"
+
+          grep -iE "warn|unsupported|unknown format|BC[1-7]|ASTC|fallback|shader.*fail" \
+            "$LOG_DIR/build_ipa.log" > "$LOG_DIR/texture_shader_warnings.log" || true
+          echo "Texture/shader warnings: $(wc -l < "$LOG_DIR/texture_shader_warnings.log") lines"
 
           if [[ ! -s "$OUTPUT" ]]; then
             echo "::error::IPA build did not produce an output file."
@@ -433,7 +442,7 @@ jobs:
         if: success()
         uses: actions/upload-artifact@v4
         with:
-          name: NxNative-IPA-${{ inputs.device == 'iPhone 15 or older (BC fallback)' && 'BC-Fallback' || 'Standard' }}
+          name: NxNative-IPA-${{ inputs.device == 'iPhone 13 - 15 / 15 Plus (BC fallback)' && 'BC-Fallback' || 'Standard' }}
           path: ${{ runner.temp }}/NxNative.ipa
           if-no-files-found: error
           retention-days: 7
@@ -444,6 +453,7 @@ jobs:
         with:
           name: NxNative-Build-Logs
           path: |
+            ${{ runner.temp }}/build-logs/
             ${{ runner.temp }}/GameFiles/*_build/logs/
             ${{ runner.temp }}/GameFiles/*_survey/
           if-no-files-found: ignore
