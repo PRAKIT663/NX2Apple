@@ -1,16 +1,18 @@
-name: NxNative - Generic IPA Builder (Pokemon Z-A, encrypted)
+name: NxNative - Generic IPA Builder (Pokemon Z-A, Cloudflare Activation V2)
 
 on:
   push:
-    branches: [pokemon-za-generic]
+    branches: [pokemon-za-activation-v2]
     paths: ['.github/workflows/za-encrypted.yml']
   workflow_dispatch:
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   check:
+    if: github.event_name == 'workflow_dispatch' || endsWith(github.event.head_commit.message, '[build-za]')
     runs-on: ubuntu-latest
     steps:
       - name: Check required repository settings without printing values
@@ -482,6 +484,46 @@ jobs:
           +DM_METAL_HUD	toggle	-	1	always	Performance	แสดงประสิทธิภาพ
           ZA_PATCH
 
+      - name: Check out Z-A activation files
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          path: za-integration
+          sparse-checkout: |
+            .github/ipa-v2
+      - name: Add Cloudflare activation before the Z-A launcher
+        run: python za-integration/.github/ipa-v2/za.py install .
+
+      - name: Fetch the original encrypted IPA to compare the RomFS identifier
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: '48754557185'
+          name: Pokemon-ZA-IPA
+          path: ${{ runner.temp }}/za-prior
+
+      - name: Read the original IPA when available
+        env:
+          ZIP_PASSWORD: ${{ secrets.ARTIFACT_PASSWORD }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip install pyzipper==0.3.6
+          python - <<'PYOLD'
+          import os, pyzipper, shutil
+          from pathlib import Path
+          tmp = Path(os.environ['RUNNER_TEMP'])
+          package = tmp / 'za-prior/Pokemon-ZA-IPA.zip'
+          if package.is_file():
+              with pyzipper.AESZipFile(package) as z:
+                  z.setpassword(os.environ['ZIP_PASSWORD'].encode())
+                  with z.open('Pokemon-ZA.ipa') as src, (tmp/'prior.tmp').open('wb') as dest:
+                      shutil.copyfileobj(src, dest, 1024*1024)
+              (tmp/'prior.tmp').rename(tmp/'prior.ipa')
+              package.unlink()
+          PYOLD
+
       - name: Build unsigned IPA
         shell: bash
         run: |
@@ -502,57 +544,44 @@ jobs:
             exit 1
           fi
 
+          python za-integration/.github/ipa-v2/za.py verify "$OUTPUT" "$RUNNER_TEMP/prior.ipa"
           echo "IPA successfully created: $OUTPUT"
           ls -lh "$OUTPUT"
 
-      - name: Pack and verify password-protected IPA and game data
+      - name: Pack and verify password-protected IPA
         env:
           ZIP_PASSWORD: ${{ secrets.ARTIFACT_PASSWORD }}
         shell: bash
         run: |
           set -euo pipefail
-          python -m pip install pyzipper==0.3.6
           python - <<'PYZIP'
           import os
           from pathlib import Path
           import pyzipper
-          import zipfile
           tmp = Path(os.environ["RUNNER_TEMP"])
           password = os.environ["ZIP_PASSWORD"].encode()
           ipa = tmp / "NxNative.ipa"
-          image = tmp / "za-work/extract/v393216/RomFS.img"
-          with zipfile.ZipFile(ipa) as z:
-              if not any(n.endswith(".app/romfs.id") for n in z.namelist()):
-                  raise SystemExit("The IPA does not contain the external RomFS identifier")
-          for source, member, target in [(ipa,"Pokemon-ZA.ipa","Pokemon-ZA-IPA.zip"),(image,"romfs.img","Pokemon-ZA-GameData.zip")]:
-              if not source.is_file() or source.stat().st_size == 0:
-                  raise SystemExit("Missing required build output: " + member)
-              with pyzipper.AESZipFile(tmp/target,"w",compression=pyzipper.ZIP_STORED,encryption=pyzipper.WZ_AES,allowZip64=True) as archive:
-                  archive.setpassword(password)
-                  archive.setencryption(pyzipper.WZ_AES,nbits=256)
-                  archive.write(source,member)
-              with pyzipper.AESZipFile(tmp/target) as archive:
-                  entry = archive.getinfo(member)
-                  assert entry.flag_bits & 1 and entry.wz_aes_strength == 3
-                  assert entry.file_size == source.stat().st_size
-                  archive.setpassword(password)
-                  if archive.testzip() is not None:
-                      raise SystemExit("Encrypted archive failed verification")
+          source, member, target = ipa, "Pokemon-ZA-Activation.ipa", "Pokemon-ZA-Activation-IPA.zip"
+          if not source.is_file() or source.stat().st_size == 0:
+              raise SystemExit("Missing required build output: " + member)
+          with pyzipper.AESZipFile(tmp/target,"w",compression=pyzipper.ZIP_STORED,encryption=pyzipper.WZ_AES,allowZip64=True) as archive:
+              archive.setpassword(password)
+              archive.setencryption(pyzipper.WZ_AES,nbits=256)
+              archive.write(source,member)
+          with pyzipper.AESZipFile(tmp/target) as archive:
+              entry = archive.getinfo(member)
+              assert entry.flag_bits & 1 and entry.wz_aes_strength == 3
+              assert entry.file_size == source.stat().st_size
+              archive.setpassword(password)
+              if archive.testzip() is not None:
+                  raise SystemExit("Encrypted archive failed verification")
           PYZIP
 
       - name: Upload encrypted IPA
         uses: actions/upload-artifact@v4
         with:
-          name: Pokemon-ZA-IPA
-          path: ${{ runner.temp }}/Pokemon-ZA-IPA.zip
-          if-no-files-found: error
-          compression-level: 0
-          retention-days: 7
-      - name: Upload encrypted game data
-        uses: actions/upload-artifact@v4
-        with:
-          name: Pokemon-ZA-GameData
-          path: ${{ runner.temp }}/Pokemon-ZA-GameData.zip
+          name: Pokemon-ZA-Activation-IPA
+          path: ${{ runner.temp }}/Pokemon-ZA-Activation-IPA.zip
           if-no-files-found: error
           compression-level: 0
           retention-days: 7
