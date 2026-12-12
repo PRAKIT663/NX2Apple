@@ -64,9 +64,9 @@ env:
   HEIGHT: ${{ inputs.resolution || 'auto' }}
   MEMORY: ${{ inputs.low_memory_mode || 'auto' }}
   TEXTURES: ${{ inputs.textures || 'auto' }}
-  UI_SOURCE: ${{ github.event.inputs.ui_source || 'mac_or_collector' }}
+  UI_SOURCE: ${{ github.event.inputs.ui_source || 'mac' }}
   V2_VARIANT: Verified
-  CAPTURE: ${{ (github.event_name == 'push' || inputs.ui_source == 'mac_or_collector' || inputs.shader_capture) && 'true' || 'false' }}
+  CAPTURE: ${{ (inputs.ui_source == 'mac_or_collector' || inputs.shader_capture) && 'true' || 'false' }}
   FPS: ${{ github.event.inputs.show_fps || 'true' }}
   COMPACT: ${{ github.event.inputs.compact || 'false' }}
 

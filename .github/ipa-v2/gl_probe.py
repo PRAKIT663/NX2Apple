@@ -10,6 +10,10 @@ def apply(engine):
         # Use the existing source collector. Compile every stage offline below.
         # Some games check compile success before submitting the next shader.
         henv['DM_TEST_NO_METAL4'] = '1'
+        # NVN isn't rendered by this probe. No shader_map.tsv exists until
+        # split_shaders, and the normal prefetcher would abort reading it.
+        henv['DM_NVN_PREFETCH'] = '0'
+        henv.pop('DM_NVN_RUNTIME_COMPILER', None)
         henv['DM_PSO_PREPARE'] = '0'
         profile = repo / 'dm/games/01003F800CF5C000/gl_capture.tsv'
         want = {line.strip() for line in profile.read_text().splitlines() if line.strip() and not line.startswith('#')}
@@ -41,6 +45,9 @@ def apply(engine):
     code = once(code, "            cap = capture_shaders(repo, game, patched, work, env, logs, g, 'gl', msl=mac_out, aoc=aoc)",
                 """            if not naruto_ui:
                 cap = capture_shaders(repo, game, patched, work, env, logs, g, 'gl', msl=mac_out, aoc=aoc)""")
+    anchor = "    rc = boot_mac(host, patched, henv, rd, log, CAPTURE_SECS, done, group=(api == 'gl'))"
+    code = once(code, anchor, """    timeout = 600 if api == 'gl' and env.get('V2_PROBE') == 'source' else CAPTURE_SECS
+    rc = boot_mac(host, patched, henv, rd, log, timeout, done, group=(api == 'gl'))""")
     compile(code, str(packer), 'exec')
     packer.write_text(code)
 
@@ -69,7 +76,13 @@ def apply(engine):
 ''' + anchor))
     metal = engine / 'dm/gfx/nvn/nvn_mtl.m'
     anchor = '    g_dev = MTLCreateSystemDefaultDevice();'
-    metal.write_text(once(metal.read_text(), anchor, '''#if TARGET_OS_OSX
+    mask = '    if (!p->nstage) return 0;\n    shmap_read_once();'
+    text = once(metal.read_text(), mask, """    if (!p->nstage) return 0;
+#if TARGET_OS_OSX
+    if (getenv("V2_PROBE") && getenv("DM_GL_CAPTURE")) return PROG_ST_UNKNOWN;
+#endif
+    shmap_read_once();""")
+    metal.write_text(once(text, anchor, '''#if TARGET_OS_OSX
     if (getenv("V2_PROBE") && getenv("DM_GL_CAPTURE"))
         atomic_store_explicit(&g_classic_ok, 1, memory_order_relaxed);
 #endif
