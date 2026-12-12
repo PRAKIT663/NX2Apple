@@ -4,12 +4,19 @@ on:
     branches: [naruto-storm4-v2]
 permissions:
   actions: read
+  contents: read
 jobs:
   classify:
     if: endsWith(github.event.head_commit.message, '[inspect-naruto-v2]')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: mianmuhammadse/nxnative-nobc
+          ref: 9d12f4ef33edf96728ecefaee80c9db26f5c1e16
+          sparse-checkout: dm
+          persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
           run-id: 48927241304
@@ -30,3 +37,13 @@ jobs:
               tags = [s for s in terms if s.lower() in line.lower()]
               tags += re.findall(r'(?:exit |captured only |profile needs |Error |[Ll]ess than |[Ll]ine |error code |status |signal )-?\d{1,5}\b|\b\d{1,4} of \d{1,4} shaders ready|\b[a-zA-Z0-9_]{1,36}\.(?:m|mm|c|h|cpp|py):\d{1,5}\b|\b\w{1,24}Error\b|\b[a-z][a-z_]{1,24}\.log\b',line)
               if tags: print(i, ' '.join(tags[:15]))
+          from pathlib import Path
+          known = set()
+          for f in Path('dm').rglob('*'):
+              if f.suffix in {'.c','.h','.m'}:
+                  known.update(re.findall(r'\b[A-Za-z_]\w{3,50}(?=\()', f.read_text(errors='ignore')))
+          known.update('malloc_error_break pointer being freed was not allocated corrupt free checksum incorrect object double invalid malloc zone small region out of memory buffer overflow detected heap insufficient align already allocation fatal error guard nano pointer alignment block tiny SIGABRT SIGSEGV SIGBUS dyld abort realloc memalign'.split())
+          for i,line in enumerate(data.splitlines()[-70:]):
+              words = re.findall(r'\b[A-Za-z_]\w{2,50}\b',line)
+              labels = [s for s in words if s in known or s.removeprefix('h_') in known or s.startswith(('h_gl','h_nvn','h_nn','dm_gfx'))]
+              if labels: print(i, ' '.join(labels[:14]))
