@@ -1,0 +1,330 @@
+name: Saints Row IV Re-Elected - iOS V2 (separate RomFS)
+
+on:
+  workflow_dispatch:
+    inputs:
+      device:
+        description: Texture support
+        type: choice
+        default: fallback
+        options: [fallback, standard]
+  push:
+    branches: [saints-row-iv-ios-v2]
+    paths: ['.github/workflows/saints-row-iv-v2.yml', '.github/saints-row-iv/**']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: saints-row-iv-ios-v2
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: github.event_name == 'workflow_dispatch' || endsWith(github.event.head_commit.message, '[build-sr4]')
+    runs-on: xcode-27
+    timeout-minutes: 360
+    steps:
+      - name: Check build inputs without logging values
+        env:
+          BASE: ${{ secrets.NEW_GAME_URL }}
+          KEYS: ${{ secrets.Keys_URL }}
+          ZIP_PASSWORD: ${{ secrets.ARTIFACT_PASSWORD }}
+        run: |
+          set -eu
+          : "${BASE:?Missing NEW_GAME_URL}"
+          : "${KEYS:?Missing Keys_URL}"
+          : "${ZIP_PASSWORD:?Missing ARTIFACT_PASSWORD}"
+
+      - name: Check out engine with BC fallback for iPhone 13 and later
+        if: inputs.device != 'standard'
+        uses: actions/checkout@v4
+        with:
+          repository: mianmuhammadse/nxnative
+          ref: 57d66f78b5dc40d8f631298e1151528977416086
+          persist-credentials: false
+
+      - name: Check out standard engine
+        if: inputs.device == 'standard'
+        uses: actions/checkout@v4
+        with:
+          repository: seedds/nxnative
+          ref: cf7a96396b1f2be3d9f5ef931987f864fe8e6eda
+          persist-credentials: false
+
+      - name: Check out verification and packaging tools
+        uses: actions/checkout@v4
+        with:
+          path: sr4-ci
+          persist-credentials: false
+          sparse-checkout: |
+            .github/saints-row-iv
+            tools
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Set up .NET SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: Install dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          brew install xcodegen zstd spirv-cross unar glslang
+          python -m pip install --upgrade pip
+          python -m pip install lz4 "capstone>=5,<6" fonttools backports.zstd gdown zbic
+
+          python -m pip install -r sr4-ci/tools/requirements-ipa.txt
+
+      - name: Verify automatic profile support and Metal toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          python scripts/build_ipa_from_nsp.py --help > "$RUNNER_TEMP/sr4-options"
+          grep -q -- '--title-id' "$RUNNER_TEMP/sr4-options"
+          grep -q -- '--provisional' "$RUNNER_TEMP/sr4-options"
+          test -s dm/games/profile_guess.py
+          (cd sr4-ci && python -c 'from tools.build_private_game_ipa import write_encrypted_zip, load_aes_zip; load_aes_zip()')
+          xcrun --sdk iphoneos --show-sdk-path
+          if ! xcrun --sdk iphoneos metal --version >/dev/null 2>&1; then
+            xcodebuild -downloadComponent MetalToolchain
+            xcrun --sdk iphoneos metal --version
+          fi
+          df -h "$RUNNER_TEMP"
+
+      - name: Download game files and keys
+        env:
+          GAME_URL: ${{ secrets.NEW_GAME_URL }}
+          UPDATE_URL: ${{ secrets.NEW_UPDATE_URL }}
+          DLC_URL: ${{ secrets.NEW_DLC_URL }}
+          KEYS_URL: ${{ secrets.Keys_URL }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          WORK="$RUNNER_TEMP/nxnative"
+          mkdir -p "$WORK"
+
+          download_file() {
+            local url="$1"
+            local output="$2"
+            local file_id
+
+            if [[ -z "${url:-}" ]]; then
+              echo "::error::A required download URL is empty."
+              exit 1
+            fi
+
+            if [[ "$url" == *"gofile.io"* ]]; then
+              echo "Downloading $(basename "$output") from Gofile..."
+              curl -sSL --fail --retry 3 -A "Mozilla/5.0" -o "$output" "$url"
+            else
+              file_id="$(python - "$url" <<'PY'
+          import re
+          import sys
+          from urllib.parse import parse_qs, urlparse
+
+          url = sys.argv[1].strip()
+          parsed = urlparse(url)
+          query = parse_qs(parsed.query)
+          file_id = None
+
+          if parsed.netloc.lower() in ("drive.google.com", "www.drive.google.com"):
+              match = re.search(r"/file/d/([^/]+)", parsed.path)
+              if match:
+                  file_id = match.group(1)
+              elif query.get("id"):
+                  file_id = query["id"][0]
+
+          if not file_id and re.fullmatch(r"[-A-Za-z0-9_]{20,}", url):
+              file_id = url
+
+          if not file_id:
+              raise SystemExit("Could not extract a Google Drive file ID.")
+
+          print(file_id)
+          PY
+              )"
+              echo "Downloading $(basename "$output")..."
+              gdown "$file_id" -O "$output"
+            fi
+
+            if [[ ! -s "$output" ]]; then
+              echo "::error::Downloaded file is empty."
+              exit 1
+            fi
+
+            file "$output"
+          }
+
+          download_file "$GAME_URL" "$WORK/game.download"
+          download_file "$KEYS_URL" "$WORK/prod.keys"
+
+          if [[ -n "${UPDATE_URL:-}" ]]; then
+            download_file "$UPDATE_URL" "$WORK/update.download"
+          else
+            echo "No UPDATE_URL configured; continuing without an update."
+          fi
+
+          if [[ -n "${DLC_URL:-}" ]]; then
+            download_file "$DLC_URL" "$WORK/dlc.download"
+          else
+            echo "No DLC_URL configured; continuing without DLC."
+          fi
+
+          chmod 600 "$WORK/prod.keys"
+
+      - name: Extract RAR archives or accept direct game packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          WORK="$RUNNER_TEMP/nxnative"
+          GAME_DIR="$RUNNER_TEMP/GameFiles"
+          mkdir -p "$GAME_DIR"
+
+          python - "$WORK" "$GAME_DIR" <<'PY'
+          import shutil
+          import subprocess
+          import sys
+          from pathlib import Path
+
+          work = Path(sys.argv[1])
+          game_dir = Path(sys.argv[2])
+          package_extensions = {".nsp", ".xci", ".nsz", ".xcz"}
+          rar_signatures = (b"Rar!\x1a\x07\x00", b"Rar!\x1a\x07\x01\x00")
+
+          def validate_package(path: Path):
+              with path.open("rb") as f:
+                  magic = f.read(4)
+                  f.seek(0x100)
+                  xci_magic = f.read(4)
+
+              suffix = path.suffix.lower()
+              if suffix in (".nsp", ".nsz") and magic != b"PFS0":
+                  raise SystemExit(f"Invalid {suffix} package signature: {path.name}")
+              if suffix in (".xci", ".xcz") and xci_magic != b"HEAD":
+                  raise SystemExit(f"Invalid {suffix} package signature: {path.name}")
+
+          def add_package(source: Path, label: str):
+              target = game_dir / source.name
+              if target.exists():
+                  raise SystemExit("Duplicate package filename: " + source.name)
+
+              validate_package(source)
+              shutil.move(str(source), str(target))
+              print(f"Added {label}: {target.name} ({target.stat().st_size:,} bytes)")
+
+          def process_download(label: str):
+              source = work / f"{label}.download"
+              if not source.exists():
+                  print(f"No {label} download; skipping.")
+                  return
+
+              with source.open("rb") as f:
+                  signature = f.read(8)
+                  f.seek(0x100)
+                  xci_sig = f.read(4)
+
+              is_rar = any(signature.startswith(magic) for magic in rar_signatures)
+              if is_rar:
+                  extract_dir = work / f"extracted-{label}"
+                  extract_dir.mkdir(parents=True, exist_ok=True)
+                  print(f"{label}: RAR archive detected; extracting.")
+                  subprocess.run(["unar", "-o", str(extract_dir), str(source)], check=True)
+
+                  packages = sorted(
+                      p for p in extract_dir.rglob("*")
+                      if p.is_file() and p.suffix.lower() in package_extensions
+                  )
+                  if not packages:
+                      raise SystemExit(f"No NSP/XCI/NSZ/XCZ packages found in the {label} RAR archive.")
+
+                  for package in packages:
+                      add_package(package, label)
+              else:
+                  print(f"{label}: not a RAR archive; checking as a direct package.")
+                  if signature[:4] == b"PFS0":
+                      extension = ".nsp"
+                  elif xci_sig == b"HEAD":
+                      extension = ".xci"
+                  else:
+                      raise SystemExit(
+                          f"{label} is not a recognized RAR archive or direct NSP/XCI package."
+                      )
+
+                  target = game_dir / f"{label}{extension}"
+                  if target.exists():
+                      raise SystemExit(f"Output package already exists: {target.name}")
+
+                  shutil.move(str(source), str(target))
+                  validate_package(target)
+                  print(f"Added direct package: {target.name} ({target.stat().st_size:,} bytes)")
+
+          for item in ("game", "update", "dlc"):
+              process_download(item)
+
+          packages = sorted(
+              p for p in game_dir.iterdir()
+              if p.is_file() and p.suffix.lower() in package_extensions
+          )
+          if not packages:
+              raise SystemExit("No game packages were prepared.")
+
+          print("\n=== Prepared game packages ===")
+          for package in packages:
+              print(f"{package.name}: {package.stat().st_size:,} bytes")
+          PY
+
+          test -s "$WORK/prod.keys"
+
+      - name: Select Saints Row IV by package metadata and build unsigned IPA
+        shell: bash
+        run: |
+          set -euo pipefail
+          # The builder checks the actual title and derives a profile from the survey
+          # when no registered or same-build profile exists. Keep its tools together.
+          python -u scripts/build_ipa_from_nsp.py "$RUNNER_TEMP/GameFiles" \
+            -k "$RUNNER_TEMP/nxnative/prod.keys" --title-id 01008D100D43E000 \
+            --work-dir "$RUNNER_TEMP/sr4-work" --keep-extracted --romfs separate \
+            --allow-other-metal --progress lines -o "$RUNNER_TEMP/SaintsRowIV.ipa"
+          test -s "$RUNNER_TEMP/SaintsRowIV.ipa"
+
+      - name: Report profile and archive counts
+        if: always()
+        continue-on-error: true
+        run: python sr4-ci/.github/saints-row-iv/report.py
+
+      - name: Validate ARM64 and RomFS identity and verify both encrypted ZIPs
+        env:
+          ZIP_PASSWORD: ${{ secrets.ARTIFACT_PASSWORD }}
+        run: python -u sr4-ci/.github/saints-row-iv/package.py
+
+      - name: Upload encrypted IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: SaintsRowIV-IPA
+          path: ${{ runner.temp }}/SaintsRowIV-IPA.zip
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+      - name: Upload encrypted RomFS
+        uses: actions/upload-artifact@v4
+        with:
+          name: SaintsRowIV-RomFS
+          path: ${{ runner.temp }}/SaintsRowIV-RomFS.zip
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+      - name: Remove temporary input and output files
+        if: always()
+        run: |
+          set -eu
+          : "${RUNNER_TEMP:?}"
+          rm -rf "$RUNNER_TEMP"/{nxnative,GameFiles,sr4-work,sr4-IPA,sr4-RomFS}
+          rm -f "$RUNNER_TEMP"/SaintsRowIV{.ipa,-IPA.zip,-RomFS.zip}
