@@ -1,45 +1,74 @@
-name: NxNative - Generic IPA Builder (Smash Ultimate 13.0.5 Thai, encrypted)
+name: NxNative - Generic IPA Builder V2
+run-name: Generic IPA Builder V2 · ${{ github.event_name == 'push' && 'Preflight' || inputs.profile_id || 'Auto' }}
 
 on:
-  workflow_dispatch:
   push:
-    branches: [smash-13.0.5-thai]
-    paths: [.github/workflows/build.yml]
+    branches: [generic-ipa-builder-v2]
+    paths: ['.github/workflows/build.yml', '.github/ipa-v2/**', 'tools/smash-*.patch', 'tools/apply_smash_thai.py']
+  workflow_dispatch:
+    inputs:
+      device:
+        description: Device preset (Metal checks BC support at launch)
+        type: choice
+        default: iPhone 13 - 15 / 15 Plus (BC fallback)
+        options: ['iPhone 13 - 15 / 15 Plus (BC fallback)', 'iPhone 15 Pro or newer (standard)']
+      profile_id:
+        description: 'Base title ID. 01006A800016E000 selects Smash Thai 13.0.5. Blank uses generic secrets.'
+        type: string
+        default: '01006A800016E000'
+      resolution:
+        description: Initial output height (editable in launcher)
+        type: choice
+        options: ['auto', '480', '540', '720', '1080']
+        default: 'auto'
+      low_memory_mode:
+        description: Handheld defaults and 32 MiB NVN upload budget
+        type: choice
+        options: ['auto', 'on', 'off']
+        default: 'auto'
+      textures:
+        description: BC fallback on unsupported hardware (rgba uses more memory)
+        type: choice
+        options: ['auto', 'bc1', 'rgba']
+        default: 'auto'
+      shader_capture:
+        description: Save missing NVN shaders and GL sources locally on device
+        type: boolean
+        default: false
+      show_fps:
+        description: Enable FPS display by default
+        type: boolean
+        default: true
+      compact:
+        description: Omit offline NVN pipeline archive (may slow first launch)
+        type: boolean
+        default: false
+      diagnostics_only:
+        description: Test tools and synthetic data only, without secrets or game files
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
+concurrency:
+  group: ipa-v2-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: false
+
 jobs:
-  check:
-    if: github.event_name == 'workflow_dispatch' || endsWith(github.event.head_commit.message, '[build-smash]')
-    runs-on: ubuntu-latest
-    steps:
-      - name: Check required repository settings without printing values
-        env:
-          ZIP_PASSWORD: ${{ secrets.ARTIFACT_PASSWORD }}
-          PATCH: ${{ secrets.SMASH_PATCH_URL }}
-          BASE: ${{ secrets.SMASH_GAME_URL }}
-          UPDATE: ${{ secrets.SMASH_UPDATE_URL }}
-          KEYS: ${{ secrets.Keys_URL }}
-        run: |
-          missing=0
-          check_setting() {
-            if [ -z "$2" ]; then
-              echo "::error::Missing repository secret $1"
-              missing=1
-            fi
-          }
-          check_setting ARTIFACT_PASSWORD "$ZIP_PASSWORD"
-          check_setting SMASH_PATCH_URL "$PATCH"
-          check_setting SMASH_GAME_URL "$BASE"
-          check_setting SMASH_UPDATE_URL "$UPDATE"
-          check_setting Keys_URL "$KEYS"
-          exit "$missing"
-  build:
-    needs: check
+  builder:
     runs-on: xcode-27
     timeout-minutes: 360
-
+    env:
+      TITLE: ${{ github.event_name == 'push' && '01006A800016E000' || inputs.profile_id }}
+      DEVICE: ${{ inputs.device || 'iPhone 13 - 15 / 15 Plus (BC fallback)' }}
+      HEIGHT: ${{ inputs.resolution || 'auto' }}
+      MEMORY: ${{ inputs.low_memory_mode || 'auto' }}
+      TEXTURES: ${{ inputs.textures || 'auto' }}
+      CAPTURE: ${{ github.event_name == 'push' && 'true' || github.event.inputs.shader_capture || 'false' }}
+      FPS: ${{ github.event.inputs.show_fps || 'true' }}
+      COMPACT: ${{ github.event.inputs.compact || 'false' }}
+      FULL_BUILD: ${{ github.event_name == 'workflow_dispatch' && !inputs.diagnostics_only }}
     steps:
       - name: Checkout BC fallback version
         uses: actions/checkout@v4
@@ -48,41 +77,37 @@ jobs:
           repository: mianmuhammadse/nxnative-nobc
           ref: 38c93740036761ccc3d848739032d92c74ef411f # no-bc
 
-      - name: Check out the Thai patch integration
+      - name: Check out the V2 adapter
         uses: actions/checkout@v4
         with:
-          path: smash-integration
+          path: integration
           persist-credentials: false
           sparse-checkout: |
+            .github/ipa-v2
             tools/apply_smash_thai.py
             tools/smash-handheld.patch
             tools/smash-output.patch
           sparse-checkout-cone-mode: false
-
-      - name: Apply Smash handheld controls
-        run: |
-          git apply --check smash-integration/tools/smash-handheld.patch smash-integration/tools/smash-output.patch
-          git apply smash-integration/tools/smash-handheld.patch smash-integration/tools/smash-output.patch
 
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
           python-version: "3.13"
 
-      - name: Set up .NET SDK
-        uses: actions/setup-dotnet@v4
-        with:
-          dotnet-version: "10.0.x"
-
-      - name: Install dependencies
-        shell: bash
+      - name: Exercise the pinned adapter with synthetic fixtures
         run: |
-          set -euo pipefail
-          brew install xcodegen zstd spirv-cross unar glslang
-          python -m pip install --upgrade pip
-          python -m pip install lz4 "capstone>=5,<6" fonttools backports.zstd gdown zbic
+          python -m pip install pyzipper==0.3.6 backports.zstd
+          python integration/.github/ipa-v2/test_builder.py -v
+          python integration/.github/ipa-v2/builder.py configure
+          python scripts/build_ipa_from_nsp.py --help >/dev/null
+          xcrun --sdk iphoneos --show-sdk-path
+          xcrun swiftc -frontend -parse dm/ios/Sources/Launcher.swift
+          git diff --check
+          echo "### Generic IPA Builder V2" >> "$GITHUB_STEP_SUMMARY"
+          echo "Adapter checks passed. Full build requested: $FULL_BUILD" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Fetch the pinned peanuts-native Smash archive reader
+        if: env.TITLE == '01006A800016E000'
         uses: actions/checkout@v4
         with:
           repository: igawa6/peanuts-native
@@ -93,6 +118,7 @@ jobs:
           sparse-checkout-cone-mode: false
 
       - name: Integrate and check the Smash archive reader
+        if: env.TITLE == '01006A800016E000'
         shell: bash
         run: |
           set -euo pipefail
@@ -111,7 +137,41 @@ jobs:
               raise SystemExit("Smash archive decompression check failed")
           PYTHON
 
-      - name: Check pinned builder, game profile and Apple toolchain
+      - name: Check required settings
+        if: env.FULL_BUILD == 'true'
+        env:
+          PASSWORD: ${{ secrets.ARTIFACT_PASSWORD }}
+          KEYS: ${{ secrets.Keys_URL }}
+          BASE: ${{ secrets.Game_URL }}
+          SMASH_BASE: ${{ secrets.SMASH_GAME_URL }}
+          SMASH_UPDATE: ${{ secrets.SMASH_UPDATE_URL }}
+          SMASH_PATCH: ${{ secrets.SMASH_PATCH_URL }}
+        run: |
+          set -eu
+          : "${PASSWORD:?Missing ARTIFACT_PASSWORD}" "${KEYS:?Missing Keys_URL}"
+          if [[ "$TITLE" == 01006A800016E000 ]]; then
+            : "${SMASH_BASE:?Missing SMASH_GAME_URL}" "${SMASH_UPDATE:?Missing SMASH_UPDATE_URL}" "${SMASH_PATCH:?Missing SMASH_PATCH_URL}"
+          else
+            : "${BASE:?Missing Game_URL}"
+          fi
+
+      - name: Set up .NET SDK
+        if: env.FULL_BUILD == 'true'
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: Install dependencies
+        if: env.FULL_BUILD == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          brew install xcodegen zstd spirv-cross unar glslang
+          python -m pip install --upgrade pip
+          python -m pip install lz4 "capstone>=5,<6" fonttools backports.zstd gdown zbic
+
+      - name: Check Metal compiler
+        if: env.FULL_BUILD == 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -121,18 +181,21 @@ jobs:
             xcodebuild -downloadComponent MetalToolchain
             xcrun --sdk iphoneos metal --version
           fi
-          test -s dm/games/01006A800016E000/game.tsv
 
       - name: Download game files and keys
+        if: env.FULL_BUILD == 'true'
         env:
-          GAME_URL: ${{ secrets.SMASH_GAME_URL }}
-          UPDATE_URL: ${{ secrets.SMASH_UPDATE_URL }}
+          GAME_URL: ${{ secrets.Game_URL }}
+          SMASH_BASE: ${{ secrets.SMASH_GAME_URL }}
+          UPDATE_URL: ${{ secrets.Update_URL }}
+          SMASH_UPDATE: ${{ secrets.SMASH_UPDATE_URL }}
           PATCH_URL: ${{ secrets.SMASH_PATCH_URL }}
-          DLC_URL: ""
           KEYS_URL: ${{ secrets.Keys_URL }}
         shell: bash
         run: |
           set -euo pipefail
+          trap 'echo "::error::Input preparation failed at workflow shell line $LINENO" >&3' ERR
+          exec 3>&1 > /dev/null 2>&1
           WORK="$RUNNER_TEMP/nxnative"
           mkdir -p "$WORK"
 
@@ -148,7 +211,7 @@ jobs:
 
             if [[ "$url" == *"gofile.io"* ]]; then
               echo "Downloading $(basename "$output") from Gofile..."
-              curl -L --fail --retry 3 -A "Mozilla/5.0" -o "$output" "$url"
+              curl -L --fail --retry 3 -A "Mozilla/5.0" -o "$output" -- "$url"
             else
               file_id="$(python - "$url" <<'PY'
           import re
@@ -188,29 +251,25 @@ jobs:
             file "$output"
           }
 
-          : "${UPDATE_URL:?Set SMASH_UPDATE_URL to the 13.0.5 update before running this branch}"
-          download_file "$PATCH_URL" "$WORK/patch.zip"
+          umask 077
+          if [[ "$TITLE" == 01006A800016E000 ]]; then
+            GAME_URL="$SMASH_BASE"
+            UPDATE_URL="$SMASH_UPDATE"
+            download_file "$PATCH_URL" "$WORK/patch.zip"
+          fi
           download_file "$GAME_URL" "$WORK/game.download"
           download_file "$KEYS_URL" "$WORK/prod.keys"
-
           if [[ -n "${UPDATE_URL:-}" ]]; then
             download_file "$UPDATE_URL" "$WORK/update.download"
-          else
-            echo "No UPDATE_URL configured; continuing without an update."
           fi
-
-          if [[ -n "${DLC_URL:-}" ]]; then
-            download_file "$DLC_URL" "$WORK/dlc.download"
-          else
-            echo "No DLC_URL configured; continuing without DLC."
-          fi
-
-          chmod 600 "$WORK/prod.keys"
 
       - name: Extract RAR archives or accept direct game packages
+        if: env.FULL_BUILD == 'true'
         shell: bash
         run: |
           set -euo pipefail
+          trap 'echo "::error::Input preparation failed at workflow shell line $LINENO" >&3' ERR
+          exec 3>&1 > /dev/null 2>&1
           WORK="$RUNNER_TEMP/nxnative"
           GAME_DIR="$RUNNER_TEMP/GameFiles"
           mkdir -p "$GAME_DIR"
@@ -265,6 +324,8 @@ jobs:
                   print(f"{label}: RAR archive detected; extracting.")
                   subprocess.run(["unar", "-o", str(extract_dir), str(source)], check=True)
 
+                  if any(item.is_symlink() for item in extract_dir.rglob("*")):
+                      raise SystemExit("Links are not accepted in packages")
                   packages = sorted(
                       p for p in extract_dir.rglob("*")
                       if p.is_file() and p.suffix.lower() in package_extensions
@@ -295,7 +356,7 @@ jobs:
                   validate_package(target)
                   print(f"Added direct package: {target.name} ({target.stat().st_size:,} bytes)")
 
-          for item in ("game", "update", "dlc"):
+          for item in ("game", "update"):
               process_download(item)
 
           packages = sorted(
@@ -312,112 +373,70 @@ jobs:
 
           test -s "$WORK/prod.keys"
 
-      - name: Apply the Thai patch to the updated image during extraction
-        shell: bash
-        run: |
-          set -eu
-          python - <<'PYHOOK'
-          from pathlib import Path
-          p = Path("scripts/build_ipa_from_nsp.py")
-          src = p.read_text()
-          anchor = "    game = dirs[pkg_ver]\n"
-          if src.count(anchor) != 1:
-              raise SystemExit("The pinned extraction entry point changed")
-          patch = """    if app != 0x01006A800016E000 or game.name != 'v2031616':
-                  raise BuildError('Expected Smash Ultimate with update 13.0.5')
-              subprocess.run([sys.executable, str(repo / 'smash-integration/tools/apply_smash_thai.py'), str(game / 'RomFS.img'), str(Path(os.environ['RUNNER_TEMP']) / 'nxnative/patch.zip')], check=True)
-          """
-          src = src.replace(anchor, anchor + patch)
-          guard = "    if not prepare_xcode and free_gb(out_ipa.parent) < 5:"
-          if src.count(guard) != 1:
-              raise SystemExit("The pinned IPA packing step changed")
-          cleanup = """    staged = Path(os.environ['RUNNER_TEMP']) / 'GameFiles'
-              if nsp_dir != staged.resolve() or not (game / 'RomFS.img').is_file():
-                  raise BuildError('Expected the runner staging directory and merged RomFS')
-              for package in staged.iterdir():
-                  if package.is_file() and package.suffix.lower() in {'.nsp', '.xci', '.nsz', '.xcz'}:
-                      package.unlink()
-              say(f'Before IPA packaging: {free_gb(out_ipa.parent):.1f} GB available')
-          """
-          p.write_text(src.replace(guard, cleanup + guard))
-          PYHOOK
-          python -m py_compile scripts/build_ipa_from_nsp.py
+      - name: Build unsigned IPA and match its external image
+        if: env.FULL_BUILD == 'true'
+        run: python integration/.github/ipa-v2/builder.py build
 
-      - name: Build unsigned IPA
-        shell: bash
-        run: |
-          set -euo pipefail
-          WORK="$RUNNER_TEMP/nxnative"
-          GAME_DIR="$RUNNER_TEMP/GameFiles"
-          OUTPUT="$RUNNER_TEMP/NxNative.ipa"
-
-
-          python scripts/build_ipa_from_nsp.py \
-            "$GAME_DIR" \
-            -k "$WORK/prod.keys" \
-            -o "$OUTPUT" \
-            --keep-extracted --romfs separate --work-dir "$RUNNER_TEMP/smash-work" --allow-other-metal
-
-          if [[ ! -s "$OUTPUT" ]]; then
-            echo "::error::IPA build did not produce an output file."
-            exit 1
-          fi
-
-          # Keep both deliverables on this volume. The rest of this CI-only work tree is no longer needed.
-          mv "$RUNNER_TEMP/smash-work/extract/v2031616/RomFS.img" "$RUNNER_TEMP/Smash-Thai-RomFS.img"
-          rm -rf "$RUNNER_TEMP/smash-work"
-          df -h "$RUNNER_TEMP"
-          echo "IPA successfully created: $OUTPUT"
-          ls -lh "$OUTPUT"
-
-      - name: Pack and verify password-protected IPA and game data
+      - name: Encrypt and read back both ZIPs
+        if: env.FULL_BUILD == 'true'
         env:
           ZIP_PASSWORD: ${{ secrets.ARTIFACT_PASSWORD }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          python -m pip install pyzipper==0.3.6
-          python - <<'PYZIP'
-          import os
-          from pathlib import Path
-          import pyzipper
-          import zipfile
-          tmp = Path(os.environ["RUNNER_TEMP"])
-          password = os.environ["ZIP_PASSWORD"].encode()
-          ipa = tmp / "NxNative.ipa"
-          image = tmp / "Smash-Thai-RomFS.img"
-          with zipfile.ZipFile(ipa) as z:
-              if not any(n.endswith(".app/romfs.id") for n in z.namelist()):
-                  raise SystemExit("The IPA does not contain the external RomFS identifier")
-          for source, member, target in [(ipa,"Smash-Thai.ipa","Smash-Thai-IPA.zip"),(image,"romfs.img","Smash-Thai-GameData.zip")]:
-              if not source.is_file() or source.stat().st_size == 0:
-                  raise SystemExit("Missing required build output: " + member)
-              with pyzipper.AESZipFile(tmp/target,"w",compression=pyzipper.ZIP_STORED,encryption=pyzipper.WZ_AES,allowZip64=True) as archive:
-                  archive.setpassword(password)
-                  archive.setencryption(pyzipper.WZ_AES,nbits=256)
-                  archive.write(source,member)
-              with pyzipper.AESZipFile(tmp/target) as archive:
-                  entry = archive.getinfo(member)
-                  assert entry.flag_bits & 1 and entry.wz_aes_strength == 3
-                  assert entry.file_size == source.stat().st_size
-                  archive.setpassword(password)
-                  if archive.testzip() is not None:
-                      raise SystemExit("Encrypted archive failed verification")
-          PYZIP
+        run: python integration/.github/ipa-v2/builder.py pack
 
       - name: Upload encrypted IPA
+        if: env.FULL_BUILD == 'true'
         uses: actions/upload-artifact@v4
         with:
-          name: Smash-Thai-IPA
-          path: ${{ runner.temp }}/Smash-Thai-IPA.zip
+          name: V2-IPA
+          path: ${{ runner.temp }}/V2-IPA.zip
           if-no-files-found: error
           compression-level: 0
           retention-days: 7
-      - name: Upload encrypted game data
+
+      - name: Upload encrypted GameData
+        if: env.FULL_BUILD == 'true'
         uses: actions/upload-artifact@v4
         with:
-          name: Smash-Thai-GameData
-          path: ${{ runner.temp }}/Smash-Thai-GameData.zip
+          name: V2-GameData
+          path: ${{ runner.temp }}/V2-GameData.zip
           if-no-files-found: error
           compression-level: 0
           retention-days: 7
+
+      - name: Encrypt diagnostics and available packer log
+        if: ${{ !cancelled() && env.FULL_BUILD == 'true' && hashFiles('integration/.github/ipa-v2/builder.py') != '' }}
+        env:
+          ZIP_PASSWORD: ${{ secrets.ARTIFACT_PASSWORD }}
+          JOB_STATUS: ${{ job.status }}
+        run: |
+          if [[ -n "$ZIP_PASSWORD" ]]; then
+            python integration/.github/ipa-v2/builder.py report
+          fi
+
+      - name: Upload encrypted Diagnostics
+        if: ${{ !cancelled() && env.FULL_BUILD == 'true' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: V2-Diagnostics
+          path: ${{ runner.temp }}/V2-Diagnostics.zip
+          if-no-files-found: ignore
+          compression-level: 0
+          retention-days: 7
+
+      - name: Upload encrypted Build-Logs
+        if: ${{ !cancelled() && env.FULL_BUILD == 'true' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: V2-Build-Logs
+          path: ${{ runner.temp }}/V2-Build-Logs.zip
+          if-no-files-found: ignore
+          compression-level: 0
+          retention-days: 7
+
+      - name: Remove the runner's temporary inputs and plaintext outputs
+        if: always() && env.FULL_BUILD == 'true'
+        run: |
+          set -eu
+          : "${RUNNER_TEMP:?}"
+          rm -rf "$RUNNER_TEMP"/{nxnative,GameFiles,v2-work}
+          rm -f "$RUNNER_TEMP"/{packer.log,NxNative.ipa,romfs.img,diagnostics.json,verified.json}
