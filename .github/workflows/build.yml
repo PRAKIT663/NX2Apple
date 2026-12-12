@@ -1,10 +1,8 @@
-name: NxNative - Generic IPA Builder V2
-run-name: Generic IPA Builder V2 · ${{ github.event_name == 'push' && 'Preflight' || inputs.profile_id || 'Auto' }}
-
+name: Generic IPA Builder V2 - Naruto Storm 4
+run-name: Naruto Storm 4 V2 · ${{ inputs.resolution || 'auto' }} · ${{ inputs.device || 'iPhone 13+' }}
 on:
   push:
-    branches: [generic-ipa-builder-v2]
-    paths: ['.github/workflows/build.yml', '.github/ipa-v2/**', 'tools/smash-*.patch', 'tools/apply_smash_thai.py']
+    branches: [naruto-storm4-v2]
   workflow_dispatch:
     inputs:
       device:
@@ -12,10 +10,6 @@ on:
         type: choice
         default: iPhone 13 - 15 / 15 Plus (BC fallback)
         options: ['iPhone 13 - 15 / 15 Plus (BC fallback)', 'iPhone 15 Pro or newer (standard)']
-      profile_id:
-        description: 'Base title ID. 01006A800016E000 selects Smash Thai 13.0.5. Blank uses generic secrets.'
-        type: string
-        default: '01006A800016E000'
       resolution:
         description: Initial output height (editable in launcher)
         type: choice
@@ -43,159 +37,167 @@ on:
         description: Omit offline NVN pipeline archive (may slow first launch)
         type: boolean
         default: false
-      diagnostics_only:
-        description: Test tools and synthetic data only, without secrets or game files
+      test_only:
+        description: Build and verify privately on the runner without publishing game files or raw logs
         type: boolean
         default: false
+      include_dlc:
+        description: Include matching DLC from DLC_URL and verify the packaged content
+        type: boolean
+        default: true
 
 permissions:
   contents: read
 
 concurrency:
-  group: ipa-v2-${{ github.ref }}-${{ github.event_name }}
+  group: naruto-v2-${{ github.ref }}
   cancel-in-progress: false
 
+env:
+  TITLE: '01006CF00CF60000'
+  DEVICE: ${{ inputs.device || 'iPhone 13 - 15 / 15 Plus (BC fallback)' }}
+  HEIGHT: ${{ inputs.resolution || 'auto' }}
+  MEMORY: ${{ inputs.low_memory_mode || 'auto' }}
+  TEXTURES: ${{ inputs.textures || 'auto' }}
+  CAPTURE: ${{ github.event.inputs.shader_capture || 'false' }}
+  FPS: ${{ github.event.inputs.show_fps || 'true' }}
+  COMPACT: ${{ github.event.inputs.compact || 'false' }}
+
 jobs:
-  builder:
+  controls:
+    name: Compile Naruto touch controls and display settings for iPhone
     runs-on: xcode-27
-    timeout-minutes: 360
-    env:
-      TITLE: ${{ github.event_name == 'push' && '01006A800016E000' || inputs.profile_id }}
-      DEVICE: ${{ inputs.device || 'iPhone 13 - 15 / 15 Plus (BC fallback)' }}
-      HEIGHT: ${{ inputs.resolution || 'auto' }}
-      MEMORY: ${{ inputs.low_memory_mode || 'auto' }}
-      TEXTURES: ${{ inputs.textures || 'auto' }}
-      CAPTURE: ${{ github.event_name == 'push' && 'true' || github.event.inputs.shader_capture || 'false' }}
-      FPS: ${{ github.event.inputs.show_fps || 'true' }}
-      COMPACT: ${{ github.event.inputs.compact || 'false' }}
-      FULL_BUILD: ${{ github.event_name == 'workflow_dispatch' && !inputs.diagnostics_only }}
+    timeout-minutes: 15
     steps:
-      - name: Checkout BC fallback version
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
         with:
           persist-credentials: false
-          repository: mianmuhammadse/nxnative-nobc
-          ref: 38c93740036761ccc3d848739032d92c74ef411f # no-bc
-
-      - name: Check out the V2 adapter
+          ref: 3490002fa2bde11a8121f53eafa873c1ddfe89e3
+          sparse-checkout: tools/naruto
+      - name: Check out the V2 profile
         uses: actions/checkout@v4
         with:
           path: integration
+          sparse-checkout: .github/ipa-v2
           persist-credentials: false
-          sparse-checkout: |
-            .github/ipa-v2
-            tools/apply_smash_thai.py
-            tools/smash-handheld.patch
-            tools/smash-output.patch
-          sparse-checkout-cone-mode: false
+      - uses: actions/checkout@v4
+        with:
+          repository: mianmuhammadse/nxnative-nobc
+          ref: 9d12f4ef33edf96728ecefaee80c9db26f5c1e16
+          path: engine
+          persist-credentials: false
+      - name: Apply the native controls and compile both iOS sources with the device SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/issuer-test"
+          "$RUNNER_TEMP/issuer-test/bin/pip" install cryptography
+          NARUTO_ACTIVATION_SEED=ci-fixture-only-ci-fixture-only-ci-fixture "$RUNNER_TEMP/issuer-test/bin/python" tools/naruto/activation.py header engine/dm/ios/Sources/NarutoIssuer.h
+          python3 tools/naruto/prepare.py engine
+          python3 integration/.github/ipa-v2/naruto.py configure engine
+          python3 integration/.github/ipa-v2/test_naruto.py -v
+          cd engine
+          python3 dm/tools/tests/test_nsp_incremental.py LayerShaders.test_naruto_draw_shader_outputs LayerShaders.test_naruto_capture_requires_each_translated_stage
+          sdk="$(xcrun --sdk iphoneos --show-sdk-path)"
+          flags=(-target arm64-apple-ios26.0 -isysroot "$sdk" -fobjc-arc -fmodules
+                 -Idm/host/tests/memory_profile -Idm/ios/Sources -Idm/host)
+          for source in DmGamepad front_ios; do
+            xcrun --sdk iphoneos clang "${flags[@]}" -c "dm/ios/Sources/$source.m" -o "$RUNNER_TEMP/$source.o"
+          done
 
+  build:
+    needs: controls
+    if: github.event_name == 'workflow_dispatch' || endsWith(github.event.head_commit.message, '[build-naruto-v2]')
+    runs-on: xcode-27
+    timeout-minutes: 360
+
+    steps:
+      - name: Validate the artifact password before building
+        id: password
+        if: ${{ !inputs.test_only }}
+        env:
+          ARTIFACT_PASSWORD: ${{ secrets.ARTIFACT_PASSWORD }}
+        shell: python
+        run: |
+          import os
+          password = os.environ["ARTIFACT_PASSWORD"]
+          if len(password) < 16 or not password.strip():
+              raise SystemExit("Configure ARTIFACT_PASSWORD (minimum 16 characters).")
+
+      - name: Check DLC configuration
+        if: (github.event_name == 'push' || inputs.include_dlc)
+        env:
+          HAS_DLC: ${{ secrets.NARUTO_DLC_URL != '' || secrets.DLC_URL != '' }}
+        run: |
+          if [[ "$HAS_DLC" != true ]]; then
+            echo "::error::Set DLC_URL before building with DLC enabled."
+            exit 1
+          fi
+
+      - name: Checkout BC fallback version
+        uses: actions/checkout@v4
+        with:
+          repository: mianmuhammadse/nxnative-nobc
+          ref: 9d12f4ef33edf96728ecefaee80c9db26f5c1e16
+          persist-credentials: false
+      - name: Check out the V2 profile
+        uses: actions/checkout@v4
+        with:
+          path: integration
+          sparse-checkout: .github/ipa-v2
+          persist-credentials: false
+      - name: Checkout Naruto control resources
+        uses: actions/checkout@v4
+        with:
+          ref: 3490002fa2bde11a8121f53eafa873c1ddfe89e3
+          path: naruto-config
+          persist-credentials: false
+          sparse-checkout: tools/naruto
+      - name: Apply the tested controls and adaptive output to the game engine
+        run: |
+          set -euo pipefail
+          curl --fail --silent --show-error --proto '=https' --max-time 30 --retry 3 'https://dragon-ball-activation.fcprakit02443.workers.dev/naruto/offline/public-key' > "$RUNNER_TEMP/naruto-public.json"
+          python3 - "$RUNNER_TEMP/naruto-public.json" <<'PY'
+          import base64, json, sys
+          from pathlib import Path
+          data = json.loads(Path(sys.argv[1]).read_text())
+          raw = base64.b64decode(data["publicKey"], validate=True)
+          if data.get("game") != "naruto-storm-4-a16" or len(raw) != 65 or raw[0] != 4:
+              raise ValueError("Invalid Naruto issuer key")
+          encoded = base64.b64encode(raw).decode("ascii")
+          Path("dm/ios/Sources/NarutoIssuer.h").write_text(f'#define NR_PUBLIC_KEY @"{encoded}"\n')
+          PY
+          python3 naruto-config/tools/naruto/prepare.py .
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
           python-version: "3.13"
 
-      - name: Exercise the pinned adapter with synthetic fixtures
-        run: |
-          python -m pip install pyzipper==0.3.6 backports.zstd
-          python integration/.github/ipa-v2/test_builder.py -v
-          python integration/.github/ipa-v2/builder.py configure
-          python scripts/build_ipa_from_nsp.py --help >/dev/null
-          xcrun --sdk iphoneos --show-sdk-path
-          xcrun swiftc -frontend -parse dm/ios/Sources/Launcher.swift
-          git diff --check
-          echo "### Generic IPA Builder V2" >> "$GITHUB_STEP_SUMMARY"
-          echo "Adapter checks passed. Full build requested: $FULL_BUILD" >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Fetch the pinned peanuts-native Smash archive reader
-        if: env.TITLE == '01006A800016E000'
-        uses: actions/checkout@v4
-        with:
-          repository: igawa6/peanuts-native
-          ref: 0aa7a8dbda9d9314033239b3be1ef3b5f0c78775
-          path: peanuts-source
-          persist-credentials: false
-          sparse-checkout: dm/gfx/tools/smash_arc.py
-          sparse-checkout-cone-mode: false
-
-      - name: Integrate and check the Smash archive reader
-        if: env.TITLE == '01006A800016E000'
-        shell: bash
-        run: |
-          set -euo pipefail
-          cp peanuts-source/dm/gfx/tools/smash_arc.py dm/gfx/tools/smash_arc.py
-          python - <<'PYTHON'
-          import sys
-          from pathlib import Path
-
-          sys.path.insert(0, str(Path("dm/gfx/tools").resolve()))
-          import smash_arc
-
-          original = b"Smash archive reader test"
-          packed = smash_arc.zstd_mod().compress(original)
-          entry = (0, 0, len(packed), len(original), 0)
-          if smash_arc.read(packed, entry) != original:
-              raise SystemExit("Smash archive decompression check failed")
-          PYTHON
-
-      - name: Check required settings
-        if: env.FULL_BUILD == 'true'
-        env:
-          PASSWORD: ${{ secrets.ARTIFACT_PASSWORD }}
-          KEYS: ${{ secrets.Keys_URL }}
-          BASE: ${{ secrets.Game_URL }}
-          SMASH_BASE: ${{ secrets.SMASH_GAME_URL }}
-          SMASH_UPDATE: ${{ secrets.SMASH_UPDATE_URL }}
-          SMASH_PATCH: ${{ secrets.SMASH_PATCH_URL }}
-        run: |
-          set -eu
-          : "${PASSWORD:?Missing ARTIFACT_PASSWORD}" "${KEYS:?Missing Keys_URL}"
-          if [[ "$TITLE" == 01006A800016E000 ]]; then
-            : "${SMASH_BASE:?Missing SMASH_GAME_URL}" "${SMASH_UPDATE:?Missing SMASH_UPDATE_URL}" "${SMASH_PATCH:?Missing SMASH_PATCH_URL}"
-          else
-            : "${BASE:?Missing Game_URL}"
-          fi
-
       - name: Set up .NET SDK
-        if: env.FULL_BUILD == 'true'
         uses: actions/setup-dotnet@v4
         with:
           dotnet-version: "10.0.x"
 
       - name: Install dependencies
-        if: env.FULL_BUILD == 'true'
         shell: bash
         run: |
           set -euo pipefail
           brew install xcodegen zstd spirv-cross unar glslang
           python -m pip install --upgrade pip
-          python -m pip install lz4 "capstone>=5,<6" fonttools backports.zstd gdown zbic
+          python -m pip install lz4 'capstone>=5,<6' fonttools backports.zstd gdown zbic pyzipper==0.3.6
 
-      - name: Check Metal compiler
-        if: env.FULL_BUILD == 'true'
-        shell: bash
-        run: |
-          set -euo pipefail
-          python scripts/build_ipa_from_nsp.py --help >/dev/null
-          xcrun --sdk iphoneos --show-sdk-path
-          if ! xcrun --sdk iphoneos metal --version >/dev/null 2>&1; then
-            xcodebuild -downloadComponent MetalToolchain
-            xcrun --sdk iphoneos metal --version
-          fi
+      - name: Configure the V2 launcher and memory budget
+        run: python integration/.github/ipa-v2/naruto.py configure .
 
       - name: Download game files and keys
-        if: env.FULL_BUILD == 'true'
         env:
-          GAME_URL: ${{ secrets.Game_URL }}
-          SMASH_BASE: ${{ secrets.SMASH_GAME_URL }}
-          UPDATE_URL: ${{ secrets.Update_URL }}
-          SMASH_UPDATE: ${{ secrets.SMASH_UPDATE_URL }}
-          PATCH_URL: ${{ secrets.SMASH_PATCH_URL }}
+          GAME_URL: ${{ secrets.NARUTO_GAME_URL || secrets.Game_URL }}
+          UPDATE_URL: ${{ secrets.NARUTO_UPDATE_URL || secrets.Update_URL }}
+          DLC_URL: ${{ (github.event_name == 'push' || inputs.include_dlc) && (secrets.NARUTO_DLC_URL || secrets.DLC_URL) || '' }}
           KEYS_URL: ${{ secrets.Keys_URL }}
         shell: bash
         run: |
           set -euo pipefail
-          trap 'echo "::error::Input preparation failed at workflow shell line $LINENO" >&3' ERR
-          exec 3>&1 > /dev/null 2>&1
           WORK="$RUNNER_TEMP/nxnative"
           mkdir -p "$WORK"
 
@@ -211,7 +213,7 @@ jobs:
 
             if [[ "$url" == *"gofile.io"* ]]; then
               echo "Downloading $(basename "$output") from Gofile..."
-              curl -L --fail --retry 3 -A "Mozilla/5.0" -o "$output" -- "$url"
+              curl -sL --proto "=https" --fail --retry 3 -A "Mozilla/5.0" -o "$output" "$url"
             else
               file_id="$(python - "$url" <<'PY'
           import re
@@ -240,7 +242,7 @@ jobs:
           PY
               )"
               echo "Downloading $(basename "$output")..."
-              gdown "$file_id" -O "$output"
+              gdown "$file_id" -O "$output" >/dev/null 2>&1
             fi
 
             if [[ ! -s "$output" ]]; then
@@ -251,25 +253,27 @@ jobs:
             file "$output"
           }
 
-          umask 077
-          if [[ "$TITLE" == 01006A800016E000 ]]; then
-            GAME_URL="$SMASH_BASE"
-            UPDATE_URL="$SMASH_UPDATE"
-            download_file "$PATCH_URL" "$WORK/patch.zip"
-          fi
           download_file "$GAME_URL" "$WORK/game.download"
           download_file "$KEYS_URL" "$WORK/prod.keys"
+
           if [[ -n "${UPDATE_URL:-}" ]]; then
             download_file "$UPDATE_URL" "$WORK/update.download"
+          else
+            echo "No UPDATE_URL configured; continuing without an update."
           fi
 
+          if [[ -n "${DLC_URL:-}" ]]; then
+            download_file "$DLC_URL" "$WORK/dlc.download"
+          else
+            echo "No DLC_URL configured; continuing without DLC."
+          fi
+
+          chmod 600 "$WORK/prod.keys"
+
       - name: Extract RAR archives or accept direct game packages
-        if: env.FULL_BUILD == 'true'
         shell: bash
         run: |
           set -euo pipefail
-          trap 'echo "::error::Input preparation failed at workflow shell line $LINENO" >&3' ERR
-          exec 3>&1 > /dev/null 2>&1
           WORK="$RUNNER_TEMP/nxnative"
           GAME_DIR="$RUNNER_TEMP/GameFiles"
           mkdir -p "$GAME_DIR"
@@ -303,7 +307,7 @@ jobs:
                   raise SystemExit("Duplicate package filename: " + source.name)
 
               validate_package(source)
-              shutil.move(source, target)
+              shutil.move(str(source), str(target))
               print(f"Added {label}: {target.name} ({target.stat().st_size:,} bytes)")
 
           def process_download(label: str):
@@ -322,10 +326,8 @@ jobs:
                   extract_dir = work / f"extracted-{label}"
                   extract_dir.mkdir(parents=True, exist_ok=True)
                   print(f"{label}: RAR archive detected; extracting.")
-                  subprocess.run(["unar", "-o", str(extract_dir), str(source)], check=True)
+                  subprocess.run(["unar", "-o", str(extract_dir), str(source)], check=True, stdout=subprocess.DEVNULL)
 
-                  if any(item.is_symlink() for item in extract_dir.rglob("*")):
-                      raise SystemExit("Links are not accepted in packages")
                   packages = sorted(
                       p for p in extract_dir.rglob("*")
                       if p.is_file() and p.suffix.lower() in package_extensions
@@ -336,7 +338,6 @@ jobs:
                   for package in packages:
                       add_package(package, label)
                   source.unlink()
-                  shutil.rmtree(extract_dir)
               else:
                   print(f"{label}: not a RAR archive; checking as a direct package.")
                   if signature[:4] == b"PFS0":
@@ -356,7 +357,7 @@ jobs:
                   validate_package(target)
                   print(f"Added direct package: {target.name} ({target.stat().st_size:,} bytes)")
 
-          for item in ("game", "update"):
+          for item in ("game", "update", "dlc"):
               process_download(item)
 
           packages = sorted(
@@ -373,38 +374,209 @@ jobs:
 
           test -s "$WORK/prod.keys"
 
-      - name: Build unsigned IPA and match its external image
-        if: env.FULL_BUILD == 'true'
-        run: python integration/.github/ipa-v2/builder.py build
-
-      - name: Encrypt and read back both ZIPs
-        if: env.FULL_BUILD == 'true'
+      - name: Detect game title ID and select shader profile
         env:
-          ZIP_PASSWORD: ${{ secrets.ARTIFACT_PASSWORD }}
-        run: python integration/.github/ipa-v2/builder.py pack
+          PROFILE_OVERRIDE: ${{ env.TITLE }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          GAME_DIR="$RUNNER_TEMP/GameFiles"
+          DETECTED_ID=""
 
-      - name: Upload encrypted IPA
-        if: env.FULL_BUILD == 'true'
-        uses: actions/upload-artifact@v4
+          DETECTED_ID="$(python - "$GAME_DIR" <<'PY'
+          import re
+          import struct
+          import sys
+          from pathlib import Path
+
+          root = Path(sys.argv[1])
+          extensions = {".nsp", ".xci", ".nsz", ".xcz"}
+
+          def pfs0_names(path: Path):
+              try:
+                  with path.open("rb") as f:
+                      header = f.read(16)
+                      if len(header) != 16 or header[:4] != b"PFS0":
+                          return []
+                      count, string_size = struct.unpack_from("<II", header, 4)
+                      if count > 100000 or string_size > 100000000:
+                          return []
+                      entries = f.read(count * 0x18)
+                      strings = f.read(string_size)
+                      if len(entries) != count * 0x18:
+                          return []
+
+                      names = []
+                      for i in range(count):
+                          offset = struct.unpack_from("<I", entries, i * 0x18 + 0x10)[0]
+                          if offset >= len(strings):
+                              continue
+                          end = strings.find(b"\0", offset)
+                          if end >= 0:
+                              names.append(strings[offset:end].decode(errors="replace"))
+                      return names
+              except (OSError, struct.error):
+                  return []
+
+          candidates = set()
+          for path in root.iterdir():
+              if not path.is_file() or path.suffix.lower() not in extensions:
+                  continue
+
+              for name in pfs0_names(path):
+                  match = re.fullmatch(r"([0-9A-Fa-f]{16})[0-9A-Fa-f]{16}\.tik", name)
+                  if match:
+                      title_id = int(match.group(1), 16)
+                      if (title_id & 0xFFF) == 0:
+                          candidates.add(f"{title_id:016X}")
+
+              match = re.search(r"\[([0-9A-Fa-f]{16})\]", path.name)
+              if match:
+                  title_id = int(match.group(1), 16)
+                  if (title_id & 0xFFF) == 0:
+                      candidates.add(f"{title_id:016X}")
+
+          if len(candidates) != 1:
+              raise SystemExit(
+                  f"Could not uniquely identify the base game's title ID. Candidates found: {sorted(candidates)}."
+              )
+
+          print(next(iter(candidates)))
+          PY
+            )"
+          if [[ "$DETECTED_ID" != 01006CF00CF60000 && "$DETECTED_ID" != 010084D00CF5E000 ]]; then
+            echo "::error::The selected base package is not an expected Naruto title."
+            exit 1
+          fi
+
+          PROFILE_ID="$(echo "${PROFILE_OVERRIDE:-$DETECTED_ID}" | tr -d '[:space:]' | tr '[:lower:]' '[:upper:]')"
+          if [[ ! "$PROFILE_ID" =~ ^[0-9A-F]{16}$ ]]; then
+            echo "::error::Profile ID must be exactly 16 hexadecimal characters."
+            exit 1
+          fi
+
+          if [[ "$PROFILE_ID" != "$DETECTED_ID" ]]; then
+            echo "::error::Selected profile does not match the base title ID."
+            exit 1
+          fi
+          echo "Detected base title ID: $DETECTED_ID"
+          echo "Shader profile ID: $PROFILE_ID"
+          echo "DM_GAME=$PROFILE_ID" >> "$GITHUB_ENV"
+          echo "DETECTED_TITLE_ID=$DETECTED_ID" >> "$GITHUB_ENV"
+
+      - name: Build Naruto IPA with separate RomFS
+        env:
+          NARUTO_ROMFS_PATH_FILE: ${{ runner.temp }}/naruto-romfs.path
+        run: python integration/.github/ipa-v2/naruto.py build
+
+      - name: Verify the V2 launcher and memory switches
+        run: python integration/.github/ipa-v2/naruto.py verify
+
+      - name: Verify Naruto IPA and external image belong together
+        run: python3 naruto-config/tools/naruto/check_pair.py "$RUNNER_TEMP/NxNative.ipa" "$RUNNER_TEMP/naruto-romfs.path" "$GITHUB_WORKSPACE/dm/tools"
+
+      - name: Verify DLC is included in the built app
+        if: (github.event_name == 'push' || inputs.include_dlc)
+        run: |
+          python - <<'PY'
+          import os
+          import zipfile
+          from pathlib import Path, PurePosixPath
+          with zipfile.ZipFile(Path(os.environ["RUNNER_TEMP"]) / "NxNative.ipa") as ipa:
+              payloads = [entry for entry in ipa.infolist()
+                          if entry.file_size and len(parts := PurePosixPath(entry.filename).parts) >= 4
+                          and parts[0] == "Payload" and parts[1].endswith(".app")
+                          and parts[2].lower() == "aoc"]
+          if not payloads:
+              raise SystemExit("DLC was requested but the packaged app contains no add-on data.")
+          print(f"Verified {len(payloads)} nonempty add-on files in the packaged app.")
+          PY
+
+      - name: Check out the encrypted packager
+        if: success() && !inputs.test_only
+        uses: actions/checkout@v4
         with:
-          name: V2-IPA
-          path: ${{ runner.temp }}/V2-IPA.zip
-          if-no-files-found: error
+          ref: 3490002fa2bde11a8121f53eafa873c1ddfe89e3
+          path: naruto-packager
+          sparse-checkout: tools
+          persist-credentials: false
+
+      - name: Install the AES ZIP dependencies
+        if: success() && !inputs.test_only
+        working-directory: naruto-packager
+        shell: bash
+        run: |
+          python -m pip install -r tools/requirements-ipa.txt
+
+      - name: Encrypt and verify the Naruto download
+        if: success() && !inputs.test_only
+        working-directory: naruto-packager
+        env:
+          WITH_DLC: ${{ (github.event_name == 'push' || inputs.include_dlc) && 'true' || 'false' }}
+          ARTIFACT_PASSWORD: ${{ secrets.ARTIFACT_PASSWORD }}
+        shell: python
+        run: |
+          import os
+          import sys
+          import tempfile
+          from pathlib import Path
+          sys.path.insert(0, os.getcwd())
+          from tools.build_private_game_ipa import read_artifact_password, write_encrypted_zip, load_aes_zip
+
+          password = read_artifact_password()
+          root = Path(os.environ["RUNNER_TEMP"])
+          import plistlib, re, zipfile
+          from tools.naruto.split_ipa import split
+          archive = root / "Naruto-Activation-IPA.zip"
+          game_data = root / "Naruto-Game-Data.zip"
+          with tempfile.TemporaryDirectory(dir=root) as tmp:
+              signing, data = Path(tmp) / "signing", Path(tmp) / "data"
+              signing.mkdir()
+              data.mkdir()
+              image = Path((root / "naruto-romfs.path").read_text())
+              split(root / "NxNative.ipa", signing, data, external_image=image,
+                    expected_dlc=2 if os.environ["WITH_DLC"] == "true" else 0)
+              ipa = next(signing.glob("*.ipa"))
+              with zipfile.ZipFile(ipa) as bundle:
+                  info, = [n for n in bundle.namelist() if re.fullmatch(r"Payload/[^/]+\.app/Info\.plist", n)]
+                  exe = plistlib.loads(bundle.read(info))["CFBundleExecutable"]
+                  binary = bundle.read(info.rsplit("/", 1)[0] + "/" + exe)
+                  key_header = (Path(os.environ["GITHUB_WORKSPACE"]) / "dm/ios/Sources/NarutoIssuer.h").read_text()
+                  if key_header.split('"')[1].encode() not in binary or b"SecKeyVerifySignature" not in binary:
+                      raise ValueError("Missing offline activation in the packaged executable")
+              write_encrypted_zip(signing, archive, password)
+              with load_aes_zip().AESZipFile(archive) as check:
+                  check.setpassword(password)
+                  if check.namelist() != [ipa.name] or check.testzip() is not None:
+                      raise ValueError("Encrypted slim IPA verification failed")
+
+              write_encrypted_zip(data, game_data, password)
+              with load_aes_zip().AESZipFile(game_data) as check:
+                  check.setpassword(password)
+                  expected = {p.relative_to(data).as_posix() for p in data.rglob("*") if p.is_file()}
+                  if set(check.namelist()) != expected or check.testzip() is not None:
+                      raise ValueError("Game data ZIP verification failed")
+
+      - uses: actions/upload-artifact@v4
+        if: success() && !inputs.test_only
+        with:
+          name: Naruto-V2-Game-Data
+          path: ${{ runner.temp }}/Naruto-Game-Data.zip
           compression-level: 0
           retention-days: 7
-
-      - name: Upload encrypted GameData
-        if: env.FULL_BUILD == 'true'
-        uses: actions/upload-artifact@v4
-        with:
-          name: V2-GameData
-          path: ${{ runner.temp }}/V2-GameData.zip
           if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        if: success() && !inputs.test_only
+        with:
+          name: Naruto-V2-IPA
+          path: ${{ runner.temp }}/Naruto-Activation-IPA.zip
           compression-level: 0
           retention-days: 7
+          if-no-files-found: error
 
       - name: Encrypt diagnostics and available packer log
-        if: ${{ !cancelled() && env.FULL_BUILD == 'true' && hashFiles('integration/.github/ipa-v2/builder.py') != '' }}
+        if: ${{ !cancelled() && !inputs.test_only && steps.password.outcome == 'success' && hashFiles('integration/.github/ipa-v2/builder.py') != '' }}
         env:
           ZIP_PASSWORD: ${{ secrets.ARTIFACT_PASSWORD }}
           JOB_STATUS: ${{ job.status }}
@@ -414,7 +586,7 @@ jobs:
           fi
 
       - name: Upload encrypted Diagnostics
-        if: ${{ !cancelled() && env.FULL_BUILD == 'true' }}
+        if: ${{ !cancelled() && !inputs.test_only && steps.password.outcome == 'success' }}
         uses: actions/upload-artifact@v4
         with:
           name: V2-Diagnostics
@@ -424,7 +596,7 @@ jobs:
           retention-days: 7
 
       - name: Upload encrypted Build-Logs
-        if: ${{ !cancelled() && env.FULL_BUILD == 'true' }}
+        if: ${{ !cancelled() && !inputs.test_only && steps.password.outcome == 'success' }}
         uses: actions/upload-artifact@v4
         with:
           name: V2-Build-Logs
@@ -433,10 +605,11 @@ jobs:
           compression-level: 0
           retention-days: 7
 
-      - name: Remove the runner's temporary inputs and plaintext outputs
-        if: always() && env.FULL_BUILD == 'true'
+      - name: Clean up downloaded files and keys
+        if: always()
+        shell: bash
         run: |
-          set -eu
-          : "${RUNNER_TEMP:?}"
-          rm -rf "$RUNNER_TEMP"/{nxnative,GameFiles,v2-work}
-          rm -f "$RUNNER_TEMP"/{packer.log,NxNative.ipa,romfs.img,diagnostics.json,verified.json}
+          rm -f "$RUNNER_TEMP/packer.log" "$RUNNER_TEMP/NxNative.ipa" "$RUNNER_TEMP/Naruto-Storm-4.zip"
+          rm -rf \
+            "$RUNNER_TEMP/nxnative" \
+            "$RUNNER_TEMP/GameFiles"
