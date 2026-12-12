@@ -11,9 +11,22 @@ import zlib
 
 VPP = 0x51890ACE
 MIB = 1 << 20
-BLOCK = 16 * MIB
-OVERLAP = MIB
-ZHEAD = re.compile(b'\x78[\x01\x5e\x9c\xda]')
+# v10 fields documented by Volition (saintsrowmods.com forum thread 3004).
+# NX64 entry width, sync flush and FXO ordering cross-checked against
+# jhaizhou-ops/S2Arm graphics/tools/shbake/volition_vpp.py at ef509580.
+HEADER = struct.Struct('<10I')
+ENTRY = struct.Struct('<I4xIII4x')
+
+
+def decode(source, expected):
+    """A Z_SYNC_FLUSH member can be complete without a zlib end marker."""
+    if expected > 256 * MIB:
+        raise ValueError('Excessive FXO output size')
+    stream = zlib.decompressobj()
+    out = stream.decompress(source, expected + 1)
+    if len(out) != expected or stream.unconsumed_tail:
+        raise ValueError('VPP size mismatch')
+    return out
 
 
 def u32(buf, pos):
@@ -74,6 +87,14 @@ class Programs:
             if not (0x760 <= cn <= MIB and 8 <= kn <= MIB and c + cn <= len(data)):
                 continue
             self.stats['controls'] += 1
+            # In .fxo_nx64 the code area ends at the start of its
+            # control block. Validate that exact span before other layouts.
+            if c >= kn and data[c-kn:c-kn+4] in (a.GFX_MAGIC, a.CS_MAGIC):
+                ctl, code = data[c:c+cn], data[c-kn:c]
+                stage = a.glslc_stage(ctl, code)
+                if stage and not a.check('FXO', stage, ctl, code):
+                    self.add(ctl, code)
+                    continue
             match = a.adjacent_shader(data, c, require_compute_exit=True)
             if match:
                 self.add(*match[2:])
@@ -88,47 +109,58 @@ class Programs:
             if re.fullmatch('[0-9a-f]{16}', f.stem) and other.is_file():
                 self.add(f.read_bytes(), other.read_bytes(), f.stem)
 
-    def inflate(self, data, start, end):
-        """Accept only full streams with a valid checksum. Cap expansion."""
-        obj = zlib.decompressobj()
-        at, total, blocks = start, 0, []
-        try:
-            while at < end and total < 512 * MIB:
-                chunk = data[at:min(end, at + (256 if at == start else 65536))]
-                out = obj.decompress(chunk, BLOCK)
-                total += len(out)
-                blocks.append(out)
-                if obj.eof:
-                    self.stats['zlib'] += 1
-                    if total >= 0x760:
-                        self.scan(b''.join(blocks))
-                    return at + len(chunk) - len(obj.unused_data)
-                consumed = len(chunk) - len(obj.unconsumed_tail)
-                if not consumed:
-                    break
-                at += consumed
-        except zlib.error:
-            pass
-        return start + 2
-
     def pack(self, data, start, length):
         end = start + length
-        if length < 40:
+        if start < 0 or end > len(data) or length < HEADER.size:
+            raise ValueError('VPP outside image')
+        ident, version, _, size, flags, count, directory, names, raw, stored = HEADER.unpack_from(data, start)
+        if ident != VPP or version != 10 or size != length or directory != count * ENTRY.size:
+            raise ValueError('Unsupported VPP directory')
+        self.stats['packs'] += 1
+        table = start + HEADER.size
+        strings = table + directory
+        base = strings + names
+        if base > end:
+            raise ValueError('Invalid VPP name table')
+        if b'.fxo_nx64' not in data[strings:base].lower():
             return
-        descriptor, version, _, _, flags, count, directory, names, _, _ = struct.unpack_from('<10I', data, start)
-        kind = (version, flags) if descriptor == VPP else ('unknown', 0)
-        self.stats[kind] += 1
-        # The NX archives can contain nested packfiles. Search independently
-        # of a fixed entry width, without interpreting names as host paths.
-        if descriptor == VPP and 40 + directory + names <= length:
-            header = data[start:start + min(40 + directory + names, 16 * MIB)]
-            if b'shader' in header.lower():
-                print('SRIV shader directory:', kind, 'entries', count, 'bytes', length)
-        for base in range(start, end, BLOCK):
-            self.scan(data[max(start, base - OVERLAP):min(end, base + BLOCK + OVERLAP)])
-        pos = start
-        while match := ZHEAD.search(data, pos, end):
-            pos = self.inflate(data, match.start(), end)
+        shared = flags & 3 == 3
+        records = []
+        for i in range(count):
+            name, offset, length, compressed = ENTRY.unpack_from(data, table + ENTRY.size * i)
+            first = strings + name
+            last = data.find(b'\0', first, base)
+            if last < 0:
+                raise ValueError('Invalid VPP member name')
+            effect = data[first:last].lower().endswith(b'.fxo_nx64')
+            records.append((offset, length, compressed, effect))
+        if shared:
+            # Condensed entries share a dictionary. The virtual alignment
+            # bytes between them are absent in the compressed stream.
+            if stored > end - base or stored > 256 * MIB:
+                raise ValueError('Invalid condensed pack size')
+            expanded = decode(data[base:base + stored], sum(r[1] for r in records))
+            cursor = 0
+            for offset, length, _, effect in sorted(records):
+                if offset + length > raw:
+                    raise ValueError('Condensed member outside virtual extent')
+                if effect:
+                    self.effect(expanded[cursor:cursor + length])
+                cursor += length
+            return
+        for offset, length, compressed, effect in records:
+            if not effect:
+                continue
+            zipped = flags & 1 and compressed != 0xffffffff
+            n = compressed if zipped else length
+            if n > 256 * MIB or base + offset + n > end:
+                raise ValueError('Invalid FXO member size')
+            block = data[base + offset:base + offset + n]
+            self.effect(decode(block, length) if zipped else block)
+
+    def effect(self, data):
+        self.stats['fxo'] += 1
+        self.scan(data)
 
     def image(self, image, fs):
         with image.open('rb') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as data:

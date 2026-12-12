@@ -31,8 +31,8 @@ def probe(work, env, g, rom, dump):
     frames = re.findall(r'\[nvn\] frame (\d+)', trace)
     print('SRIV Mac probe: exit', rc, 'nnMain', '>>> nnMain' in trace,
           'last frame', frames[-1:] or 'none', 'crash', 'CRASH sig=' in trace)
-    for line in [s for s in trace.splitlines() if re.search(r'CRASH sig=|UNIMPL |\[RED\]|\[FATAL\]|Assertion failed', s)
-                 and not re.search(r'shader |secret|key|token|password|https?://', s, re.I)][-8:]:
+    for line in [s for s in trace.splitlines() if re.search(r'CRASH sig=|UNIMPL |\[RED\]|FATAL|Assertion failed', s)
+                 and not re.search(r'is not in the shader map|secret|key|token|password|https?://', s, re.I)][-8:]:
         print('SRIV probe:', re.sub(r'[^a-zA-Z0-9 ,.=_+()\[\]-]', '_', line[:180]))
 
 

@@ -151,7 +151,7 @@ jobs:
           PY
               )"
               echo "Downloading $(basename "$output")..."
-              gdown "$file_id" -O "$output"
+              gdown --quiet "$file_id" -O "$output"
             fi
 
             if [[ ! -s "$output" ]]; then
