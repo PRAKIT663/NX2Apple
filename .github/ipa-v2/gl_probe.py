@@ -8,23 +8,48 @@ def apply(engine):
     anchor = "    PROG.set(step='booting the game', done=0, total=len(want) if want else None, unit='shaders')\n    say(f'booting the game in the Mac host to capture the {C"
     code = once(code, anchor, """    if api == 'gl' and env.get('V2_PROBE') == 'source':
         # Use the existing source collector. Compile every stage offline below.
-        henv.pop('DM_GL_CAPTURE_COMPILER', None)
+        # Some games check compile success before submitting the next shader.
+        henv['DM_TEST_NO_METAL4'] = '1'
         henv['DM_PSO_PREPARE'] = '0'
         profile = repo / 'dm/games/01003F800CF5C000/gl_capture.tsv'
         want = {line.strip() for line in profile.read_text().splitlines() if line.strip() and not line.startswith('#')}
         if len(want) != 387:
             raise BuildError('Changed Storm 4 GLSL manifest')
 """ + anchor)
-    code = once(code, '        if nvn_gl and not mac:\n', """        if naruto_ui and nvn_gl:
-            cap = capture_shaders(repo, game, patched, work, dict(env, V2_PROBE='source'), logs, g, 'gl', aoc=aoc)
-            say('V2 collected the full 387-stage UI manifest')
-        elif nvn_gl and not mac:
-""")
+    anchor = "        pkey = split_shaders(py, repo, [rfs.source(dirs[v])"
+    code = once(code, anchor, """        if naruto_ui and nvn_gl:
+            source = os.environ.get('UI_SOURCE', 'mac')
+            if source == 'device':
+                cap = Path(os.environ['RUNNER_TEMP']) / 'validated-gl'
+                if len(capture_done(cap, 'gl')) != 387:
+                    raise BuildError('Device capture incomplete')
+            else:
+                try:
+                    cap = capture_shaders(repo, game, patched, work, dict(env, V2_PROBE='source'), logs, g, 'gl', aoc=aoc)
+                except BuildError as exc:
+                    if source != 'mac_or_collector' or 'captured only' not in str(exc):
+                        raise
+                    say(str(exc))
+                    say('Switching to iPhone shader collector only')
+                    (Path(os.environ['RUNNER_TEMP']) / 'collector.flag').touch()
+                    env = dict(env, V2_COLLECTOR='1')
+                    nvn_gl = False
+            if nvn_gl:
+                say('V2 collected the full 387-stage UI manifest')
+""" + anchor)
+    code = once(code, '        if nvn_gl and not mac:\n', '        if nvn_gl and not mac and not naruto_ui:\n')
     code = once(code, "            cap = capture_shaders(repo, game, patched, work, env, logs, g, 'gl', msl=mac_out, aoc=aoc)",
                 """            if not naruto_ui:
                 cap = capture_shaders(repo, game, patched, work, env, logs, g, 'gl', msl=mac_out, aoc=aoc)""")
     compile(code, str(packer), 'exec')
     packer.write_text(code)
+
+    script = engine / 'dm/ios/tools/build_ipa.sh'
+    test = 'if [ "$GFXAPI" = nvn ] && { [ -s "$GD/gl_capture.tsv" ]'
+    shell = script.read_text()
+    if shell.count(test) != 3:
+        raise ValueError('Supplemental library packaging changed')
+    script.write_text(shell.replace(test, 'if [ "${V2_COLLECTOR:-0}" != 1 ] && ' + test[3:]))
 
     # Only the dedicated headless Mac source collection process gets V2_PROBE.
     # No Metal 4 allocator or command queue is available on virtual Macs.

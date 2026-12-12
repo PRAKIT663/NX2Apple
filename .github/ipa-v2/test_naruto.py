@@ -20,6 +20,32 @@ class Tests(unittest.TestCase):
         with self.assertRaises(ValueError):
             n.read(dict(TITLE='01006A800016E000'))
 
+    def test_device(self):
+        import hashlib
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            manifest = tmp/'dm/games/01003F800CF5C000/gl_capture.tsv'
+            manifest.parent.mkdir(parents=True)
+            blobs = [str(i).encode() for i in range(387)]
+            files = {hashlib.sha256(b).hexdigest()[:16]+'.frag':b for b in blobs}
+            manifest.write_text('\n'.join(files))
+            for mode in ('good','bad','partial'):
+                dest = tmp/mode
+                dest.mkdir()
+                with zipfile.ZipFile(tmp/'capture.zip','w') as z:
+                    for name,data in files.items():
+                        if mode == 'partial' and data == b'0':
+                            continue
+                        z.writestr('CapturedGL/'+name, data if mode != 'bad' else b'bad')
+                    z.writestr('../../extra',b'unexpected')
+                if mode == 'good':
+                    n.import_gl(tmp, dest, tmp/'capture.zip')
+                    self.assertEqual(len(list((dest/'validated-gl').iterdir())),387)
+                else:
+                    with self.assertRaises(ValueError):
+                        n.import_gl(tmp, dest, tmp/'capture.zip')
+                self.assertFalse((tmp/'extra').exists())
+
     def test_menu(self):
         p, height = n.read(dict(TITLE=n.TITLE, HEIGHT='1080', CAPTURE='true'))
         with tempfile.TemporaryDirectory() as d:

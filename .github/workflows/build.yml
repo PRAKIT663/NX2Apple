@@ -25,6 +25,11 @@ on:
         type: choice
         options: ['auto', 'bc1', 'rgba']
         default: 'auto'
+      ui_source:
+        description: Menu shader source (mac_or_collector produces a diagnostic IPA on capture failure)
+        type: choice
+        options: ['mac', 'device', 'mac_or_collector']
+        default: 'mac'
       shader_capture:
         description: Save missing NVN shaders and GL sources locally on device
         type: boolean
@@ -59,7 +64,9 @@ env:
   HEIGHT: ${{ inputs.resolution || 'auto' }}
   MEMORY: ${{ inputs.low_memory_mode || 'auto' }}
   TEXTURES: ${{ inputs.textures || 'auto' }}
-  CAPTURE: ${{ github.event.inputs.shader_capture || 'false' }}
+  UI_SOURCE: ${{ github.event.inputs.ui_source || 'mac_or_collector' }}
+  V2_VARIANT: Verified
+  CAPTURE: ${{ (github.event_name == 'push' || inputs.ui_source == 'mac_or_collector' || inputs.shader_capture) && 'true' || 'false' }}
   FPS: ${{ github.event.inputs.show_fps || 'true' }}
   COMPACT: ${{ github.event.inputs.compact || 'false' }}
 
@@ -464,6 +471,15 @@ jobs:
           echo "DM_GAME=$PROFILE_ID" >> "$GITHUB_ENV"
           echo "DETECTED_TITLE_ID=$DETECTED_ID" >> "$GITHUB_ENV"
 
+      - name: Verify on-device GLSL files against the engine manifest
+        if: env.UI_SOURCE == 'device'
+        env:
+          GL_URL: ${{ secrets.NARUTO_GL_URL }}
+        run: |
+          set -euo pipefail
+          curl --proto '=https' --proto-redir '=https' -fsL --max-filesize 33554432 --max-time 180 "$GL_URL" -o "$RUNNER_TEMP/CapturedGL.zip"
+          python integration/.github/ipa-v2/naruto.py import
+
       - name: Build Naruto IPA with separate RomFS
         env:
           NARUTO_ROMFS_PATH_FILE: ${{ runner.temp }}/naruto-romfs.path
@@ -473,6 +489,7 @@ jobs:
         run: python integration/.github/ipa-v2/naruto.py verify
 
       - name: Verify Naruto IPA and external image belong together
+        if: env.V2_VARIANT == 'Verified'
         run: python3 naruto-config/tools/naruto/check_pair.py "$RUNNER_TEMP/NxNative.ipa" "$RUNNER_TEMP/naruto-romfs.path" "$GITHUB_WORKSPACE/dm/tools"
 
       - name: Verify DLC is included in the built app
@@ -537,6 +554,8 @@ jobs:
               split(root / "NxNative.ipa", signing, data, external_image=image,
                     expected_dlc=2 if os.environ["WITH_DLC"] == "true" else 0)
               ipa = next(signing.glob("*.ipa"))
+              if os.environ['V2_VARIANT'] == 'Collector-Only':
+                  ipa = ipa.rename(signing / 'Naruto-V2-Collector-Only.ipa')
               with zipfile.ZipFile(ipa) as bundle:
                   info, = [n for n in bundle.namelist() if re.fullmatch(r"Payload/[^/]+\.app/Info\.plist", n)]
                   exe = plistlib.loads(bundle.read(info))["CFBundleExecutable"]
@@ -560,7 +579,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: success() && !inputs.test_only
         with:
-          name: Naruto-V2-Game-Data
+          name: Naruto-V2-${{ env.V2_VARIANT }}-Game-Data
           path: ${{ runner.temp }}/Naruto-Game-Data.zip
           compression-level: 0
           retention-days: 7
@@ -569,7 +588,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: success() && !inputs.test_only
         with:
-          name: Naruto-V2-IPA
+          name: Naruto-V2-${{ env.V2_VARIANT }}-IPA
           path: ${{ runner.temp }}/Naruto-Activation-IPA.zip
           compression-level: 0
           retention-days: 7
@@ -604,6 +623,10 @@ jobs:
           if-no-files-found: ignore
           compression-level: 0
           retention-days: 7
+
+      - name: Identify diagnostic output
+        if: env.V2_VARIANT == 'Collector-Only'
+        run: echo "**Diagnostic only.** UI shaders missing. Collect CapturedGL on the phone. This is not a gameplay build." >> "$GITHUB_STEP_SUMMARY"
 
       - name: Clean up downloaded files and keys
         if: always()
