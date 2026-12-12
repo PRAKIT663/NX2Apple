@@ -1,0 +1,57 @@
+name: Classify Storm 4 build failure
+on:
+  push:
+    branches: [naruto-storm4-v2]
+permissions:
+  actions: read
+  contents: read
+jobs:
+  classify:
+    if: endsWith(github.event.head_commit.message, '[inspect-naruto-v2]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: mianmuhammadse/nxnative-nobc
+          ref: 9d12f4ef33edf96728ecefaee80c9db26f5c1e16
+          sparse-checkout: dm
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 48930711474
+          name: V2-Build-Logs
+          github-token: ${{ github.token }}
+      - run: python3 -m pip install pyzipper==0.3.6
+      - name: Show only known build stages and compiler error categories
+        env:
+          PASSWORD: ${{ secrets.ARTIFACT_PASSWORD }}
+        shell: python
+        run: |
+          import os, re, pyzipper
+          with pyzipper.AESZipFile('V2-Build-Logs.zip') as z:
+              assert z.getinfo('packer.log').file_size < 64*1024*1024
+              data = z.read('packer.log', pwd=os.environ['PASSWORD'].encode()).decode(errors='replace')
+          terms = """glslangValidator|Mac host|booting the game|shaders ready|Intel processor|missing Naruto|mac_host_make|mac_host.log|dmhost|make:|no such file|not found|no rule to make|command not found|undefined symbols|undeclared identifier|unknown type|file not found|compilation failed|build failed|timeout|permission denied|segmentation|error:|metal|no GPU|GL capture|host output|dmsh_build|draw shader|vertex or pixel|gl_capture|gl_shaders|stopped after|captured only|run-time shaders|assertion|libvpx|libopus|dav1d|meson|ninja|pkg-config|cmake|autoconf|automake|nasm|yasm|libtool|brew|xcrun|clang|gmake|failed|empty|target|unknown argument|unsupported|requires|mismatch|No space|not enough|disk|less than|no link line|fatal|makefile|no device|MTLCreateSystemDefaultDevice|texture|cannot|allocation|bad CPU|signal|abort|crash|malloc|dyld|not installed|ninja-build|invalid|memory|unhandled|panic|could not|no member|duplicate|xcode|warning:|failed to open|shader map|glslang|not available|metal-tt|killed|unsupported architecture|failed with exit code|library not found|wrong architecture|cannot find|configure|python|missing|not supported|sdk|exception|permission|no display|no metal|failed to create|unsupported format|no space|shader library|cache|canceled|device|not a git|command failed|no output|is required|arm64|symbol not found|expected|sdl|no such|unrecognized|does not exist|argument|cannot be opened|bad interpreter|shader_lib|no matching|not in path|xcodebuild|no valid|permission|no available|is missing|license|shader_map|no compiler|unable|requires|cannot execute|not a directory|problem|refused|No module named|not defined|not callable|file exists|not a valid|exit status""".split('|')
+          for i,line in enumerate(data.splitlines()[-70:]):
+              tags = [s for s in terms if s.lower() in line.lower()]
+              tags += re.findall(r'(?:exit |captured only |profile needs |Error |[Ll]ess than |[Ll]ine |error code |status |signal )-?\d{1,5}\b|\b\d{1,4} of \d{1,4} shaders ready|\b[a-zA-Z0-9_]{1,36}\.(?:m|mm|c|h|cpp|py):\d{1,5}\b|\b\w{1,24}Error\b|\b[a-z][a-z_]{1,24}\.log\b',line)
+              if tags: print(i, ' '.join(tags[:15]))
+          from pathlib import Path
+          known = set()
+          for f in Path('dm').rglob('*'):
+              if f.suffix in {'.c','.h','.m'}:
+                  known.update(re.findall(r'\b[A-Za-z_]\w{3,50}(?=\()', f.read_text(errors='ignore')))
+          known.update('malloc_error_break pointer being freed was not allocated corrupt free checksum incorrect object double invalid malloc zone small region out of memory buffer overflow detected heap insufficient align already allocation fatal error guard nano pointer alignment block tiny SIGABRT SIGSEGV SIGBUS dyld abort realloc memalign'.split())
+          for i,line in enumerate(data.splitlines()[-70:]):
+              words = re.findall(r'\b[A-Za-z_]\w{2,50}\b',line)
+              labels = [s for s in words if s in known or s.removeprefix('h_') in known or s.startswith(('h_gl','h_nvn','h_nn','dm_gfx'))]
+              if labels: print(i, ' '.join(labels[:14]))
+          vocab=set()
+          for f in Path('dm').rglob('*'):
+              if f.suffix in {'.c','.h','.m','.inc','.py','.cpp'}:
+                  vocab.update(re.findall(r'\b[A-Za-z_]\w{1,48}\b',f.read_text(errors="ignore")))
+          for i,line in enumerate(data.splitlines()[-70:]):
+              if 28<=i<=39 or 4<=i<=13:
+                  matches=re.findall(r'\b[A-Za-z_]\w{1,48}\b',line)
+                  print('Host',i,' '.join(s for s in matches if s in vocab or s.lstrip('_') in vocab or s.startswith(('mtl_', 'nvn_', 'h_gl','h_nvn','h_nn','dm_', 'nq_')))[:500])
