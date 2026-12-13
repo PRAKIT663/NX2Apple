@@ -1,9 +1,9 @@
-name: NxNative - Generic IPA Builder V2
-run-name: Generic IPA Builder V2 · ${{ github.event_name == 'push' && 'Preflight' || inputs.profile_id || 'Auto' }}
+name: Generic V2 - Naruto GL diagnostics
+run-name: Naruto GL · ${{ github.event_name == 'push' && 'Preflight' || inputs.diagnostics_only && 'Preflight' || 'Capture IPA' }}
 
 on:
   push:
-    branches: [generic-ipa-builder-v2]
+    branches: [experiment/naruto-generic-gl-diagnostics]
     paths: ['.github/workflows/build.yml', '.github/ipa-v2/**', 'tools/smash-*.patch', 'tools/apply_smash_thai.py']
   workflow_dispatch:
     inputs:
@@ -12,20 +12,16 @@ on:
         type: choice
         default: iPhone 13 - 15 / 15 Plus (BC fallback)
         options: ['iPhone 13 - 15 / 15 Plus (BC fallback)', 'iPhone 15 Pro or newer (standard)']
-      profile_id:
-        description: 'Base title ID. 01006A800016E000 selects Smash Thai 13.0.5. Blank uses generic secrets.'
-        type: string
-        default: '01006A800016E000'
       resolution:
         description: Initial output height (editable in launcher)
         type: choice
         options: ['auto', '480', '540', '720', '1080']
-        default: 'auto'
+        default: '540'
       low_memory_mode:
         description: Handheld defaults and 32 MiB NVN upload budget
         type: choice
         options: ['auto', 'on', 'off']
-        default: 'auto'
+        default: 'on'
       textures:
         description: BC fallback on unsupported hardware (rgba uses more memory)
         type: choice
@@ -34,7 +30,7 @@ on:
       shader_capture:
         description: Save missing NVN shaders and GL sources locally on device
         type: boolean
-        default: false
+        default: true
       show_fps:
         description: Enable FPS display by default
         type: boolean
@@ -60,7 +56,7 @@ jobs:
     runs-on: xcode-27
     timeout-minutes: 360
     env:
-      TITLE: ${{ github.event_name == 'push' && '01006A800016E000' || inputs.profile_id }}
+      TITLE: '01006CF00CF60000'
       DEVICE: ${{ inputs.device || 'iPhone 13 - 15 / 15 Plus (BC fallback)' }}
       HEIGHT: ${{ inputs.resolution || 'auto' }}
       MEMORY: ${{ inputs.low_memory_mode || 'auto' }}
@@ -99,6 +95,10 @@ jobs:
           python -m pip install pyzipper==0.3.6 backports.zstd
           python integration/.github/ipa-v2/test_builder.py -v
           python integration/.github/ipa-v2/builder.py configure
+          if [[ "$CAPTURE" == true ]]; then
+            grep -qx 'DM_GL_CAPTURE=CapturedGL' "$RUNNER_TEMP/v2.env"
+            grep -qx 'DM_NVN_SHDUMP=MissingNVN' "$RUNNER_TEMP/v2.env"
+          fi
           python scripts/build_ipa_from_nsp.py --help >/dev/null
           xcrun --sdk iphoneos --show-sdk-path
           xcrun swiftc -frontend -parse dm/ios/Sources/Launcher.swift
@@ -106,54 +106,18 @@ jobs:
           echo "### Generic IPA Builder V2" >> "$GITHUB_STEP_SUMMARY"
           echo "Adapter checks passed. Full build requested: $FULL_BUILD" >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Fetch the pinned peanuts-native Smash archive reader
-        if: env.TITLE == '01006A800016E000'
-        uses: actions/checkout@v4
-        with:
-          repository: igawa6/peanuts-native
-          ref: 0aa7a8dbda9d9314033239b3be1ef3b5f0c78775
-          path: peanuts-source
-          persist-credentials: false
-          sparse-checkout: dm/gfx/tools/smash_arc.py
-          sparse-checkout-cone-mode: false
-
-      - name: Integrate and check the Smash archive reader
-        if: env.TITLE == '01006A800016E000'
-        shell: bash
-        run: |
-          set -euo pipefail
-          cp peanuts-source/dm/gfx/tools/smash_arc.py dm/gfx/tools/smash_arc.py
-          python - <<'PYTHON'
-          import sys
-          from pathlib import Path
-
-          sys.path.insert(0, str(Path("dm/gfx/tools").resolve()))
-          import smash_arc
-
-          original = b"Smash archive reader test"
-          packed = smash_arc.zstd_mod().compress(original)
-          entry = (0, 0, len(packed), len(original), 0)
-          if smash_arc.read(packed, entry) != original:
-              raise SystemExit("Smash archive decompression check failed")
-          PYTHON
-
       - name: Check required settings
         if: env.FULL_BUILD == 'true'
         env:
           PASSWORD: ${{ secrets.ARTIFACT_PASSWORD }}
           KEYS: ${{ secrets.Keys_URL }}
-          BASE: ${{ secrets.Game_URL }}
-          SMASH_BASE: ${{ secrets.SMASH_GAME_URL }}
-          SMASH_UPDATE: ${{ secrets.SMASH_UPDATE_URL }}
-          SMASH_PATCH: ${{ secrets.SMASH_PATCH_URL }}
+          UPDATE: ${{ secrets.NARUTO_UPDATE_URL }}
+          BASE: ${{ secrets.NARUTO_GAME_URL }}
         run: |
           set -eu
+          : "${BASE:?Missing NARUTO_GAME_URL}" "${UPDATE:?Missing NARUTO_UPDATE_URL}"
           : "${PASSWORD:?Missing ARTIFACT_PASSWORD}" "${KEYS:?Missing Keys_URL}"
-          if [[ "$TITLE" == 01006A800016E000 ]]; then
-            : "${SMASH_BASE:?Missing SMASH_GAME_URL}" "${SMASH_UPDATE:?Missing SMASH_UPDATE_URL}" "${SMASH_PATCH:?Missing SMASH_PATCH_URL}"
-          else
-            : "${BASE:?Missing Game_URL}"
-          fi
+
 
       - name: Set up .NET SDK
         if: env.FULL_BUILD == 'true'
@@ -185,11 +149,8 @@ jobs:
       - name: Download game files and keys
         if: env.FULL_BUILD == 'true'
         env:
-          GAME_URL: ${{ secrets.Game_URL }}
-          SMASH_BASE: ${{ secrets.SMASH_GAME_URL }}
-          UPDATE_URL: ${{ secrets.Update_URL }}
-          SMASH_UPDATE: ${{ secrets.SMASH_UPDATE_URL }}
-          PATCH_URL: ${{ secrets.SMASH_PATCH_URL }}
+          GAME_URL: ${{ secrets.NARUTO_GAME_URL }}
+          UPDATE_URL: ${{ secrets.NARUTO_UPDATE_URL }}
           KEYS_URL: ${{ secrets.Keys_URL }}
         shell: bash
         run: |
@@ -252,11 +213,7 @@ jobs:
           }
 
           umask 077
-          if [[ "$TITLE" == 01006A800016E000 ]]; then
-            GAME_URL="$SMASH_BASE"
-            UPDATE_URL="$SMASH_UPDATE"
-            download_file "$PATCH_URL" "$WORK/patch.zip"
-          fi
+
           download_file "$GAME_URL" "$WORK/game.download"
           download_file "$KEYS_URL" "$WORK/prod.keys"
           if [[ -n "${UPDATE_URL:-}" ]]; then
