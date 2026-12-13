@@ -225,9 +225,11 @@ jobs:
 
       - name: Download game files and keys
         env:
-          GAME_URL: ${{ secrets.DS2_GAME_URL || secrets.Game_URL }}
-          UPDATE_URL: ${{ secrets.DS2_UPDATE_URL || secrets.Update_URL }}
-          DLC_URL: ''
+          GAME_URL: ${{ secrets.DS2_GAME_URL }}
+          UPDATE_URL: ${{ secrets.DS2_UPDATE_URL }}
+          DLC1_URL: ${{ secrets.DS2_DLC_URL }}
+          DLC2_URL: ${{ secrets.DS2_DLC_URL_2 }}
+          DLC3_URL: ${{ secrets.DS2_DLC_URL_3 }}
           KEYS_URL: ${{ secrets.Keys_URL }}
         shell: bash
         run: |
@@ -287,20 +289,16 @@ jobs:
             file "$output"
           }
 
+          for key in GAME_URL UPDATE_URL DLC1_URL DLC2_URL DLC3_URL KEYS_URL; do
+            [[ -n "${!key:-}" ]] || { echo "::error::Missing DS2 input: $key"; exit 1; }
+          done
           download_file "$GAME_URL" "$WORK/game.download"
           download_file "$KEYS_URL" "$WORK/prod.keys"
 
-          if [[ -n "${UPDATE_URL:-}" ]]; then
-            download_file "$UPDATE_URL" "$WORK/update.download"
-          else
-            echo "No UPDATE_URL configured; continuing without an update."
-          fi
-
-          if [[ -n "${DLC_URL:-}" ]]; then
-            download_file "$DLC_URL" "$WORK/dlc.download"
-          else
-            echo "No DLC_URL configured; continuing without DLC."
-          fi
+          download_file "$UPDATE_URL" "$WORK/update.download"
+          download_file "$DLC1_URL" "$WORK/dlc1.download"
+          download_file "$DLC2_URL" "$WORK/dlc2.download"
+          download_file "$DLC3_URL" "$WORK/dlc3.download"
 
           chmod 600 "$WORK/prod.keys"
 
@@ -336,7 +334,9 @@ jobs:
                   raise SystemExit(f"Invalid {suffix} package signature: {path.name}")
 
           def add_package(source: Path, label: str):
-              target = game_dir / source.name
+              if source.is_symlink() or not source.resolve().is_relative_to((work / f"extracted-{label}").resolve()):
+                  raise SystemExit("Unsafe package path")
+              target = game_dir / f"{label}-{len(list(game_dir.iterdir()))}-{source.name}"
               if target.exists():
                   raise SystemExit("Duplicate package filename: " + source.name)
 
@@ -391,7 +391,7 @@ jobs:
                   validate_package(target)
                   print(f"Added direct package: {target.name} ({target.stat().st_size:,} bytes)")
 
-          for item in ("game", "update", "dlc"):
+          for item in ("game", "update", "dlc1", "dlc2", "dlc3"):
               process_download(item)
 
           packages = sorted(
@@ -452,30 +452,46 @@ jobs:
               except (OSError, struct.error):
                   return []
 
-          candidates = set()
-          for path in root.iterdir():
+          import hashlib, os
+          base = int(os.environ["TITLE"], 16)
+          seen = {}
+          indices = set()
+          sources = set()
+          for path in sorted(root.iterdir()):
               if not path.is_file() or path.suffix.lower() not in extensions:
                   continue
-
-              for name in pfs0_names(path):
-                  match = re.fullmatch(r"([0-9A-Fa-f]{16})[0-9A-Fa-f]{16}\.tik", name)
-                  if match:
-                      title_id = int(match.group(1), 16)
-                      if (title_id & 0xFFF) == 0:
-                          candidates.add(f"{title_id:016X}")
-
-              match = re.search(r"\[([0-9A-Fa-f]{16})\]", path.name)
-              if match:
-                  title_id = int(match.group(1), 16)
-                  if (title_id & 0xFFF) == 0:
-                      candidates.add(f"{title_id:016X}")
-
-          if len(candidates) != 1:
-              raise SystemExit(
-                  f"Could not uniquely identify the base game's title ID. Candidates found: {sorted(candidates)}."
-              )
-
-          print(next(iter(candidates)))
+              label = re.split(r"[-.]", path.name)[0]
+              ids = {int(m[1],16) for name in pfs0_names(path)
+                     if (m := re.fullmatch(r"([0-9a-f]{16})[0-9a-f]{16}\.tik",name,re.I))}
+              if not ids:
+                  ids = {int(v,16) for v in re.findall(r"\[([0-9a-fA-F]{16})\]",path.name)}
+              if len(ids) != 1:
+                  raise SystemExit(f"{label}: expected one unambiguous title per package, got {len(ids)}")
+              tid, = ids
+              print(f"{label}: detected {tid:016X}",file=sys.stderr)
+              if label.startswith("dlc"):
+                  index = tid - base - 0x1000
+                  if not 1 <= index <= 2000:
+                      raise SystemExit(f"{label}: incompatible DLC {tid:016X}")
+                  indices.add(index)
+              elif tid != {"game":base,"update":base+0x800}.get(label):
+                  raise SystemExit(f"{label}: unexpected title {tid:016X} for DS2 {base:016X}")
+              sources.add(label)
+              if tid in seen:
+                  def digest(p):
+                      with p.open("rb") as f:
+                          return hashlib.file_digest(f,"sha256").digest()
+                  if not label.startswith("dlc") or digest(path) != digest(seen[tid]):
+                      raise SystemExit(f"Conflicting packages for {tid:016X}")
+                  path.unlink()
+                  print(f"Skipped identical duplicate {tid:016X}", file=sys.stderr)
+              else:
+                  seen[tid] = path
+          if sources != {"game","update","dlc1","dlc2","dlc3"}:
+              raise SystemExit("Missing DS2 package group")
+          with open(os.environ["GITHUB_ENV"],"a") as env:
+              print("DS2_INDICES="+",".join(map(str,sorted(indices))),file=env)
+          print(f"{base:016X}")
           PY
             )"
           if [[ "$DETECTED_ID" != "$TITLE" ]]; then
@@ -503,6 +519,18 @@ jobs:
           NARUTO_ROMFS_PATH_FILE: ${{ runner.temp }}/naruto-romfs.path
         run: python integration/.github/ipa-v2/ds2.py build
 
+      - name: Check packaged DS2 AOC indices
+        shell: python
+        run: |
+          import os, zipfile, re
+          from pathlib import Path
+          expected = set(map(int,os.environ["DS2_INDICES"].split(",")))
+          with zipfile.ZipFile(Path(os.environ["RUNNER_TEMP"])/"NxNative.ipa") as ipa:
+              actual = [int(m[1]) for i in ipa.infolist() if i.file_size and
+                        (m := re.fullmatch(r"Payload/[^/]+\.app/aoc/(\d+)\.img",i.filename))]
+          if set(actual) != expected or len(actual) != len(expected):
+              raise SystemExit(f"AOC mismatch: expected {sorted(expected)}, got {sorted(actual)}")
+          print(f"Verified {len(actual)} DS2 AOC images")
       - name: Verify the V2 launcher and memory switches
         run: python integration/.github/ipa-v2/ds2.py verify
 
@@ -542,7 +570,6 @@ jobs:
         if: success() && !inputs.test_only
         working-directory: naruto-packager
         env:
-          WITH_DLC: 'false'
           ARTIFACT_PASSWORD: ${{ secrets.ARTIFACT_PASSWORD }}
         shell: python
         run: |
@@ -565,7 +592,7 @@ jobs:
               data.mkdir()
               image = Path((root / "naruto-romfs.path").read_text())
               split(root / "NxNative.ipa", signing, data, external_image=image,
-                    expected_dlc=0)
+                    expected_dlc=len(os.environ["DS2_INDICES"].split(",")))
               ipa = next(signing.glob("*.ipa"))
               ipa = ipa.rename(signing / "DS2-Activation.ipa")
               with zipfile.ZipFile(ipa) as bundle:
