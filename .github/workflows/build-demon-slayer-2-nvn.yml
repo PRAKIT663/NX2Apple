@@ -514,6 +514,32 @@ jobs:
           echo "DM_GAME=$PROFILE_ID" >> "$GITHUB_ENV"
           echo "DETECTED_TITLE_ID=$DETECTED_ID" >> "$GITHUB_ENV"
 
+      - name: Recover temporary runner space for DS2 extraction
+        if: runner.environment == 'github-hosted' && runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          # The packer checks the GameFiles volume and remains authoritative.
+          volume="$RUNNER_TEMP/GameFiles"
+          free_kib() { df -Pk "$volume" | awk 'END {print $4}'; }
+          enough() { [[ $(free_kib) -ge $((35 * 1024 * 1024)) ]]; }
+          df -h "$volume"
+          if ! enough; then
+            python -m pip cache purge || echo "::warning::Could not purge pip cache"
+            brew_cache="$(brew --cache)"
+            if [[ "$brew_cache" == "$HOME/Library/Caches/Homebrew" ]]; then
+              rm -rf -- "$brew_cache/downloads"
+            fi
+          fi
+          if ! enough; then
+            # Device-only job; remove simulator runtime images, not device SDKs.
+            xcrun simctl runtime delete all || echo "::warning::Simulator runtime cleanup unavailable"
+          fi
+          df -h "$volume"
+          if ! enough; then
+            echo "::warning::Below 35 GiB target. The packer will check its exact requirement."
+          fi
+
       - name: Build DS2 IPA with separate RomFS
         env:
           NARUTO_ROMFS_PATH_FILE: ${{ runner.temp }}/naruto-romfs.path
