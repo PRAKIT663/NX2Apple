@@ -31,7 +31,7 @@ on:
       shader_capture:
         description: Save missing NVN shaders and GL sources locally on device
         type: boolean
-        default: false
+        default: true
       fps_cap:
         description: Initial FPS cap (editable in game, does not unlock 30 FPS scenes)
         type: choice
