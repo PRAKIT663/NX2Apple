@@ -459,6 +459,15 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
+      - name: Upload GL shader capture
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gl_capture
+          path: ${{ runner.temp }}/GameFiles/*_build/extract/*/gl_capture
+          if-no-files-found: warn
+          retention-days: 7
+
       - name: Clean up downloaded files and keys
         if: always()
         shell: bash
