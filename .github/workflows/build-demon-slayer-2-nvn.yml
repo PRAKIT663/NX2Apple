@@ -119,6 +119,8 @@ jobs:
           sdk="$(xcrun --sdk iphoneos --show-sdk-path)"
           flags=(-target arm64-apple-ios26.0 -isysroot "$sdk" -fobjc-arc -fmodules
                  -Idm/host/tests/memory_profile -Idm/ios/Sources -Idm/host)
+          # Standalone compile only; the packer generates the real marker for the IPA.
+          flags+=('-DDM_GAME_ROMFS_MARKER="ds2-preflight-only"')
           for source in DmGamepad front_ios main; do
             xcrun --sdk iphoneos clang "${flags[@]}" -c "dm/ios/Sources/$source.m" -o "$RUNNER_TEMP/$source.o"
           done
