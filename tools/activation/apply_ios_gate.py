@@ -5,7 +5,7 @@ from pathlib import Path
 import shutil
 import subprocess
 
-PIN = "634829096267587aed7a578cdcc2ea72ed77ecd8"
+PIN = "1f7f8e2e2a60bc554a72f6578e56dc6ed213de68"
 INCLUDE = '#import "DemonSlayerActivation.h"\n'
 ENTRY = "    self.window.rootViewController = front_ios_root();\n"
 GATE = """    DemonSlayerActivation *activation = [DemonSlayerActivation new];
