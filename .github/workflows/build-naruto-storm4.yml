@@ -1,0 +1,588 @@
+name: NxNative - Naruto Storm 4 Road to Boruto (iPhone 13+)
+
+on:
+  workflow_dispatch:
+    inputs:
+      engine_source:
+        description: "Engine to build with (the patch series carries the BC texture fixes for iPhone 13-15)"
+        required: true
+        type: choice
+        default: "NX2Apple patch series (recommended)"
+        options:
+          - "NX2Apple patch series (recommended)"
+          - "seedds/nxnative main (standard)"
+          - "mianmuhammadse/nxnative no-bc (legacy fallback)"
+      profile_id:
+        description: "Base game title ID (leave blank for automatic detection)"
+        required: false
+        type: string
+        default: "01006CF00CF60000"
+      game_name:
+        description: "Short name of the game (used only for artifact/IPA file names)"
+        required: true
+        type: string
+        default: "NarutoStorm4-RtB"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nxnative-naruto-storm4
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: xcode-27
+    timeout-minutes: 360
+
+    steps:
+      - name: Checkout this repository (source of the patch series)
+        if: startsWith(inputs.engine_source, 'NX2Apple')
+        uses: actions/checkout@v4
+        with:
+          path: fork
+
+      - name: Checkout seedds/nxnative main
+        if: startsWith(inputs.engine_source, 'seedds')
+        uses: actions/checkout@v4
+        with:
+          repository: seedds/nxnative
+          ref: main
+          path: engine
+
+      - name: Checkout mianmuhammadse/nxnative no-bc
+        if: startsWith(inputs.engine_source, 'mianmuhammadse')
+        uses: actions/checkout@v4
+        with:
+          repository: mianmuhammadse/nxnative
+          ref: no-bc
+          path: engine
+
+      - name: Prepare output names
+        env:
+          ENGINE_INPUT: ${{ inputs.engine_source }}
+          GAME_NAME_INPUT: ${{ inputs.game_name }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          case "$ENGINE_INPUT" in
+            NX2Apple*)      TAG="patch-series" ;;
+            seedds*)        TAG="seedds-main" ;;
+            mianmuhammadse*) TAG="no-bc" ;;
+            *)              TAG="engine" ;;
+          esac
+          SLUG="$(printf '%s' "${GAME_NAME_INPUT:-NarutoStorm4}" | tr -cs 'A-Za-z0-9' '-' | sed 's/^-//; s/-$//')"
+          if [[ -z "$SLUG" ]]; then SLUG="NarutoStorm4"; fi
+          echo "ENGINE_TAG=$TAG" >> "$GITHUB_ENV"
+          echo "GAME_SLUG=$SLUG" >> "$GITHUB_ENV"
+          echo "Engine: $TAG, output prefix: $SLUG"
+
+      - name: Free up disk space on macOS runner
+        run: |
+          sudo rm -rf \
+            /Applications/Xcode.app/Contents/Developer/Platforms/Watch*.platform \
+            /Applications/Xcode.app/Contents/Developer/Platforms/AppleTV*.platform \
+            /Applications/Xcode.app/Contents/Developer/Platforms/XR*.platform \
+            /Library/Developer/CoreSimulator \
+            /Users/runner/Library/Android \
+            /Users/runner/Library/Developer/CoreSimulator \
+            /usr/local/share/dotnet \
+            /Users/runner/.nuget \
+            /Users/runner/.cocoapods \
+            "/Applications/Microsoft Edge.app" \
+            "/Applications/Google Chrome.app" || true
+          brew cleanup -s || true
+          df -h
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Set up .NET SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: Build engine from this repository's patch series
+        if: startsWith(inputs.engine_source, 'NX2Apple')
+        working-directory: fork
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config --global user.email "ci@users.noreply.github.com"
+          git config --global user.name "nx2apple-ci"
+
+          if [[ -f tools/engine.py ]]; then
+            SYNC=(python3 tools/engine.py sync)
+            STATUS=(python3 tools/engine.py status)
+          elif [[ -f scripts/patches.py ]]; then
+            SYNC=(python3 scripts/patches.py sync)
+            STATUS=(python3 scripts/patches.py status)
+          else
+            echo "::error::Neither tools/engine.py nor scripts/patches.py exists in this repository."
+            ls -la
+            exit 1
+          fi
+
+          "${SYNC[@]}"
+          "${STATUS[@]}" || true
+
+          if [[ ! -d engine ]]; then
+            echo "::error::The sync did not produce an engine/ folder."
+            exit 1
+          fi
+          if [[ ! -f engine/scripts/build_ipa_from_nsp.py ]]; then
+            echo "::error::engine/scripts/build_ipa_from_nsp.py is missing from the synced engine."
+            ls -la engine engine/scripts || true
+            exit 1
+          fi
+          mv engine "$GITHUB_WORKSPACE/engine"
+
+      - name: Install dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          brew install xcodegen zstd spirv-cross unar glslang
+          python -m pip install --upgrade pip
+          python -m pip install lz4 capstone fonttools backports.zstd gdown zbic
+
+      - name: Download game files and keys
+        env:
+          GAME_URL: ${{ secrets.NARUTO_GAME_URL || secrets.Game_URL }}
+          UPDATE_URL: ${{ secrets.NARUTO_UPDATE_URL || secrets.Update_URL }}
+          DLC_URL: ${{ secrets.NARUTO_DLC_URL || secrets.DLC_URL }}
+          KEYS_URL: ${{ secrets.Keys_URL }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          WORK="$RUNNER_TEMP/nxnative"
+          mkdir -p "$WORK"
+
+          download_file() {
+            local url="$1"
+            local output="$2"
+            local file_id
+
+            if [[ -z "${url:-}" ]]; then
+              echo "::error::A required download URL is empty."
+              exit 1
+            fi
+
+            if [[ "$url" == *"gofile.io"* ]]; then
+              echo "Downloading $(basename "$output") from Gofile..."
+              curl -L --fail --retry 3 -A "Mozilla/5.0" -o "$output" "$url"
+            else
+              file_id="$(python - "$url" <<'PY'
+          import re
+          import sys
+          from urllib.parse import parse_qs, urlparse
+
+          url = sys.argv[1].strip()
+          parsed = urlparse(url)
+          query = parse_qs(parsed.query)
+          file_id = None
+
+          if parsed.netloc.lower() in ("drive.google.com", "www.drive.google.com"):
+              match = re.search(r"/file/d/([^/]+)", parsed.path)
+              if match:
+                  file_id = match.group(1)
+              elif query.get("id"):
+                  file_id = query["id"][0]
+
+          if not file_id and re.fullmatch(r"[-A-Za-z0-9_]{20,}", url):
+              file_id = url
+
+          if not file_id:
+              raise SystemExit("Could not extract a Google Drive file ID.")
+
+          print(file_id)
+          PY
+              )"
+              echo "Downloading $(basename "$output")..."
+              gdown "$file_id" -O "$output"
+            fi
+
+            if [[ ! -s "$output" ]]; then
+              echo "::error::Downloaded file is empty."
+              exit 1
+            fi
+
+            file "$output"
+          }
+
+          download_file "$GAME_URL" "$WORK/game.download"
+          download_file "$KEYS_URL" "$WORK/prod.keys"
+
+          if [[ -n "${UPDATE_URL:-}" ]]; then
+            download_file "$UPDATE_URL" "$WORK/update.download"
+          else
+            echo "No UPDATE_URL configured; continuing without an update."
+          fi
+
+          if [[ -n "${DLC_URL:-}" ]]; then
+            download_file "$DLC_URL" "$WORK/dlc.download"
+          else
+            echo "No DLC_URL configured; continuing without DLC."
+          fi
+
+          chmod 600 "$WORK/prod.keys"
+
+      - name: Extract RAR archives or accept direct game packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          WORK="$RUNNER_TEMP/nxnative"
+          GAME_DIR="$RUNNER_TEMP/GameFiles"
+          mkdir -p "$GAME_DIR"
+
+          python - "$WORK" "$GAME_DIR" <<'PY'
+          import shutil
+          import subprocess
+          import sys
+          from pathlib import Path
+
+          work = Path(sys.argv[1])
+          game_dir = Path(sys.argv[2])
+          package_extensions = {".nsp", ".xci", ".nsz", ".xcz"}
+          rar_signatures = (b"Rar!\x1a\x07\x00", b"Rar!\x1a\x07\x01\x00")
+
+          def validate_package(path: Path):
+              with path.open("rb") as f:
+                  magic = f.read(4)
+                  f.seek(0x100)
+                  xci_magic = f.read(4)
+
+              suffix = path.suffix.lower()
+              if suffix in (".nsp", ".nsz") and magic != b"PFS0":
+                  raise SystemExit(f"Invalid {suffix} package signature: {path.name}")
+              if suffix in (".xci", ".xcz") and xci_magic != b"HEAD":
+                  raise SystemExit(f"Invalid {suffix} package signature: {path.name}")
+
+          def add_package(source: Path, label: str):
+              target = game_dir / source.name
+              if target.exists():
+                  raise SystemExit("Duplicate package filename: " + source.name)
+
+              validate_package(source)
+              shutil.copy2(source, target)
+              print(f"Added {label}: {target.name} ({target.stat().st_size:,} bytes)")
+
+          def process_download(label: str):
+              source = work / f"{label}.download"
+              if not source.exists():
+                  print(f"No {label} download; skipping.")
+                  return
+
+              with source.open("rb") as f:
+                  signature = f.read(8)
+                  f.seek(0x100)
+                  xci_sig = f.read(4)
+
+              is_rar = any(signature.startswith(magic) for magic in rar_signatures)
+              if is_rar:
+                  extract_dir = work / f"extracted-{label}"
+                  extract_dir.mkdir(parents=True, exist_ok=True)
+                  print(f"{label}: RAR archive detected; extracting.")
+                  subprocess.run(["unar", "-o", str(extract_dir), str(source)], check=True)
+
+                  packages = sorted(
+                      p for p in extract_dir.rglob("*")
+                      if p.is_file() and p.suffix.lower() in package_extensions
+                  )
+                  if not packages:
+                      raise SystemExit(f"No NSP/XCI/NSZ/XCZ packages found in the {label} RAR archive.")
+
+                  for package in packages:
+                      add_package(package, label)
+              else:
+                  print(f"{label}: not a RAR archive; checking as a direct package.")
+                  if signature[:4] == b"PFS0":
+                      extension = ".nsp"
+                  elif xci_sig == b"HEAD":
+                      extension = ".xci"
+                  else:
+                      raise SystemExit(
+                          f"{label} is not a recognized RAR archive or direct NSP/XCI package."
+                      )
+
+                  target = game_dir / f"{label}{extension}"
+                  if target.exists():
+                      raise SystemExit(f"Output package already exists: {target.name}")
+
+                  shutil.move(str(source), str(target))
+                  validate_package(target)
+                  print(f"Added direct package: {target.name} ({target.stat().st_size:,} bytes)")
+
+          for item in ("game", "update", "dlc"):
+              process_download(item)
+
+          packages = sorted(
+              p for p in game_dir.iterdir()
+              if p.is_file() and p.suffix.lower() in package_extensions
+          )
+          if not packages:
+              raise SystemExit("No game packages were prepared.")
+
+          print("\n=== Prepared game packages ===")
+          for package in packages:
+              print(f"{package.name}: {package.stat().st_size:,} bytes")
+          PY
+
+          test -s "$WORK/prod.keys"
+
+      - name: Detect game title ID and check it against the profile
+        env:
+          PROFILE_OVERRIDE: ${{ inputs.profile_id }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          GAME_DIR="$RUNNER_TEMP/GameFiles"
+
+          DETECTED_ID="$(python - "$GAME_DIR" <<'PY' || true
+          import re
+          import struct
+          import sys
+          from pathlib import Path
+
+          root = Path(sys.argv[1])
+          extensions = {".nsp", ".xci", ".nsz", ".xcz"}
+
+          def pfs0_names(path: Path):
+              try:
+                  with path.open("rb") as f:
+                      header = f.read(16)
+                      if len(header) != 16 or header[:4] != b"PFS0":
+                          return []
+                      count, string_size = struct.unpack_from("<II", header, 4)
+                      if count > 100000 or string_size > 100000000:
+                          return []
+                      entries = f.read(count * 0x18)
+                      strings = f.read(string_size)
+                      if len(entries) != count * 0x18:
+                          return []
+
+                      names = []
+                      for i in range(count):
+                          offset = struct.unpack_from("<I", entries, i * 0x18 + 0x10)[0]
+                          if offset >= len(strings):
+                              continue
+                          end = strings.find(b"\0", offset)
+                          if end >= 0:
+                              names.append(strings[offset:end].decode(errors="replace"))
+                      return names
+              except (OSError, struct.error):
+                  return []
+
+          candidates = set()
+          for path in root.iterdir():
+              if not path.is_file() or path.suffix.lower() not in extensions:
+                  continue
+
+              for name in pfs0_names(path):
+                  match = re.fullmatch(r"([0-9A-Fa-f]{16})[0-9A-Fa-f]{16}\.tik", name)
+                  if match:
+                      title_id = int(match.group(1), 16)
+                      if (title_id & 0xFFF) == 0:
+                          candidates.add(f"{title_id:016X}")
+
+              match = re.search(r"\[([0-9A-Fa-f]{16})\]", path.name)
+              if match:
+                  title_id = int(match.group(1), 16)
+                  if (title_id & 0xFFF) == 0:
+                      candidates.add(f"{title_id:016X}")
+
+          if len(candidates) != 1:
+              raise SystemExit(
+                  f"Could not uniquely identify the base game's title ID. Candidates found: {sorted(candidates)}."
+              )
+
+          print(next(iter(candidates)))
+          PY
+          )"
+          DETECTED_ID="$(echo "${DETECTED_ID:-}" | tr -d '[:space:]' | tr '[:lower:]' '[:upper:]')"
+
+          PROFILE_ID="$(echo "${PROFILE_OVERRIDE:-$DETECTED_ID}" | tr -d '[:space:]' | tr '[:lower:]' '[:upper:]')"
+          if [[ ! "$PROFILE_ID" =~ ^[0-9A-F]{16}$ ]]; then
+            echo "::error::Profile ID must be exactly 16 hexadecimal characters (got '$PROFILE_ID')."
+            exit 1
+          fi
+
+          if [[ -n "$DETECTED_ID" && "$DETECTED_ID" != "$PROFILE_ID" ]]; then
+            echo "::error::The downloaded game has title ID $DETECTED_ID but the profile is $PROFILE_ID. The game URL secrets probably point to a different game."
+            exit 1
+          fi
+
+          echo "Detected base title ID: ${DETECTED_ID:-none}"
+          echo "Profile ID: $PROFILE_ID"
+          echo "DM_GAME=$PROFILE_ID" >> "$GITHUB_ENV"
+          echo "DETECTED_TITLE_ID=$DETECTED_ID" >> "$GITHUB_ENV"
+
+      - name: Prepare game profile, tools and shader chain
+        working-directory: engine
+        shell: bash
+        run: |
+          set -euo pipefail
+          PEANUTS_REPO_URL="https://github.com/igawa6/peanuts-native.git"
+          PEANUTS_TMP="/tmp/peanuts"
+
+          FULL_PEANUTS=0
+          if [[ "$ENGINE_TAG" != "patch-series" ]]; then FULL_PEANUTS=1; fi
+          PROFILE_MISSING=0
+          if [[ ! -d "dm/games/$DM_GAME" ]]; then PROFILE_MISSING=1; fi
+
+          echo "Engine: $ENGINE_TAG | profile present in engine: $((1 - PROFILE_MISSING)) | complete from peanuts-native: $FULL_PEANUTS"
+
+          if [[ "$FULL_PEANUTS" -eq 1 || "$PROFILE_MISSING" -eq 1 ]]; then
+            rm -rf "$PEANUTS_TMP"
+            git clone --depth 1 "$PEANUTS_REPO_URL" "$PEANUTS_TMP"
+
+            GAME_SRC="$PEANUTS_TMP/dm/games/$DM_GAME"
+            if [[ ! -d "$GAME_SRC" ]]; then
+              echo "::error::Game profile folder not found in peanuts-native: dm/games/$DM_GAME"
+              exit 1
+            fi
+
+            mkdir -p dm/games dm/tools dm/gfx/tools dm/third_party scripts
+            rm -rf "dm/games/$DM_GAME"
+            cp -rf "$GAME_SRC" dm/games/
+
+            if [[ "$FULL_PEANUTS" -eq 1 ]]; then
+              cp -rf "$PEANUTS_TMP/dm/peanuts" dm/
+              cp -rf "$PEANUTS_TMP/dm/tools/." dm/tools/
+              cp -rf "$PEANUTS_TMP/dm/gfx/tools/." dm/gfx/tools/
+              cp -rf "$PEANUTS_TMP/dm/third_party/ooz" dm/third_party/
+              find "$PEANUTS_TMP" \( -name "uepak.py" -o -name "shader_split.py" \) -exec cp -f {} scripts/ \;
+
+              python - <<'PY'
+          from pathlib import Path
+
+          patches = {
+              Path("dm/tools/romfs_image.py"): (
+                  'ARTIFACTS = frozenset({"icon_DarkMode.dat", "icon_LightMode.dat", "control.nacp", "legal_info.xml"})'
+              ),
+              Path("dm/tools/romfs.py"): (
+                  "def reuse_descriptors(*a, **kw): return None"
+              ),
+          }
+
+          for path, line in patches.items():
+              if not path.exists():
+                  raise SystemExit(f"Target file for patch not found: {path}")
+              content = path.read_text(encoding="utf-8")
+              if line not in content:
+                  path.write_text(content.rstrip() + "\n\n" + line + "\n", encoding="utf-8")
+                  print(f"Patched {path}")
+              else:
+                  print(f"Already patched {path}")
+          PY
+            fi
+            rm -rf "$PEANUTS_TMP"
+          fi
+
+          if [[ ! -d "dm/games/$DM_GAME" ]]; then
+            echo "::error::No game profile for $DM_GAME in the engine or in peanuts-native."
+            exit 1
+          fi
+
+          if [[ -f dm/third_party/ooz/build.sh ]]; then
+            sh dm/third_party/ooz/build.sh /tmp/unoodle clang++ || echo "::warning::ooz build failed; Oodle-compressed data will not work."
+          fi
+
+          CHAIN_SCRIPT="$(find . -name dmsh_chain.py -type f -print -quit)"
+          if [[ -z "$CHAIN_SCRIPT" ]]; then
+            echo "::error::Could not find dmsh_chain.py"
+            exit 1
+          fi
+          python "$CHAIN_SCRIPT" --header
+
+          echo "Profile files:"
+          ls -la "dm/games/$DM_GAME" | head -40
+
+      - name: Build unsigned IPA
+        working-directory: engine
+        shell: bash
+        run: |
+          set -euo pipefail
+          WORK="$RUNNER_TEMP/nxnative"
+          GAME_DIR="$RUNNER_TEMP/GameFiles"
+          OUTPUT="$RUNNER_TEMP/NxNative-${GAME_SLUG}.ipa"
+
+          export DM_OODLE_OOZ="/tmp/unoodle"
+          export DM_UE_DECODE=""
+
+          LOG_DIR="$RUNNER_TEMP/build-logs"
+          mkdir -p "$LOG_DIR"
+          echo "Game: $GAME_SLUG | engine: $ENGINE_TAG" | tee "$LOG_DIR/build_ipa.log"
+          echo "Profile: $DM_GAME" | tee -a "$LOG_DIR/build_ipa.log"
+
+          python scripts/build_ipa_from_nsp.py \
+            "$GAME_DIR" \
+            -k "$WORK/prod.keys" \
+            -o "$OUTPUT" \
+            --allow-other-metal 2>&1 | tee -a "$LOG_DIR/build_ipa.log"
+
+          grep -iE "warn|unsupported|unknown format|BC[1-7]|ASTC|fallback|shader.*fail" \
+            "$LOG_DIR/build_ipa.log" > "$LOG_DIR/texture_shader_warnings.log" || true
+          echo "Texture/shader warnings: $(wc -l < "$LOG_DIR/texture_shader_warnings.log") lines"
+
+          if [[ ! -s "$OUTPUT" ]]; then
+            echo "::error::IPA build did not produce an output file."
+            exit 1
+          fi
+
+          echo "IPA successfully created: $OUTPUT"
+          ls -lh "$OUTPUT"
+
+      - name: Collect engine and texture diagnostics
+        if: always()
+        shell: bash
+        run: |
+          set +e
+          LOG_DIR="$RUNNER_TEMP/build-logs"
+          mkdir -p "$LOG_DIR"
+          OUT="$LOG_DIR/engine_info.txt"
+          {
+            echo "engine_tag=$ENGINE_TAG"
+            echo "profile=$DM_GAME"
+            echo "--- engine git ---"
+            git -C engine log -1 --format='%H %s' 2>&1 | head -3
+            echo "--- engine id / pin ---"
+            cat fork/engine/.engine-id engine/.engine-id engine/.upstream-ref fork/.upstream-ref 2>/dev/null
+            echo "--- fork patches applied ---"
+            cat engine/dm/fork_patches.txt 2>/dev/null | head -150
+            echo "--- patch series ---"
+            cat fork/patches/series 2>/dev/null | head -150
+            echo "--- BC / ASTC / texture lines in the profile ---"
+            grep -rniE "bc[1-7]|astc|tex_|texture" "engine/dm/games/$DM_GAME" 2>/dev/null | head -100
+            echo "--- BC / ASTC / texture switches the fork documents ---"
+            grep -iE "bc|astc|tex" fork/patches/fork_env_switches.tsv 2>/dev/null | head -60
+          } > "$OUT" 2>&1
+          wc -l "$OUT"
+
+      - name: Upload IPA
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: NxNative-${{ env.GAME_SLUG }}-${{ env.ENGINE_TAG }}-IPA
+          path: ${{ runner.temp }}/NxNative-${{ env.GAME_SLUG }}.ipa
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Upload build logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: NxNative-${{ env.GAME_SLUG }}-${{ env.ENGINE_TAG }}-Build-Logs
+          path: |
+            ${{ runner.temp }}/build-logs/
+            ${{ runner.temp }}/GameFiles/*_build/logs/
+            ${{ runner.temp }}/GameFiles/*_survey/
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Clean up downloaded files and keys
+        if: always()
+        shell: bash
+        run: |
+          rm -rf "$RUNNER_TEMP/nxnative" "$RUNNER_TEMP/GameFiles"
