@@ -15,7 +15,12 @@ on:
         description: "Optional nxnative profile ID override (leave blank for automatic detection)"
         required: false
         type: string
-        default: "0100AD80208A8000"
+        default: ""
+      peanuts_ref:
+        description: "Optional peanuts-native commit SHA, tag or branch to pin (leave blank for latest default branch)"
+        required: false
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -346,6 +351,7 @@ jobs:
       - name: Sync Peanuts game profile, tools, and patches
         env:
           PEANUTS_REPO_URL: "https://github.com/igawa6/peanuts-native.git"
+          PEANUTS_REF: ${{ inputs.peanuts_ref }}
         shell: bash
         run: |
           set -euo pipefail
@@ -353,7 +359,15 @@ jobs:
           rm -rf "$PEANUTS_TMP"
 
           echo "Syncing game profile $DM_GAME and toolchain from peanuts-native..."
-          git clone --depth 1 "$PEANUTS_REPO_URL" "$PEANUTS_TMP"
+          if [[ -n "${PEANUTS_REF:-}" ]]; then
+            git init -q "$PEANUTS_TMP"
+            git -C "$PEANUTS_TMP" remote add origin "$PEANUTS_REPO_URL"
+            git -C "$PEANUTS_TMP" fetch --depth 1 origin "$PEANUTS_REF"
+            git -C "$PEANUTS_TMP" checkout -q FETCH_HEAD
+          else
+            git clone --depth 1 "$PEANUTS_REPO_URL" "$PEANUTS_TMP"
+          fi
+          echo "peanuts-native commit: $(git -C "$PEANUTS_TMP" rev-parse HEAD)"
 
           GAME_SRC="$PEANUTS_TMP/dm/games/$DM_GAME"
           if [[ ! -d "$GAME_SRC" ]]; then
