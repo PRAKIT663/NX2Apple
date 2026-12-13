@@ -148,6 +148,29 @@ jobs:
             echo 'password-protected or local game packaging. The current minimum iOS version is 26.'
           } >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Verify the shell IPA contains no game payload
+        if: steps.mode.outputs.game == 'false'
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - "$RUNNER_TEMP/nx2apple-shell/artifacts" <<'PYVERIFY'
+          import pathlib, zipfile, sys
+          ipas = list(pathlib.Path(sys.argv[1]).glob("*.ipa"))
+          if len(ipas) != 1:
+              raise SystemExit("Expected one shell IPA")
+          with zipfile.ZipFile(ipas[0]) as archive:
+              names = archive.namelist()
+              if "Payload/DmShell.app/DmShell" not in names or archive.testzip() is not None:
+                  raise SystemExit("Invalid shell IPA")
+              for name in names:
+                  path = pathlib.PurePosixPath(name)
+                  if (path.name.lower() in {"romfs.img", "romfs.id", "prod.keys", "title.keys", "game.manifest.json"}
+                      or path.suffix.lower() in {".nsp", ".nsz", ".xci", ".xcz", ".nup"}
+                      or any(part.startswith("DmGame") and part.endswith(".framework") for part in path.parts)):
+                      raise SystemExit("Unexpected game payload in shell IPA")
+          print("Verified shell-only IPA:", ipas[0].stat().st_size, "bytes")
+          PYVERIFY
+
       - uses: actions/upload-artifact@v4
         if: steps.mode.outputs.game == 'false'
         with:
