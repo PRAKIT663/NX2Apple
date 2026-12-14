@@ -2,6 +2,14 @@ name: Storm 4 Thai V2 - private overlay
 on:
   workflow_dispatch:
     inputs:
+      builder_id:
+        description: Google Drive file ID of Storm4-Thai-V2 ZIP
+        type: string
+        required: true
+      cpk_id:
+        description: Google Drive file ID of dataRegion.cpk
+        type: string
+        required: true
       signs:
         description: Include experimental Thai menu signs
         type: boolean
@@ -21,6 +29,8 @@ jobs:
           node-version: '22'
       - name: Read private Drive files by SHA-256
         env:
+          BUILDER_ID: ${{ inputs.builder_id }}
+          CPK_ID: ${{ inputs.cpk_id }}
           CONFIG: ${{ secrets.DRIVE_RCLONE_CONFIG }}
         run: |
           set -euo pipefail
@@ -40,29 +50,39 @@ jobs:
           session=requests.Session()
           session.headers['Authorization']='Bearer '+r.json()['access_token']
           base='https://www.googleapis.com/drive/v3/files'
-          def get(path='',**kw):
-              r=session.get(base+path,timeout=120,**kw)
-              if not r.ok: sys.exit('Drive HTTP '+str(r.status_code)+'; check file access for the OAuth app')
-              return r
-          def obtain(name,size,digest,q):
-              page=None
-              while True:
-                  params=dict(q='trashed=false and ('+q+')',fields='nextPageToken,files(id,size,sha256Checksum)',pageSize=100,pageToken=page)
-                  obj=get(params=params).json()
-                  for f in obj['files']:
-                      if f.get('sha256Checksum')!=digest or (size and int(f['size'])!=size): continue
-                      h=hashlib.sha256()
-                      with get('/'+f['id'],params={'alt':'media'},stream=True) as src,open(name,'xb') as out:
-                          for chunk in src.iter_content(4*1024*1024):
-                              h.update(chunk)
-                              out.write(chunk)
-                      if h.hexdigest()!=digest: sys.exit('Checksum failed: '+name)
-                      print('Verified',name)
-                      return
-                  page=obj.get('nextPageToken')
-                  if not page: sys.exit('Missing, changed or inaccessible: '+name+'; check Drive OAuth scope')
-          obtain('builder.zip',0,'72da5b66eee731ee653e89bf30e7dd7d71374c5dfdb8fdb8449d68f41f10e950',"name contains 'Storm4-Thai-V2'")
-          obtain('dataRegion.cpk',827814696,'0ddfb663f08a3625966fcf74abc33db87da89a90006d34d533a52a1e951c3381',"name='dataRegion.cpk'")
+          import re
+          sources=[
+              ('builder.zip','BUILDER_ID',4228163,'72da5b66eee731ee653e89bf30e7dd7d71374c5dfdb8fdb8449d68f41f10e950'),
+              ('dataRegion.cpk','CPK_ID',827814696,'0ddfb663f08a3625966fcf74abc33db87da89a90006d34d533a52a1e951c3381')]
+          failed=False
+          for name,key,size,digest in sources:
+              fid=os.environ[key].strip()
+              if not re.fullmatch('[A-Za-z0-9_-]{10,128}',fid):
+                  sys.exit('Use only the Drive ID for '+name)
+              meta=session.get(base+'/'+fid,params={'fields':'size,sha256Checksum,trashed,capabilities(canDownload)','supportsAllDrives':'true'},timeout=40)
+              if not meta.ok:
+                  print('::error::'+name+' metadata HTTP '+str(meta.status_code)+'; check ID and OAuth file access')
+                  failed=True
+                  continue
+              obj=meta.json()
+              if obj.get('trashed') or not obj.get('capabilities',{}).get('canDownload'):
+                  print('::error::'+name+' unavailable for download')
+                  failed=True
+              elif obj.get('sha256Checksum')!=digest or obj.get('size')!=str(size):
+                  print('::error::'+name+' wrong size or SHA-256')
+                  failed=True
+              else: print('Metadata verified:',name)
+          if failed: sys.exit('Preflight failed; no files downloaded')
+          for name,key,size,digest in sources:
+              h=hashlib.sha256()
+              with session.get(base+'/'+os.environ[key].strip(),params={'alt':'media','supportsAllDrives':'true'},stream=True,timeout=120) as src:
+                  if not src.ok: sys.exit(name+' download HTTP '+str(src.status_code))
+                  with open(name,'xb') as out:
+                      for chunk in src.iter_content(4194304):
+                          h.update(chunk)
+                          out.write(chunk)
+              if h.hexdigest()!=digest: sys.exit('Checksum failed: '+name)
+              print('Verified',name)
           PY
           /usr/bin/python3 drive.py
       - name: Build offline from pinned template and test archive
