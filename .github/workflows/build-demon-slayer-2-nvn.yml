@@ -677,6 +677,8 @@ jobs:
                   info, = [n for n in bundle.namelist() if re.fullmatch(r"Payload/[^/]+\.app/Info\.plist", n)]
                   exe = plistlib.loads(bundle.read(info))["CFBundleExecutable"]
                   binary = bundle.read(info.rsplit("/", 1)[0] + "/" + exe)
+                  if b"DS2ActivationPromptV3" not in binary:
+                      raise ValueError("Missing DS2 activation prompt in packaged IPA")
                   if not all(marker in binary for marker in (b"DemonSlayerActivation", b"demon-slayer-2", b"activationCode")):
                       raise ValueError("Missing DS2 activation markers")
               write_encrypted_zip(signing, archive, password)
