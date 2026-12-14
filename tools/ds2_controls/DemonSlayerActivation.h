@@ -29,12 +29,12 @@
     _code.secureTextEntry = YES;
     _code.returnKeyType = UIReturnKeyGo;
     [_code addTarget:self action:@selector(submit) forControlEvents:UIControlEventEditingDidEndOnExit];
-    _code.hidden = YES;
+    _code.accessibilityIdentifier = @"DS2ActivationPromptV3";
 
     _submit = [UIButton buttonWithType:UIButtonTypeSystem];
     [_submit addTarget:self action:@selector(submit) forControlEvents:UIControlEventTouchUpInside];
-    [_submit setTitle:@"Retry" forState:UIControlStateNormal];
-    _submit.enabled = NO;
+    [_submit setTitle:@"Activate / Check access" forState:UIControlStateNormal];
+    _submit.enabled = YES;
 
     UIStackView *stack = [[UIStackView alloc] initWithArrangedSubviews:@[_status, _code, _submit]];
     stack.axis = UILayoutConstraintAxisVertical;
@@ -52,7 +52,7 @@
         [stack.leadingAnchor constraintGreaterThanOrEqualToAnchor:safe.leadingAnchor constant:20],
         [stack.trailingAnchor constraintLessThanOrEqualToAnchor:safe.trailingAnchor constant:-20],
     ]];
-    [self submit];
+    _status.text = @"Enter a code or leave blank to check existing access.";
 }
 
 - (NSString *)loadInstallation {
@@ -82,8 +82,9 @@
 
 - (void)submit {
     [self.view endEditing:YES];
-    NSString *code = _code.hidden ? nil : [[_code.text stringByTrimmingCharactersInSet:
+    NSString *code = [[_code.text stringByTrimmingCharactersInSet:
         NSCharacterSet.whitespaceAndNewlineCharacterSet] lowercaseString];
+    if (!code.length) code = nil;
     if (code && (code.length != 36 || [code rangeOfCharacterFromSet:
         [[NSCharacterSet characterSetWithCharactersInString:@"0123456789abcdef"] invertedSet]].location != NSNotFound)) {
         _status.text = @"Enter the 36-character activation code.";
@@ -124,8 +125,6 @@
                 return;
             }
             if (!error && status == (code ? 403 : 200) && [allowed isEqual:@NO]) {
-                self->_code.hidden = NO;
-                [self->_submit setTitle:@"Activate" forState:UIControlStateNormal];
                 self->_status.text = code ? @"This code could not activate this installation." :
                     @"Enter your activation code to play.";
             } else {

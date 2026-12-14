@@ -113,6 +113,31 @@ jobs:
           "$RUNNER_TEMP/issuer-test/bin/pip" install cryptography
           NARUTO_ACTIVATION_SEED=ci-fixture-only-ci-fixture-only-ci-fixture "$RUNNER_TEMP/issuer-test/bin/python" tools/naruto/activation.py header engine/dm/ios/Sources/NarutoIssuer.h
           python3 tools/naruto/prepare.py engine
+          python3 - engine <<'PY_GATE'
+          from pathlib import Path
+          import sys
+          src = Path(sys.argv[1]) / "dm/ios/Sources"
+          gate = src / "NarutoActivation.h"
+          text = gate.read_text()
+          start = '    if (NRValid(device, NRRead(@"signature")))'
+          if text.count(start) != 1 or text.count('    field.placeholder =') != 1:
+              raise ValueError("Unexpected Naruto activation header")
+          prefix, check = text.split(start)
+          if not check.rstrip().endswith('});\n}'):
+              raise ValueError("Unexpected end of Naruto activation")
+          helper = 'static void NRCheckExisting(UIViewController *vc, NSString *device, void (^allow)(void))'
+          prompt = 'static void NRPrompt('
+          if prefix.count(prompt) != 1 or prefix.count('    __weak UIAlertController *weakAlert = alert;') != 1:
+              raise ValueError("Unexpected activation prompt")
+          prefix = prefix.replace(prompt, helper + ';\n' + prompt)
+          prefix = prefix.replace('    field.placeholder =', '    field.accessibilityIdentifier = @"NarutoActivationPromptV3";\n        field.secureTextEntry = YES;\n        field.placeholder =')
+          anchor = '    __weak UIAlertController *weakAlert = alert;'
+          prefix = prefix.replace(anchor, anchor + '''
+              [alert addAction:[UIAlertAction actionWithTitle:@"ตรวจสิทธิ์เดิม" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+                  NRAfterAlert(weakAlert, ^{ NRCheckExisting(vc, device, allow); });
+              }]];''')
+          gate.write_text(prefix + '    NRPrompt(vc, device, @"กรอกรหัส หรือเลือกตรวจสิทธิ์เดิม", allow);\n}\n\n' + helper + ' {\n' + start + check)
+          PY_GATE
           python3 naruto-skin/tools/naruto/files_skin.py engine
           python3 integration/.github/ipa-v2/naruto.py configure engine
           python3 integration/.github/ipa-v2/test_naruto.py -v
@@ -195,6 +220,31 @@ jobs:
           Path("dm/ios/Sources/NarutoIssuer.h").write_text(f'#define NR_PUBLIC_KEY @"{encoded}"\n')
           PY
           python3 naruto-config/tools/naruto/prepare.py .
+          python3 - . <<'PY_GATE'
+          from pathlib import Path
+          import sys
+          src = Path(sys.argv[1]) / "dm/ios/Sources"
+          gate = src / "NarutoActivation.h"
+          text = gate.read_text()
+          start = '    if (NRValid(device, NRRead(@"signature")))'
+          if text.count(start) != 1 or text.count('    field.placeholder =') != 1:
+              raise ValueError("Unexpected Naruto activation header")
+          prefix, check = text.split(start)
+          if not check.rstrip().endswith('});\n}'):
+              raise ValueError("Unexpected end of Naruto activation")
+          helper = 'static void NRCheckExisting(UIViewController *vc, NSString *device, void (^allow)(void))'
+          prompt = 'static void NRPrompt('
+          if prefix.count(prompt) != 1 or prefix.count('    __weak UIAlertController *weakAlert = alert;') != 1:
+              raise ValueError("Unexpected activation prompt")
+          prefix = prefix.replace(prompt, helper + ';\n' + prompt)
+          prefix = prefix.replace('    field.placeholder =', '    field.accessibilityIdentifier = @"NarutoActivationPromptV3";\n        field.secureTextEntry = YES;\n        field.placeholder =')
+          anchor = '    __weak UIAlertController *weakAlert = alert;'
+          prefix = prefix.replace(anchor, anchor + '''
+              [alert addAction:[UIAlertAction actionWithTitle:@"ตรวจสิทธิ์เดิม" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+                  NRAfterAlert(weakAlert, ^{ NRCheckExisting(vc, device, allow); });
+              }]];''')
+          gate.write_text(prefix + '    NRPrompt(vc, device, @"กรอกรหัส หรือเลือกตรวจสิทธิ์เดิม", allow);\n}\n\n' + helper + ' {\n' + start + check)
+          PY_GATE
           python3 naruto-skin/tools/naruto/files_skin.py .
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -609,6 +659,8 @@ jobs:
                   info, = [n for n in bundle.namelist() if re.fullmatch(r"Payload/[^/]+\.app/Info\.plist", n)]
                   exe = plistlib.loads(bundle.read(info))["CFBundleExecutable"]
                   binary = bundle.read(info.rsplit("/", 1)[0] + "/" + exe)
+                  if b"NarutoActivationPromptV3" not in binary:
+                      raise ValueError("Missing Naruto activation prompt in packaged IPA")
                   key_header = (Path(os.environ["GITHUB_WORKSPACE"]) / "dm/ios/Sources/NarutoIssuer.h").read_text()
                   if key_header.split('"')[1].encode() not in binary or b"SecKeyVerifySignature" not in binary:
                       raise ValueError("Missing offline activation in the packaged executable")
