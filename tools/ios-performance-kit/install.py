@@ -287,6 +287,54 @@ void dm_gamepad_runtime_style_changed(void) {
     return text
 
 
+
+def patch_files_pad(text):
+    """Add the Files-driven layout to the existing native touch publisher."""
+    text = one(text, '#import "RuntimeCameraSettings.h"',
+               '#import "RuntimeCameraSettings.h"\n#import "CustomButtonFiles.h"\n#import <ImageIO/ImageIO.h>')
+    text = one(text, "@interface DmGamepad : UIView", "@interface DmGamepad : UIView\n- (const DmPadGeo *)geo;\n- (void)reset;")
+    anchor = "    CAShapeLayer *_key[B_N]; CATextLayer *_label[B_N];   // one layer per key"
+    text = one(text, anchor, anchor + """
+    NSDictionary *_filesConfig, *_filesImages;
+    CAShapeLayer *_filesDraw[B_N+2]; CATextLayer *_filesText[B_N+2];
+    CALayer *_filesArt[B_N+2];""")
+    anchor = "- (instancetype)initWithFrame:(CGRect)f {"
+    text = one(text, anchor, '#include "CustomTouchOverlay.inc"\n\n' + anchor)
+    anchor = "        [self applyLayout];\n        NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;"
+    text = one(text, anchor, anchor + """
+        [self dm_files_reload:nil];
+        [nc addObserver:self selector:@selector(dm_files_reload:) name:@"NX2AppleReloadCustomButtons" object:nil];
+        [nc addObserver:self selector:@selector(dm_files_reload:) name:UIApplicationDidBecomeActiveNotification object:nil];""")
+    text = one(text, "- (CGPoint)stickCentre:(int)i { return i ? _rCentre : self.stickHome; }",
+               "- (CGPoint)stickCentre:(int)i { return [self dm_files_active] ? [self dm_files_center:B_N+i] : (i ? _rCentre : self.stickHome); }")
+    text = one(text, "- (CGFloat)stickR:(int)i { return i ? K_RSTICK_R * self.u : self.geo->stickR; }",
+               "- (CGFloat)stickR:(int)i { return [self dm_files_active] ? [self dm_files_rect:B_N+i].size.width/2 : (i ? K_RSTICK_R * self.u : self.geo->stickR); }")
+    anchor = "    return dm_pad_menu_takes(self.geo, _full, _layout.separated, p);"
+    text = one(text, anchor, "    if ([self dm_files_active]) return YES; // keep the system gear reachable\n" + anchor)
+    anchor = "    if (dm_pad_hit(self.geo, _full, _layout.separated, _tap, !_stick[0], p).kind != DM_PAD_HIT_NONE) return YES;"
+    text = one(text, anchor, "    if ([self dm_files_active]) return [self dm_files_hit:p]>=0;\n" + anchor)
+    anchor = "        DmPadHit hit = dm_pad_hit(self.geo, _full, _layout.separated, _tap, !_stick[0], p);"
+    text = one(text, anchor, """        if ([self dm_files_active]) {
+            int b=[self dm_files_hit:p];
+            if (b>=0 && b<B_N) {
+                [_owner setObject:@(C_BTN | (uint64_t)b << 8) forKey:t];
+            } else if (b>=B_N) {
+                int i=b-B_N;
+                [_owner setObject:@(C_STICK | (uint64_t)i << 8) forKey:t];
+                _stick[i]=t; _stickNow[i]=p;
+            } else game |= [self gameBegin:t];
+            continue;
+        }
+""" + anchor)
+    text = one(text, "if (d > R) _rCentre = CGPointMake", "if (d > R && ![self dm_files_active]) _rCentre = CGPointMake")
+    anchor = "- (void)placeHint {"
+    text = one(text, anchor, anchor + "\n    if ([self dm_files_active]) { [self hideHint]; return; }")
+    # Insert at the end of the existing refresh transaction (not per-frame file IO).
+    anchor = "    else _knob.fillColor = (_stick[0] ? (_emberOn ?: k_on) : (_emberIdle ?: k_idle)).CGColor;"
+    text = one(text, anchor, anchor + "\n    [self dm_files_render];")
+    return text
+
+
 def menu_source(text, performance, theme):
     text = one(text, "import UIKit\n", "import UIKit\nimport ImageIO\nimport UniformTypeIdentifiers\n")
     anchor = '    items.append(Unmanaged<UIMenu>.fromOpaque(dm_quit_menu()).takeRetainedValue())'
@@ -297,6 +345,9 @@ def menu_source(text, performance, theme):
         if !runtime.isEmpty { items.append(UIMenu(title: "Runtime controls and graphics", children: runtime)) }
     }
     items.append(RuntimeControlSkinPicker.shared.makeMenu())
+    items.append(UIAction(title: "Reload custom buttons") { _ in
+        NotificationCenter.default.post(name: Notification.Name("NX2AppleReloadCustomButtons"), object: nil)
+    })
 ''' + anchor)
     generated = ['\nprivate func runtimeKitRows() -> [UIMenuElement] {',
                  '    let shell = currentShellMenu() ?? ShellMenuPayload(suiteName: "", items: [])',
@@ -325,11 +376,13 @@ def prepare(engine, performance, theme):
     if MARKER in front_text or "dm_runtime_camera_apply(" in pad_text or "runtimeKitRows()" in menu_text:
         raise ValueError("Runtime kit already applied. Sync a fresh engine before installing.")
     # Compute and check every modification and original PNG before any write.
-    modified = {front: patch_front(front_text), pad: patch_pad(pad_text),
+    modified = {front: patch_front(front_text), pad: patch_files_pad(patch_pad(pad_text)),
                 menu: menu_source(menu_text, performance, theme),
                 settings: settings_table(settings.read_text(), performance, theme)}
     added = {src / name: (HERE / "src" / name).read_text()
              for name in ("RuntimeControlSkin.h", "RuntimeCameraSettings.h", "presentation_policy.h", "camera_policy.h")}
+    added[src / "CustomButtonFiles.h"] = (ROOT / "frontend-ios/Shell/App/CustomButtonFiles.h").read_text()
+    added[src / "CustomTouchOverlay.inc"] = (HERE / "src/CustomTouchOverlay.inc").read_text()
     added[src / "EmberTouchSkinAssets.h"] = artwork_header()
     added[src / "runtime_kit_defaults.h"] = (
         '#pragma once\n#define DM_RUNTIME_DEFAULT_OUTPUT_SCALE "' + PERFORMANCE[performance][0] + '"\n'

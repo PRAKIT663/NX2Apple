@@ -6,6 +6,7 @@
 // framework's dm_glue_present_game(), which shows front_ios.m's game view and starts dm_main on the big-stack thread.
 // When the player quits from the in-game prompt, dm_shell_return_to_library() restores the framework's writable data segments and returns the window to the library.
 #import <UIKit/UIKit.h>
+#import "CustomButtonFiles.h"
 @import GameController;
 #include <TargetConditionals.h>
 #if TARGET_OS_IPHONE
@@ -697,6 +698,7 @@ static void metal_hud_per_layer(void) {
 int main(int argc, char **argv) {
     @autoreleasepool {
         log_to([documents() stringByAppendingPathComponent:@"shell-log.txt"]);
+        if (!dm_custom_button_seed()) fprintf(stderr, "shell: custom buttons folder unavailable\n");
         NSDictionary *info = NSBundle.mainBundle.infoDictionary;
         fprintf(stderr, "shell: %s %s, commit %s, shader chain %s, iOS %s\n", [info[@"CFBundleIdentifier"] UTF8String], [info[@"CFBundleShortVersionString"] UTF8String] ?: "?",
                 [info[@"DMCommit"] UTF8String] ?: "not recorded", [info[@"DMChain"] UTF8String] ?: "?", UIDevice.currentDevice.systemVersion.UTF8String);

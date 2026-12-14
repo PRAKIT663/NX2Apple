@@ -3,6 +3,22 @@ name: NxNative - Generic IPA Builder
 on:
   workflow_dispatch:
     inputs:
+      build_mode:
+        description: Generic game IPA or empty NX2Apple Shell IPA
+        required: true
+        type: choice
+        default: game
+        options:
+          - game
+          - shell-only
+      shell_profile:
+        description: CPU profile for shell-only mode
+        required: true
+        type: choice
+        default: Universal_ARM64
+        options:
+          - Universal_ARM64
+          - A16_Optimized
       device:
         description: "Choose the target device and texture support path"
         required: true
@@ -26,7 +42,16 @@ permissions:
   contents: read
 
 jobs:
+  shell:
+    if: inputs.build_mode == 'shell-only'
+    uses: ./.github/workflows/build-ipa.yml
+    with:
+      build_mode: shell-only
+      build_profile: ${{ inputs.shell_profile }}
+      runtime_performance: automatic
+      touch_theme: ember
   build:
+    if: inputs.build_mode == 'game'
     runs-on: xcode-27
     timeout-minutes: 360
 

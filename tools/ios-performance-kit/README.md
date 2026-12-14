@@ -68,3 +68,42 @@ files. The Actions synthetic framework check performs the full iOS compile
 and link. A device session is still needed to verify visual layout,
 interactive controls and measured FPS for a particular title. The adapter is only installed for this workflow and its synthetic CI check.
 It does not change the upstream engine pin or normal launcher builds.
+
+## Custom buttons from Files (landscape)
+
+The shell creates `Documents/custom_buttons/layout.json` when it starts, without
+overwriting an existing file. Game frameworks built with this adapter also create
+the folder and read it at every game launch. In Files, open **On My iPhone > NX2Apple >
+custom_buttons** and replace PNGs or edit the JSON. Return to the game or use
+the built-in gear menu's **Reload custom buttons** action. No rebuild is needed
+for subsequent edits. An existing game framework must be built with this adapter
+once; replacing only the shell does not change an older framework's executable.
+
+The JSON has `version: 1`, `enabled: true`, `opacity: 1.0`, and a `buttons` object.
+Each entry has numeric `x` and `y` in [0,1] (centre fractions of safe area) and
+`size` in [0.04,0.45] (width/diameter as a fraction of the shorter safe-area side).
+The 18 exact filenames are A, B, X, Y, L, R, ZL, ZR, Plus, Minus, L3, R3,
+Dpad_Up, Dpad_Down, Dpad_Left, Dpad_Right, L_Stick and R_Stick, each with `.png`.
+The Plus and Minus artwork uses a 120:64 capsule footprint. PNGs may be
+rectangular or square, up to 1024 pixels on each side and 4 MiB per file.
+Missing, corrupt, oversized or non-PNG files use native-colored drawn shapes
+at the configured places. Invalid individual numbers use the defaults.
+A malformed layout or `enabled: false` restores the original native layout.
+Delete layout.json to regenerate the template on the next launch or reload.
+
+All keys use the same native touch ownership and input bits. Custom keys lock
+at touch-down, including each D-pad direction. Sticks have fixed centres;
+the native analog calculation still applies. The standard system gear remains
+reachable, and the nearest button wins if layouts overlap; avoid covering the gear.
+Tap mode, physical controllers, portrait and separated layouts retain native behaviour.
+The JSON opacity controls the layer's overall alpha, multiplied by PNG transparency.
+This is a shared layout across titles in the shell sandbox, not a per-game layout.
+The custom layout replaces the built-in position/size preferences while enabled.
+
+The `build-ipa.yml` workflow offers `build_mode: shell-only`, which ignores game
+secrets even if configured. The legacy Generic IPA Builder (`build.yml`) also
+offers `shell-only` and delegates to the same shell job, without passing the
+secrets. Its existing legacy game-build path is unchanged. To compile a custom
+game framework, use **Build unsigned iOS IPA** with `build_mode: auto` and the
+existing authorized game input configuration. The standalone shell contains no
+game framework and cannot run a game by itself; minimum iOS is still 26.

@@ -3,6 +3,14 @@ name: Build unsigned iOS IPA
 on:
   workflow_dispatch:
     inputs:
+      build_mode:
+        description: Shell only (ignore game secrets), or auto (build a game if GAME_URL is set)
+        required: true
+        type: choice
+        default: auto
+        options:
+          - shell-only
+          - auto
       build_profile:
         description: Release CPU profile (current engine requires iOS 26)
         type: choice
@@ -42,6 +50,21 @@ on:
           - dark
           - system
 
+  workflow_call:
+    inputs:
+      build_mode:
+        type: string
+        default: shell-only
+      build_profile:
+        type: string
+        default: Universal_ARM64
+      runtime_performance:
+        type: string
+        default: automatic
+      touch_theme:
+        type: string
+        default: ember
+
 permissions:
   contents: read
 
@@ -67,9 +90,14 @@ jobs:
         id: mode
         env:
           HAS_GAME: ${{ secrets.GAME_URL != '' }}
+          BUILD_MODE: ${{ inputs.build_mode }}
         run: |
           set -euo pipefail
-          if [[ "$HAS_GAME" != true ]]; then
+          case "$BUILD_MODE" in
+            shell-only|auto) ;;
+            *) echo "::error::Unknown build mode"; exit 1 ;;
+          esac
+          if [[ "$BUILD_MODE" == shell-only || "$HAS_GAME" != true ]]; then
             echo 'game=false' >> "$GITHUB_OUTPUT"
           else
             echo 'game=true' >> "$GITHUB_OUTPUT"
@@ -96,7 +124,7 @@ jobs:
       - name: Validate and install the original runtime controls and performance kit
         run: |
           set -euo pipefail
-          python3 -m unittest -v tools/tests/test_ios_runtime_kit.py
+          python3 -m unittest -v tools/tests/test_ios_runtime_kit.py tools/tests/test_custom_buttons.py
           python3 tools/ios-performance-kit/install.py --engine engine \
             --performance "$RUNTIME_PERFORMANCE" --theme "$TOUCH_THEME"
 
@@ -113,9 +141,35 @@ jobs:
           {
             echo '### IPA contents'
             echo 'The core framework compile/link check used synthetic data.'
-            echo 'The uploaded IPA contains the shell only. See BUILDING.md for'
+            echo 'The uploaded IPA contains the shell only, no game framework or RomFS.'
+            echo 'Custom buttons folder and layout.json are initialized at app launch.'
+            echo 'Game frameworks must be rebuilt once with the custom buttons adapter.'
+            echo 'See BUILDING.md for'
             echo 'password-protected or local game packaging. The current minimum iOS version is 26.'
           } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Verify the shell IPA contains no game payload
+        if: steps.mode.outputs.game == 'false'
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - "$RUNNER_TEMP/nx2apple-shell/artifacts" <<'PYVERIFY'
+          import pathlib, zipfile, sys
+          ipas = list(pathlib.Path(sys.argv[1]).glob("*.ipa"))
+          if len(ipas) != 1:
+              raise SystemExit("Expected one shell IPA")
+          with zipfile.ZipFile(ipas[0]) as archive:
+              names = archive.namelist()
+              if "Payload/DmShell.app/DmShell" not in names or archive.testzip() is not None:
+                  raise SystemExit("Invalid shell IPA")
+              for name in names:
+                  path = pathlib.PurePosixPath(name)
+                  if (path.name.lower() in {"romfs.img", "romfs.id", "prod.keys", "title.keys", "game.manifest.json"}
+                      or path.suffix.lower() in {".nsp", ".nsz", ".xci", ".xcz", ".nup"}
+                      or any(part.startswith("DmGame") and part.endswith(".framework") for part in path.parts)):
+                      raise SystemExit("Unexpected game payload in shell IPA")
+          print("Verified shell-only IPA:", ipas[0].stat().st_size, "bytes")
+          PYVERIFY
 
       - uses: actions/upload-artifact@v4
         if: steps.mode.outputs.game == 'false'
