@@ -429,6 +429,26 @@ jobs:
           lines[i] = '\t'.join(fields)
           table.write_text(''.join(lines))
 
+      - name: Shared iOS render controls (keep per-game capability checks)
+        shell: python
+        run: |
+          from pathlib import Path
+          table = Path('dm/games/settings.tsv')
+          rows = table.read_text().splitlines()
+          controls = {
+              'DM_RENDER_SCALE': ('range', 'Render Scale · สเกลการเรนเดอร์', '1.00 = 100% • 0.75 = 75% ลดความละเอียดภายใน ไม่เปลี่ยนขนาดภาพบนจอ'),
+              'DM_DYNAMIC_RESOLUTION': ('toggle', 'Dynamic Resolution · ปรับอัตโนมัติ', 'ให้เกมลดความละเอียดเมื่อโหลดสูง ตามระบบที่เกมรองรับ'),
+          }
+          for key, (kind, title, hint) in controls.items():
+              i, = [i for i, row in enumerate(rows) if row.startswith(key + '\t')]
+              fields = rows[i].split('\t')
+              if fields[1] != kind or fields[4] != 'fixups:' + key[3:]:
+                  raise ValueError('Review capability guard for ' + key)
+              fields[6:8] = [title, hint]
+              fields[8:] = [x for x in fields[8:] if not x.startswith('level=')] + ['level=basic']
+              rows[i] = '\t'.join(fields)
+          table.write_text('\n'.join(rows) + '\n')
+
       - name: Download game files and keys
         env:
           GAME_URL: ${{ secrets.NARUTO_GAME_URL || secrets.Game_URL }}
@@ -729,7 +749,10 @@ jobs:
           cap = {'auto': '0', '30': '30', '60': '60'}[os.environ['FPS_CAP']]
           with zipfile.ZipFile(Path(os.environ['RUNNER_TEMP']) / 'NxNative.ipa') as ipa:
               menu, = [n for n in ipa.namelist() if re.fullmatch(r'Payload/[^/]+\.app/dm/launcher\.json', n)]
-              row, = [r for r in json.loads(ipa.read(menu))['settings'] if r['env'] == 'DM_FPS']
+              settings = json.loads(ipa.read(menu))['settings']
+              for key in ('DM_RENDER_SCALE', 'DM_DYNAMIC_RESOLUTION'):
+                  print(key, 'available in launcher' if any(r['env'] == key for r in settings) else 'not offered by this profile')
+              row, = [r for r in settings if r['env'] == 'DM_FPS']
               if row['default'] != cap or set(dict(row['options'])) != {'0', '30', '60'}:
                   raise ValueError('Packaged FPS cap does not match the requested settings')
 
