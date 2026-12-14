@@ -38,12 +38,14 @@
     _code.secureTextEntry = YES;
     _code.returnKeyType = UIReturnKeyGo;
     [_code addTarget:self action:@selector(submit) forControlEvents:UIControlEventEditingDidEndOnExit];
-    _code.hidden = YES;
+    BOOL activatedHere = [[NSUserDefaults standardUserDefaults] boolForKey:@"SR4ExplicitRedeemV1"];
+    if (activatedHere) _installation = [self loadInstallation];
+    _code.hidden = activatedHere && _installation != nil && [self hasOfflineReceipt];
 
     _submit = [UIButton buttonWithType:UIButtonTypeSystem];
     [_submit addTarget:self action:@selector(submit) forControlEvents:UIControlEventTouchUpInside];
-    [_submit setTitle:@"ลองอีกครั้ง" forState:UIControlStateNormal];
-    _submit.enabled = NO;
+    [_submit setTitle:(_code.hidden ? @"ลองอีกครั้ง" : @"เปิดใช้งาน") forState:UIControlStateNormal];
+    _submit.enabled = !_code.hidden;
 
     UIStackView *stack = [[UIStackView alloc] initWithArrangedSubviews:@[title, _status, _code, _submit]];
     stack.axis = UILayoutConstraintAxisVertical;
@@ -62,7 +64,11 @@
         [stack.trailingAnchor constraintLessThanOrEqualToAnchor:safe.trailingAnchor constant:-20],
     ]];
     // Defer even cached approvals until the window owns this controller.
-    dispatch_async(dispatch_get_main_queue(), ^{ [self submit]; });
+    if (_code.hidden) {
+        dispatch_async(dispatch_get_main_queue(), ^{ [self submit]; });
+    } else {
+        _status.text = @"กรอกรหัสเปิดใช้งาน Saints Row IV สำหรับเครื่องนี้";
+    }
 }
 
 - (NSString *)loadInstallation {
@@ -173,6 +179,7 @@
             self->_busy = NO;
             if (!error && status == 200 && allowed == (__bridge id)kCFBooleanTrue) {
                 if ([self rememberApproval]) {
+                    if (code) [[NSUserDefaults standardUserDefaults] setBool:YES forKey:@"SR4ExplicitRedeemV1"];
                     if (self.onAllowed) self.onAllowed();
                 } else {
                     self->_status.text = @"บันทึกสิทธิ์ไม่ได้ กรุณาปลดล็อกเครื่องแล้วลองอีกครั้ง";
@@ -188,6 +195,7 @@
                 return;
             }
             if (!error && status == (code ? 403 : 200) && allowed == (__bridge id)kCFBooleanFalse) {
+                [[NSUserDefaults standardUserDefaults] removeObjectForKey:@"SR4ExplicitRedeemV1"];
                 OSStatus removed = SecItemDelete((__bridge CFDictionaryRef)[self receiptItem]);
                 if (removed != errSecSuccess && removed != errSecItemNotFound) {
                     self->_status.text = @"กรุณาปลดล็อกเครื่องแล้วลองอีกครั้ง";
