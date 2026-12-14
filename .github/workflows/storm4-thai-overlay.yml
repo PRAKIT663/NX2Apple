@@ -1,0 +1,104 @@
+name: Storm 4 Thai V2 - private overlay
+on:
+  workflow_dispatch:
+    inputs:
+      signs:
+        description: Include experimental Thai menu signs
+        type: boolean
+        default: true
+permissions: {}
+concurrency:
+  group: storm4-thai-private
+  cancel-in-progress: false
+jobs:
+  overlay:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Read private Drive files by SHA-256
+        env:
+          CONFIG: ${{ secrets.DRIVE_RCLONE_CONFIG }}
+        run: |
+          set -euo pipefail
+          umask 077
+          test -n "$CONFIG"
+          printf '%s\n' "$CONFIG" > "$RUNNER_TEMP/drive.conf"
+          unset CONFIG
+          sudo apt-get update -qq
+          sudo apt-get install -y python3-requests rclone
+          cat > drive.py <<'PY'
+          import sys, os, configparser, json, hashlib, requests
+          cfg=configparser.ConfigParser(interpolation=None)
+          cfg.read(os.environ['RUNNER_TEMP']+'/drive.conf')
+          c=cfg['gdrive']
+          r=requests.post('https://oauth2.googleapis.com/token',data=dict(client_id=c['client_id'], client_secret=c['client_secret'],refresh_token=json.loads(c['token'])['refresh_token'],grant_type='refresh_token'),timeout=30)
+          if not r.ok: sys.exit('Drive authorization failed')
+          session=requests.Session()
+          session.headers['Authorization']='Bearer '+r.json()['access_token']
+          base='https://www.googleapis.com/drive/v3/files'
+          def get(path='',**kw):
+              r=session.get(base+path,timeout=120,**kw)
+              if not r.ok: sys.exit('Drive HTTP '+str(r.status_code)+'; check file access for the OAuth app')
+              return r
+          def obtain(name,size,digest,q):
+              page=None
+              while True:
+                  params=dict(q='trashed=false and ('+q+')',fields='nextPageToken,files(id,size,sha256Checksum)',pageSize=100,pageToken=page)
+                  obj=get(params=params).json()
+                  for f in obj['files']:
+                      if f.get('sha256Checksum')!=digest or (size and int(f['size'])!=size): continue
+                      h=hashlib.sha256()
+                      with get('/'+f['id'],params={'alt':'media'},stream=True) as src,open(name,'xb') as out:
+                          for chunk in src.iter_content(4*1024*1024):
+                              h.update(chunk)
+                              out.write(chunk)
+                      if h.hexdigest()!=digest: sys.exit('Checksum failed: '+name)
+                      print('Verified',name)
+                      return
+                  page=obj.get('nextPageToken')
+                  if not page: sys.exit('Missing, changed or inaccessible: '+name+'; check Drive OAuth scope')
+          obtain('builder.zip',0,'72da5b66eee731ee653e89bf30e7dd7d71374c5dfdb8fdb8449d68f41f10e950',"name contains 'Storm4-Thai-V2'")
+          obtain('dataRegion.cpk',827814696,'0ddfb663f08a3625966fcf74abc33db87da89a90006d34d533a52a1e951c3381',"name='dataRegion.cpk'")
+          PY
+          /usr/bin/python3 drive.py
+      - name: Build offline from pinned template and test archive
+        env:
+          SIGNS: ${{ inputs.signs }}
+        run: |
+          set -euo pipefail
+          unzip -p builder.zip Storm4-Thai-Builder.html > template.html
+          echo '3e3c8df9308a06335b4d77986f1e3b1b912513bc8f15e142a2ac2adb5a9ae374  template.html' | sha256sum -c -
+          python3 - <<'PY'
+          from pathlib import Path
+          code=Path('template.html').read_text().split('<script>')[1].split('const el=id')[0]
+          Path('build.mjs').write_text(code)
+          PY
+          cat >> build.mjs <<'JS'
+
+          import {openAsBlob,createWriteStream} from 'node:fs';
+          import {pipeline} from 'node:stream/promises';
+          const srcFile=await openAsBlob('dataRegion.cpk');
+          const overlayZip=await generate(srcFile,'',v=>console.log(v+'%'),process.argv[2]==='true');
+          await pipeline(overlayZip.stream(),createWriteStream('Naruto-Thai.zip',{flags:'wx'}));
+          JS
+          env -i "$(command -v node)" build.mjs "$SIGNS"
+          unzip -tq Naruto-Thai.zip
+          unzip -p Naruto-Thai.zip env.txt | grep -Fx 'DM_ROMFS_OVERLAY=Naruto-Thai/romfs'
+          unzip -p Naruto-Thai.zip Naruto-Thai/romfs/data/launch/dataRegion.cpk > check.cpk
+          test "$(stat -c%s check.cpk)" -gt 800000000
+          sha256sum Naruto-Thai.zip
+      - name: Upload privately and verify by reading back
+        run: |
+          set -euo pipefail
+          export RCLONE_CONFIG="$RUNNER_TEMP/drive.conf"
+          dest="gdrive:NX2Apple/Naruto-Thai/V2-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          rclone copyto Naruto-Thai.zip "$dest/upload.partial" --immutable --bwlimit 6M
+          test "$(rclone cat "$dest/upload.partial" | sha256sum)" = "$(sha256sum < Naruto-Thai.zip)"
+          rclone moveto "$dest/upload.partial" "$dest/Naruto-Thai.zip" --immutable
+          echo "$dest/Naruto-Thai.zip verified" >> "$GITHUB_STEP_SUMMARY"
+      - if: always()
+        run: rm -f "$RUNNER_TEMP/drive.conf" builder.zip template.html build.mjs dataRegion.cpk check.cpk Naruto-Thai.zip drive.py
