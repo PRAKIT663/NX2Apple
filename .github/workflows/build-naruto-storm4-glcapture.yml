@@ -33,7 +33,7 @@ on:
         type: boolean
         default: true
       gl_bc_fix:
-        description: Decode BC1-3 textures in the GL (menu) layer on GPUs with no BC formats, fixing the MTLTextureDescriptor pixelFormat 134 crash
+        description: Decode BC1-7 textures in the GL (menu) layer on GPUs with no BC formats, fixing the MTLTextureDescriptor pixelFormat 134 crash
         type: boolean
         default: true
       fps_cap:
@@ -252,7 +252,7 @@ jobs:
           (src / "NarutoArena.h").write_text('#define NR_ARENA_GROUPS @{@"stick": @".155,.695,1.00", @"dpad": @".355,.765,.78", @"A": @".923,.635,1.14", @"B": @".833,.830,1.05", @"X": @".833,.440,1.00", @"Y": @".743,.635,1.04", @"ZL": @".085,.130,1.02", @"L": @".085,.325,.95", @"ZR": @".915,.130,1.02", @"R": @".915,.325,.95", @"l3": @".225,.135,.84", @"r3": @".775,.135,.84", @"minus": @".408,.095,.9", @"plus": @".592,.095,.9"}\n')
           PY_GATE
           python3 naruto-skin/tools/naruto/files_skin.py .
-      - name: Decode BC1-3 textures in the GL layer on GPUs without BC formats
+      - name: Decode BC1-7 textures in the GL layer on GPUs without BC formats
         if: ${{ inputs.gl_bc_fix }}
         shell: bash
         run: |
@@ -264,8 +264,7 @@ jobs:
           python3 - "$src" <<'PY'
           #!/usr/bin/env python3
           """Make the GL layer (dm/gfx/gl/hle_gl.m) work on a GPU with no BC texture formats (every iPhone).
-          BC1-3 (DXT1/3/5) are decoded to RGBA8 when uploaded; any other BC format makes no texture (a log line)
-          instead of Metal's descriptor assertion. Macs (BC supported) are untouched. Every edit is anchored on
+          BC1-3 use the existing decoder; BC4-7 reuse the pinned NVN decoder. Macs (BC supported) are untouched. Every edit is anchored on
           exact text that must occur exactly once, so a source that differs stops the build with the anchor named."""
           import re, sys
           from pathlib import Path
@@ -293,7 +292,7 @@ jobs:
           src = edit(src, "        g_dev = (__bridge id<MTLDevice>)mtl_device_classic();\n",
                      "        g_dev = (__bridge id<MTLDevice>)mtl_device_classic();\n"
                      "        g_bc_ok = g_dev.supportsBCTextureCompression ? 1 : 0;\n"
-                     "        if (!g_bc_ok) GLOG(\"no BC texture formats on this GPU: BC1-3 are decoded to RGBA8 on upload, other BC formats get no texture\");\n")
+                     "        if (!g_bc_ok) GLOG(\"no BC texture formats on this GPU: BC1-3 are decoded to RGBA8 on upload, BC4-7 use NVN CPU decoding\");\n")
 
           # 3. the decoder and the format helpers, after the format table
           DECODER = r'''// BC1-3 (DXT1/3/5) blocks to RGBA8, for a GPU with no BC formats (every iPhone): decoded on upload, the texture stored as RGBA8.
@@ -336,17 +335,27 @@ jobs:
               }
           }
           // The BC kind a no-BC GPU decodes (1 DXT1, 2 DXT3, 3 DXT5), 0 for any other format
+          #include "../tex/nvn_bcdec.h"
           static int bc_kind(int f) {
               switch (f) {
                   case F_BC1_RGB: case F_BC1: case F_BC1_SRGB: return 1;
                   case F_BC2: case F_BC2_SRGB: return 2;
                   case F_BC3: case F_BC3_SRGB: return 3;
+                  case F_BC4: return 0x49; case F_BC4S: return 0x4a;
+                  case F_BC5: return 0x4b; case F_BC5S: return 0x4c;
+                  case F_BC7: return 0x4d; case F_BC7_SRGB: return 0x4e;
+                  case F_BC6S: return 0x4f; case F_BC6U: return 0x50;
                   default: return 0;
               }
           }
           // The Metal format a texture of GL format f is stored in: its own, or RGBA8 for BC1-3 on a GPU with no BC formats
           static MTLPixelFormat tex_pf(int f) {
               if (g_bc_ok || !bc_kind(f)) return g_fmt[f].pf;
+              if (bc_kind(f) >= 0x49) {
+                  uint32_t pf; int bpp;
+                  if (!nvn_bc_unpacked(bc_kind(f), &pf, &bpp)) return MTLPixelFormatInvalid;
+                  return (MTLPixelFormat)pf;
+              }
               return f == F_BC1_SRGB || f == F_BC2_SRGB || f == F_BC3_SRGB ? MTLPixelFormatRGBA8Unorm_sRGB : MTLPixelFormatRGBA8Unorm;
           }
           '''
@@ -357,7 +366,7 @@ jobs:
           src = edit(src, "    const fmt_t *m = &g_fmt[t->fmt];\n    @autoreleasepool {\n        MTLTextureDescriptor *td = [MTLTextureDescriptor new];\n",
                      "    const fmt_t *m = &g_fmt[t->fmt];\n"
                      "    if (!g_bc_ok && m->kind == K_BLOCK && !bc_kind(t->fmt)) {   // Metal asserts on a BC descriptor here: no texture instead\n"
-                     "        RED1(\"texture %ux%u %s: this GPU has no BC formats and only BC1-3 are decoded\", t->w, t->h, m->name);\n"
+                     "        RED1(\"texture %ux%u %s: this GPU has no BC formats and unknown block format\", t->w, t->h, m->name);\n"
                      "        t->made = 1; return 0;\n"
                      "    }\n"
                      "    @autoreleasepool {\n        MTLTextureDescriptor *td = [MTLTextureDescriptor new];\n")
@@ -368,18 +377,61 @@ jobs:
           WRAPPER = '''static void tex_write(tex_t *t, int face, int lv, uint32_t x, uint32_t y, uint32_t z, uint32_t w, uint32_t h, const void *data, size_t pitch) {
               int kind = g_bc_ok ? 0 : bc_kind(t->fmt);
               if (!kind) { tex_write_rows(t, face, lv, x, y, z, w, h, data, pitch, fmt_rows(t->fmt, h)); return; }
-              size_t dp = (size_t)w * 4;   // the texture is RGBA8 (tex_pf): the blocks given are decoded, whole or the part of a level
+              if (!data || !w || !h) return;
+              int bpp = 4; uint32_t pf;
+              if (kind >= 0x49 && !nvn_bc_unpacked(kind, &pf, &bpp)) return;
+              size_t dp = (size_t)w * bpp;
+              if (dp > 0x7fffffff || h > SIZE_MAX / dp || pitch < fmt_pitch(t->fmt, w)) {
+                  RED1("NR invalid compressed upload %ux%u", w, h); return;
+              }
               uint8_t *rgba = malloc(dp * h);
               if (!rgba) return;
-              bc_decode_blocks(kind, t->fmt == F_BC1_RGB, (const uint8_t *)data, pitch, w, h, rgba, dp);
+              if (kind >= 0x49) {
+                  static unsigned seen;
+                  unsigned bit = 1u << (kind - 0x49);
+                  if (!(__atomic_fetch_or(&seen, bit, __ATOMIC_RELAXED) & bit))
+                      GLOG("NR BC upload %s %ux%u level=%d", g_fmt[t->fmt].name, w, h, lv);
+                  if (nvn_bc_decode(kind, data, pitch, w, h, rgba, dp)) { free(rgba); return; }
+              } else bc_decode_blocks(kind, t->fmt == F_BC1_RGB, (const uint8_t *)data, pitch, w, h, rgba, dp);
               tex_write_rows(t, face, lv, x, y, z, w, h, rgba, dp, h);
               free(rgba);
           }
           '''
           src = edit(src, "static int tex_image_cube_face(GLenum target) {", WRAPPER + "static int tex_image_cube_face(GLenum target) {")
 
+          src = '#include <time.h>\n' + src
+          src = edit(src, '    int ready = sync_wait(event, serial, timeout_ns);', '''    uint64_t nr_begin = clock_gettime_nsec_np(CLOCK_MONOTONIC);
+              int ready = sync_wait(event, serial, timeout_ns);
+              uint64_t nr_wait = clock_gettime_nsec_np(CLOCK_MONOTONIC) - nr_begin;''')
+          src = edit(src, '    return ready ? GL_CONDITION_SATISFIED : GL_TIMEOUT_EXPIRED;', '''    if (nr_wait > 50000000) {
+                  static unsigned slow;
+                  if (__atomic_fetch_add(&slow,1,__ATOMIC_RELAXED) < 20)
+                      GLOG("NR sync %.1f ms ready=%d", nr_wait / 1e6, ready);
+              }
+              return ready ? GL_CONDITION_SATISFIED : GL_TIMEOUT_EXPIRED;''')
+          src = edit(src, '    int fresh = access(path, F_OK) != 0;', '''    // Cache successful captures by shader-table slot for this launch only.
+              static unsigned char captured[4096];
+              size_t slot = s->si ? (size_t)(s->si - g_sh) : sizeof captured;
+              if (slot < sizeof captured && __atomic_load_n(&captured[slot], __ATOMIC_RELAXED)) return;
+              int fresh = access(path, F_OK) != 0;''')
+          src = edit(src, 'RED1("shader capture cannot rename %s", path); }', '''RED1("shader capture cannot rename %s", path); return; }
+              if (slot < sizeof captured) __atomic_store_n(&captured[slot], 1, __ATOMIC_RELAXED);''')
+          src = edit(src, '    g_compiles++;', '''    static uint64_t nr_start;
+              if (!g_compiles) nr_start = clock_gettime_nsec_np(CLOCK_MONOTONIC);
+              g_compiles++;
+              if (g_compiles == 1 || g_compiles == 387 || !(g_compiles % 100))
+                  GLOG("NR shader call %d elapsed %.1f ms", g_compiles, (clock_gettime_nsec_np(CLOCK_MONOTONIC)-nr_start)/1e6);''')
+          nvn = Path("dm/gfx/nvn/nvn_mtl.m")
+          anchor = '    RED_ONCE(116, "%s at level'
+          nvn.write_text(edit(nvn.read_text(), anchor, '''    static unsigned nr_skips;
+              unsigned nr_n = __atomic_add_fetch(&nr_skips, 1, __ATOMIC_RELAXED);
+              if (nr_n <= 12 || !(nr_n & (nr_n - 1)))
+                  MLOG("NR mip skip #%u %s %lux%lu pf=%lu level=%lu count=%lu", nr_n, what,
+                       (unsigned long)t.width, (unsigned long)t.height, (unsigned long)t.pixelFormat,
+                       (unsigned long)level, (unsigned long)t.mipmapLevelCount);
+          ''' + anchor))
           path.write_text(src, encoding="utf-8")
-          print(f"{path}: patched (BC1-3 decoded to RGBA8 on a GPU with no BC formats)")
+          print(f"{path}: patched (BC1-7 decoded on a GPU with no BC formats)")
           PY
           sdk="$(xcrun --sdk iphoneos --show-sdk-path)"
           flags=(-target arm64-apple-ios26.0 -isysroot "$sdk" -fobjc-arc -fmodules -fsyntax-only
