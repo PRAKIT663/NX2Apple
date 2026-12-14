@@ -6,21 +6,88 @@ on:
       - 'NxNative - Naruto Storm 4 Road to Boruto (Activation V2 + GL capture + GL BC fix)'
       - 'NxNative - Naruto Storm 4 Road to Boruto (Activation V2)'
     types: [completed]
+  push:
+    branches: [main]
+    paths: ['.github/workflows/private-drive-backup.yml']
+  schedule:
+    - cron: '23 * * * *'
   workflow_dispatch:
     inputs:
       run_id:
-        description: Successful source run ID (no rebuild)
-        default: '49190692908'
+        description: Successful source run ID or all for available history (no rebuild)
+        default: 'all'
         required: true
         type: string
 permissions:
   actions: read
-concurrency:
-  group: drive-${{ github.event.workflow_run.id || inputs.run_id }}
-  cancel-in-progress: false
 jobs:
+  discover:
+    if: github.event_name == 'workflow_dispatch' || github.event_name == 'push' || (vars.DRIVE_BACKUP_ENABLED != 'false' && (github.event_name == 'schedule' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_repository.full_name == github.repository && github.event.workflow_run.event == 'workflow_dispatch')))
+    runs-on: ubuntu-latest
+    outputs:
+      ids: ${{ steps.scan.outputs.ids }}
+    steps:
+      - id: scan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REQUEST: ${{ github.event.workflow_run.id || inputs.run_id || 'all' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, os, subprocess, re, datetime as dt
+          repo = os.environ['GITHUB_REPOSITORY']
+          def pages(endpoint, key):
+              for page in range(1,1001):
+                  url = f'repos/{repo}/actions/{endpoint}?per_page=100&page={page}'
+                  rows = json.loads(subprocess.check_output(['gh','api',url]))[key]
+                  yield from rows
+                  if len(rows)<100:
+                      return
+              raise RuntimeError('Pagination limit')
+          request = os.environ['REQUEST']
+          ids = set()
+          if request != 'all':
+              if not re.fullmatch('[1-9][0-9]{0,18}',request):
+                  raise ValueError('Expected run ID or all')
+              ids.add(int(request))
+          else:
+              candidates = set()
+              for a in pages('artifacts','artifacts'):
+                  if not a['expired'] and re.search(r'(?i)(?:^|[^a-z])(?:ipa|game[-_ ]?data|romfs|game[-_ ]?files)(?:[^a-z]|$)',a['name']):
+                      candidates.add((a.get('workflow_run') or {}).get('id'))
+              cutoff = (dt.datetime.now(dt.timezone.utc)-dt.timedelta(hours=3)).strftime('%Y-%m-%dT%H:%M:%SZ')
+              candidates.discard(None)
+              for r in pages('runs','workflow_runs'):
+                  if not candidates:
+                      break
+                  if r['id'] not in candidates:
+                      continue
+                  candidates.remove(r['id'])
+                  if r['event']!='workflow_dispatch' or r['conclusion']!='success':
+                      continue
+                  if (r.get('head_repository') or {}).get('full_name')!=repo or r['path'].endswith('private-drive-backup.yml'):
+                      continue
+                  if os.environ['GITHUB_EVENT_NAME']=='schedule' and r['updated_at']<cutoff:
+                      continue
+                  ids.add(r['id'])
+          print('Eligible runs:',len(ids))
+          if len(ids)>256:
+              raise RuntimeError('More than 256 runs: split history before dispatch')
+          with open(os.environ['GITHUB_OUTPUT'],'a') as f:
+              print('ids='+json.dumps(sorted(ids,reverse=True),separators=(',',':')),file=f)
+          PY
   backup:
-    if: github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_repository.full_name == github.repository && vars.DRIVE_BACKUP_ENABLED == 'true')
+    needs: discover
+    if: needs.discover.outputs.ids != '[]'
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        source: ${{ fromJSON(needs.discover.outputs.ids) }}
+    concurrency:
+      group: drive-${{ matrix.source }}
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 300
     steps:
@@ -30,7 +97,7 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          SOURCE: ${{ github.event.workflow_run.id || inputs.run_id }}
+          SOURCE: ${{ matrix.source }}
           CONFIG: ${{ secrets.DRIVE_RCLONE_CONFIG }}
         run: |
           set -euo pipefail
@@ -48,18 +115,35 @@ jobs:
             .github/workflows/build-demon-slayer-2-nvn.yml) game='Demon Slayer 2';;
             .github/workflows/build-naruto-storm4-glcapture.yml) game='Naruto Storm 4 GL';;
             .github/workflows/build-naruto-storm4.yml) game='Naruto Storm 4';;
-            *) echo 'Source workflow not approved'; exit 1;;
+            .github/workflows/private-drive-backup.yml) exit 1;;
+            .github/workflows/*.yml|.github/workflows/*.yaml)
+              label=$(jq -r '[.head_branch,.name,.path]|join(" ")|ascii_downcase' <<<"$run")
+              case "$label" in
+                *saints*row*) game='Saints Row IV';;
+                *smash*) game='Super Smash Bros Ultimate';;
+                *sims*3*) game='The Sims 3';;
+                *pokemon*) game='Pokemon ZA';;
+                *dragon*ball*) game='Dragon Ball';;
+                *) game=$(jq -r '.head_branch|gsub("[^A-Za-z0-9_-]";"-")|.[0:80]' <<<"$run");;
+              esac
+              [[ -n "$game" ]] || game='Other'
+              suffix="-$SOURCE";;
+            *) exit 1;;
           esac
-          dest="gdrive:NX2Apple/$game/Build-$(jq -r .run_number <<<"$run")"
+          dest="gdrive:NX2Apple/$game/Build-$(jq -r .run_number <<<"$run")${suffix:-}"
           export RCLONE_TPSLIMIT=1 RCLONE_TPSLIMIT_BURST=1 RCLONE_BWLIMIT=6M
           export RCLONE_LOW_LEVEL_RETRIES=12
           rclone mkdir "$dest"
           folder=$(rclone lsjson "${dest%/*}" --dirs-only | jq -er --arg n "${dest##*/}" '[.[]|select(.Name==$n)|.ID] | if length==1 then .[0] else error("ambiguous folder") end')
-          list=$(gh api "$api/runs/$SOURCE/artifacts?per_page=100" --jq '.artifacts | sort_by(if (.name | endswith("-IPA")) then 0 elif (.name | endswith("-Game-Data")) then 2 else 1 end)[] | select(.expired==false) | [.id,.name,.size_in_bytes,.digest] | @tsv')
+          list=$(gh api --paginate "$api/runs/$SOURCE/artifacts?per_page=100" | jq -rs '[.[].artifacts[]] | sort_by(if (.name | endswith("-IPA")) then 0 elif (.name | endswith("-Game-Data")) then 2 else 1 end)[] | select(.expired==false) | [.id,.name,.size_in_bytes,.digest] | @tsv')
           [[ -n "$list" ]]
           count=0
           while IFS=$'\t' read -r id name size digest; do
-            [[ "$name" =~ ^((DS2|Naruto)-V2-Verified-(IPA|Game-Data)|V2-(Build-Logs|Diagnostics|GL-Capture)|DS2-Shader-Split)$ ]] || continue
+            [[ "$name" =~ ^[a-zA-Z0-9][a-zA-Z0-9._\ -]{0,200}$ ]] || { echo "::warning::Skipped unsafe artifact name"; continue; }
+            shopt -s nocasematch
+            [[ "$name" =~ (secret|credential|token|password|private-key|signing|certificate|provision|prod\.keys|title\.keys) ]] && continue
+            [[ "$name" =~ (^|[^a-z])(ipa|game[-_\ ]?(data|files)|romfs|build[-_\ ]?logs?|diagnostics?|gl[-_\ ]?capture|shaders?|capturedgl|logs?)([^a-z]|$) ]] || continue
+            shopt -u nocasematch
             [[ "$id" =~ ^[0-9]+$ && "$size" =~ ^[0-9]+$ ]]
             /usr/bin/python3 -u - "$folder" "$id" "$name" "$size" "$digest" <<'PY'
           import configparser, hashlib, json, os, random, re, subprocess, sys, time
