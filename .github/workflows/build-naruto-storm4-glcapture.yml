@@ -56,7 +56,7 @@ on:
       include_dlc:
         description: Include matching DLC from DLC_URL and verify the packaged content
         type: boolean
-        default: false
+        default: true
 
 permissions:
   contents: read
@@ -874,6 +874,32 @@ jobs:
               split(root / "NxNative.ipa", signing, data, external_image=image,
                     expected_dlc=2 if os.environ["WITH_DLC"] == "true" else 0)
               ipa = next(signing.glob("*.ipa"))
+              def embed_dlc(source, ipa, data, count):
+                  import copy, hashlib, shutil
+                  from pathlib import PurePosixPath
+                  def digest(z, key):
+                      with z.open(key) as stream:
+                          return hashlib.file_digest(stream, "sha256").digest()
+                  with zipfile.ZipFile(source) as src, zipfile.ZipFile(ipa, "a") as dst:
+                      info, = [n for n in dst.namelist() if re.fullmatch(r"Payload/[^/]+\.app/Info\.plist", n)]
+                      prefix = info.removesuffix("Info.plist")
+                      keys = [n for n in src.namelist() if n.startswith(prefix+"aoc/") and not n.endswith("/")]
+                      if len(keys) != count or len(set(keys)) != count:
+                          raise ValueError("Unexpected DLC count")
+                      for n in keys:
+                          if ".." in PurePosixPath(n).parts or n in dst.namelist() or "\\" in n:
+                              raise ValueError("Unsafe or duplicate DLC")
+                          with src.open(n) as reader, dst.open(copy.copy(src.getinfo(n)), "w") as writer:
+                              shutil.copyfileobj(reader, writer)
+                  with zipfile.ZipFile(source) as src, zipfile.ZipFile(ipa) as dst:
+                      if any(digest(src,n) != digest(dst,n) for n in keys):
+                          raise ValueError("Embedded DLC mismatch")
+                  for n in keys:
+                      (data / n.removeprefix(prefix)).unlink()
+                  if [f.relative_to(data).as_posix() for f in data.rglob("*") if f.is_file()] != ["romfs.img"]:
+                      raise ValueError("Expected only romfs.img")
+                  print("Verified embedded DLC files:", count)
+              embed_dlc(root / "NxNative.ipa", ipa, data, 2 if os.environ["WITH_DLC"] == "true" else 0)
               if os.environ['V2_VARIANT'] == 'Collector-Only':
                   ipa = ipa.rename(signing / 'Naruto-V2-Collector-Only.ipa')
               with zipfile.ZipFile(ipa) as bundle:
@@ -966,6 +992,10 @@ jobs:
           if not entries:
               print("::warning::No gl_capture files found; nothing to upload.")
           else:
+              import hashlib
+              manifest = "|".join(sorted(f.name+":"+str(f.stat().st_size) for f,_ in entries))
+              matches = hashlib.sha256(manifest.encode()).hexdigest() == "58514a6058de487379f569a00100a663f8a8130bec9a4d9c60a469c8584940a7"
+              print("Reference Thai user diagnostics: 387 GL names and sizes match:", matches)
               out = root / "V2-GL-Capture.zip"
               with pyzipper.AESZipFile(out, "w", compression=pyzipper.ZIP_DEFLATED,
                                        encryption=pyzipper.WZ_AES) as zf:
