@@ -56,7 +56,7 @@ on:
       include_dlc:
         description: Include matching DLC from DLC_URL and verify the packaged content
         type: boolean
-        default: true
+        default: false
 
 permissions:
   contents: read
