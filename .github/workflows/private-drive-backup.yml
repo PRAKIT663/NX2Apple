@@ -25,7 +25,7 @@ jobs:
     timeout-minutes: 300
     steps:
       - name: Install distribution rclone
-        run: sudo apt-get update -qq && sudo apt-get install -y rclone
+        run: sudo apt-get update -qq && sudo apt-get install -y rclone python3-requests
       - name: Stream private ZIPs without unpacking or executing source artifacts
         shell: bash
         env:
@@ -54,33 +54,159 @@ jobs:
           export RCLONE_TPSLIMIT=1 RCLONE_TPSLIMIT_BURST=1 RCLONE_BWLIMIT=6M
           export RCLONE_LOW_LEVEL_RETRIES=12
           rclone mkdir "$dest"
-          list=$(gh api "$api/runs/$SOURCE/artifacts?per_page=100" --jq '.artifacts | sort_by(if (.name | endswith("-IPA")) then 0 elif (.name | endswith("-Game-Data")) then 2 else 1 end)[] | select(.expired==false) | [.id,.name,.size_in_bytes] | @tsv')
+          folder=$(rclone lsjson "${dest%/*}" --dirs-only | jq -er --arg n "${dest##*/}" '[.[]|select(.Name==$n)|.ID] | if length==1 then .[0] else error("ambiguous folder") end')
+          list=$(gh api "$api/runs/$SOURCE/artifacts?per_page=100" --jq '.artifacts | sort_by(if (.name | endswith("-IPA")) then 0 elif (.name | endswith("-Game-Data")) then 2 else 1 end)[] | select(.expired==false) | [.id,.name,.size_in_bytes,.digest] | @tsv')
           [[ -n "$list" ]]
           count=0
-          while IFS=$'\t' read -r id name size; do
+          while IFS=$'\t' read -r id name size digest; do
             [[ "$name" =~ ^((DS2|Naruto)-V2-Verified-(IPA|Game-Data)|V2-(Build-Logs|Diagnostics|GL-Capture)|DS2-Shader-Split)$ ]] || continue
             [[ "$id" =~ ^[0-9]+$ && "$size" =~ ^[0-9]+$ ]]
-            file="$dest/$name.zip"
-            existing=$(rclone lsjson "$dest" --files-only | jq -r --arg n "$name.zip" '.[]|select(.Name==$n)|.Size')
-            if [[ -n "$existing" ]]; then
-              [[ "$existing" == "$size" ]] || { echo "Existing file differs: $name"; exit 1; }
-            else
-              echo "Transferring $name ($size bytes)"
-              for attempt in 1 2 3; do
-                tmp="$dest/$name-$id-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$attempt.partial"
-                if gh api "$api/artifacts/$id/zip" | rclone rcat "$tmp" --drive-chunk-size 128M --stats 60s --stats-one-line --stats-log-level NOTICE; then
-                  if [[ $(rclone lsjson "$tmp" --stat | jq -r .Size) == "$size" ]]; then
-                    rclone moveto "$tmp" "$file" --immutable
-                    break
-                  fi
-                fi
-                if (( attempt == 3 )); then echo "::error::Upload failed: $name"; exit 1; fi
-                delay=$((120 * 2 ** (attempt - 1) + RANDOM % 30))
-                echo "Retry $name from start after ${delay}s"
-                sleep "$delay"
-              done
-            fi
-            echo "- $name.zip ($size bytes)" >> "$GITHUB_STEP_SUMMARY"
+            /usr/bin/python3 -u - "$folder" "$id" "$name" "$size" "$digest" <<'PY'
+          import configparser, hashlib, json, os, random, re, subprocess, sys, time
+          from urllib.parse import urlsplit
+          import requests
+
+          folder, aid, name, total, digest = sys.argv[1:]
+          total = int(total)
+          if not total or not re.fullmatch('sha256:[0-9a-f]{64}', digest):
+              sys.exit('Missing GitHub size or SHA-256')
+          cfg = configparser.ConfigParser(interpolation=None)
+          cfg.read(os.environ['RCLONE_CONFIG'])
+          c = cfg['gdrive']
+          refresh = json.loads(c['token'])['refresh_token']
+          base = 'https://www.googleapis.com/drive/v3/files'
+          fields = 'id,name,size,sha256Checksum'
+          auth = {}
+          expires = 0
+
+          def pause(n):
+              if n >= 8:
+                  raise RuntimeError('retry limit reached')
+              wait = min(300, 60 * 2**n) + random.randrange(10)
+              print('Backoff', wait, 'seconds')
+              time.sleep(wait)
+
+          def send(method, url, **kw):
+              return requests.request(method, url, timeout=(20,180), allow_redirects=False, **kw)
+
+          def call(method, url, chunk=False, **kw):
+              global expires
+              for n in range(9):
+                  try:
+                      if time.monotonic() >= expires:
+                          r = send('POST','https://oauth2.googleapis.com/token',data=dict(
+                              client_id=c['client_id'],client_secret=c['client_secret'],
+                              refresh_token=refresh,grant_type='refresh_token'))
+                          if r.status_code != 200:
+                              if r.status_code == 429 or r.status_code >= 500:
+                                  pause(n)
+                                  continue
+                              raise RuntimeError('OAuth refresh failed')
+                          obj = r.json()
+                          auth['Authorization'] = 'Bearer ' + obj['access_token']
+                          expires = time.monotonic() + int(obj['expires_in']) - 120
+                      r = send(method,url,headers={**auth,**kw.get('headers',{})},
+                               **{k:v for k,v in kw.items() if k!='headers'})
+                      if r.status_code in (200,201,308):
+                          return r
+                      if r.status_code == 401:
+                          expires = 0
+                      elif r.status_code not in (408,429) and r.status_code < 500:
+                          raise RuntimeError('Drive HTTP '+str(r.status_code))
+                      print('Drive HTTP',r.status_code)
+                  except requests.RequestException:
+                      print('Network interruption')
+                  if chunk:
+                      return None
+                  pause(n)
+
+          def verify(obj):
+              if int(obj.get('size',-1)) != total or 'sha256:'+str(obj.get('sha256Checksum')) != digest:
+                  raise RuntimeError('Size or SHA-256 mismatch; stopped without publication')
+
+          def upload(stream, put):
+              pos = 0
+              sha = hashlib.sha256()
+              while pos < total:
+                  started = time.monotonic()
+                  data = stream.read(min(32*1024*1024,total-pos))
+                  if not data:
+                      raise RuntimeError('Source truncated')
+                  end = pos + len(data)
+                  sha.update(data)
+                  if end == total and (stream.read(1) or 'sha256:'+sha.hexdigest()!=digest):
+                      raise RuntimeError('Source checksum or length mismatch')
+                  cursor = pos
+                  failures = 0
+                  while cursor < end:
+                      r = put(data[cursor-pos:],f'bytes {cursor}-{end-1}/{total}',True)
+                      if r is None:
+                          pause(failures)
+                          failures += 1
+                          r = put(b'',f'bytes */{total}',False)
+                      if r.status_code in (200,201):
+                          if end != total:
+                              raise RuntimeError('Early completion')
+                          return r.json()
+                      m = re.fullmatch(r'bytes=0-(\d+)',r.headers.get('Range',''))
+                      offset = int(m[1])+1 if m else 0
+                      if not cursor <= offset <= end:
+                          raise RuntimeError('Unexpected Drive offset')
+                      if offset == cursor:
+                          pause(failures)
+                          failures += 1
+                      cursor = offset
+                  time.sleep(max(0, len(data)/(6*1024*1024) - (time.monotonic()-started)))
+                  pos = end
+                  if pos % (256*1024*1024)==0:
+                      print('Drive acknowledged',pos,'of',total,'bytes')
+              raise RuntimeError('Drive did not confirm completion')
+
+          def main():
+              if not re.fullmatch(r'[\w-]+',folder):
+                  raise RuntimeError('Invalid Drive folder')
+              final = name+'.zip'
+              tmp = name+'-'+aid+'.partial'
+              obj = call('GET',base,params={'q':f"'{folder}' in parents and trashed=false and (name='{final}' or name='{tmp}')",'fields':f'nextPageToken,files({fields})'}).json()
+              files = obj['files']
+              if obj.get('nextPageToken') or len(files)>1:
+                  raise RuntimeError('Ambiguous Drive destination')
+              if files:
+                  item = files[0]
+              else:
+                  start = call('POST',base.replace('/drive/','/upload/drive/'),
+                               params={'uploadType':'resumable','fields':fields},
+                               headers={'X-Upload-Content-Length':str(total),'X-Upload-Content-Type':'application/zip'},
+                               json={'name':tmp,'parents':[folder]})
+                  url = start.headers['Location']
+                  if urlsplit(url).scheme!='https' or urlsplit(url).hostname!='www.googleapis.com':
+                      raise RuntimeError('Unexpected upload host')
+                  def put(data, span, chunk):
+                      return call('PUT',url,chunk=chunk,data=data,headers={'Content-Range':span,'Content-Type':'application/zip'})
+                  api = 'repos/'+os.environ['GITHUB_REPOSITORY']+'/actions/artifacts/'+aid+'/zip'
+                  with subprocess.Popen(['gh','api',api],stdout=subprocess.PIPE) as proc:
+                      try:
+                          item = upload(proc.stdout,put)
+                      finally:
+                          proc.stdout.close()
+                      if proc.wait():
+                          raise RuntimeError('Source download failed')
+              verify(item)
+              if item['name'] == tmp:
+                  item = call('PATCH',base+'/'+item['id'],params={'fields':fields},json={'name':final}).json()
+                  verify(item)
+              if item['name'] != final:
+                  raise RuntimeError('Unexpected file name')
+              print('Verified size and SHA-256:',final)
+
+          try:
+              main()
+          except RuntimeError as e:
+              sys.exit(str(e))
+          except Exception as e:
+              sys.exit('Transfer stopped: '+type(e).__name__)
+          PY
+            echo "- $name.zip ($size bytes, SHA-256 verified)" >> "$GITHUB_STEP_SUMMARY"
             count=$((count+1))
           done <<< "$list"
           [[ "$count" -gt 0 ]]
