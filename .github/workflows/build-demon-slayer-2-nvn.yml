@@ -223,6 +223,30 @@ jobs:
           lines[i] = '\t'.join(fields)
           table.write_text(''.join(lines))
 
+      - name: Apply pinned upstream Oodle tool-mode compatibility fix (DS2 only)
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$TITLE" == 0100AD80208A8000 ]]
+          src=dm/host/hle_oodle.c
+          [[ "$(git hash-object "$src")" == 0ee31007a5f4cbbd546db90458276aa750b96ddd ]] || {
+            echo "::error::Unexpected Oodle source revision; refusing replacement."
+            exit 1
+          }
+          # seedds/nxnative #3791: avoid uninitialized SDK stdout in the Mac decoder.
+          candidate="$(mktemp "$RUNNER_TEMP/ds2-oodle.XXXXXX")"
+          trap 'rm -f "$candidate"' EXIT
+          curl --fail --silent --show-error --proto '=https' --retry 3 --max-time 60 \
+            'https://raw.githubusercontent.com/seedds/nxnative/d2f9ddea91fa47cbbdce053474e40ee90bc9afe4/dm/host/hle_oodle.c' \
+            -o "$candidate"
+          expected=7484bdb56a68d89e20749a3828366f5cb3c9443768af87b6af86e28500e7de43
+          [[ "$(shasum -a 256 "$candidate" | awk '{print $1}')" == "$expected" ]] || {
+            echo "::error::Oodle source checksum mismatch."
+            exit 1
+          }
+          cp "$candidate" "$src"
+          echo "DS2 Mac host: verified upstream Oodle fix d2f9dde"
+
       - name: Download game files and keys
         env:
           GAME_URL: ${{ secrets.DS2_GAME_URL }}
