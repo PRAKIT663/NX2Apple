@@ -1,0 +1,75 @@
+name: Private Drive backup
+on:
+  workflow_run:
+    workflows:
+      - 'NxNative - Demon Slayer 2 (Activation V2 + NVN)'
+      - 'NxNative - Naruto Storm 4 Road to Boruto (Activation V2 + GL capture + GL BC fix)'
+      - 'NxNative - Naruto Storm 4 Road to Boruto (Activation V2)'
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: Successful source run ID (no rebuild)
+        default: '49190692908'
+        required: true
+        type: string
+permissions:
+  actions: read
+concurrency:
+  group: drive-${{ github.event.workflow_run.id || inputs.run_id }}
+  cancel-in-progress: false
+jobs:
+  backup:
+    if: github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_repository.full_name == github.repository && vars.DRIVE_BACKUP_ENABLED == 'true')
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - name: Install distribution rclone
+        run: sudo apt-get update -qq && sudo apt-get install -y rclone
+      - name: Stream private ZIPs without unpacking or executing source artifacts
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE: ${{ github.event.workflow_run.id || inputs.run_id }}
+          CONFIG: ${{ secrets.DRIVE_RCLONE_CONFIG }}
+        run: |
+          set -euo pipefail
+          [[ "$SOURCE" =~ ^[0-9]+$ ]]
+          [[ -n "$CONFIG" ]] || { echo "::error::Set DRIVE_RCLONE_CONFIG first"; exit 1; }
+          umask 077
+          export RCLONE_CONFIG="$RUNNER_TEMP/private-drive.conf"
+          trap 'rm -f "$RCLONE_CONFIG"' EXIT
+          printf '%s\n' "$CONFIG" > "$RCLONE_CONFIG"
+          unset CONFIG
+          api="repos/$GITHUB_REPOSITORY/actions"
+          run=$(gh api "$api/runs/$SOURCE")
+          jq -e --arg r "$GITHUB_REPOSITORY" '.conclusion=="success" and .head_repository.full_name==$r and .event=="workflow_dispatch"' <<<"$run" >/dev/null
+          case $(jq -r .path <<<"$run") in
+            .github/workflows/build-demon-slayer-2-nvn.yml) game='Demon Slayer 2';;
+            .github/workflows/build-naruto-storm4-glcapture.yml) game='Naruto Storm 4 GL';;
+            .github/workflows/build-naruto-storm4.yml) game='Naruto Storm 4';;
+            *) echo 'Source workflow not approved'; exit 1;;
+          esac
+          dest="gdrive:NX2Apple/$game/Build-$(jq -r .run_number <<<"$run")"
+          rclone mkdir "$dest"
+          list=$(gh api "$api/runs/$SOURCE/artifacts?per_page=100" --jq '.artifacts[] | select(.expired==false) | [.id,.name,.size_in_bytes] | @tsv')
+          [[ -n "$list" ]]
+          count=0
+          while IFS=$'\t' read -r id name size; do
+            [[ "$name" =~ ^((DS2|Naruto)-V2-Verified-(IPA|Game-Data)|V2-(Build-Logs|Diagnostics|GL-Capture)|DS2-Shader-Split)$ ]] || continue
+            [[ "$id" =~ ^[0-9]+$ && "$size" =~ ^[0-9]+$ ]]
+            file="$dest/$name.zip"
+            tmp="$dest/$name-$id.partial"
+            existing=$(rclone lsjson "$dest" --files-only | jq -r --arg n "$name.zip" '.[]|select(.Name==$n)|.Size')
+            if [[ -n "$existing" ]]; then
+              [[ "$existing" == "$size" ]] || { echo "Existing file differs: $name"; exit 1; }
+            else
+              echo "Transferring $name ($size bytes)"
+              gh api "$api/artifacts/$id/zip" | rclone rcat "$tmp" --drive-chunk-size 32M --stats 60s --stats-one-line --stats-log-level NOTICE
+              [[ $(rclone lsjson "$tmp" --stat | jq -r .Size) == "$size" ]]
+              rclone moveto "$tmp" "$file" --immutable
+            fi
+            echo "- $name.zip ($size bytes)" >> "$GITHUB_STEP_SUMMARY"
+            count=$((count+1))
+          done <<< "$list"
+          [[ "$count" -gt 0 ]]
