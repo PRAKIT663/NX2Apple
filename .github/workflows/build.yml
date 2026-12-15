@@ -810,7 +810,6 @@ jobs:
           password = read_artifact_password()
           root = Path(os.environ["RUNNER_TEMP"])
           import plistlib, re, zipfile
-          from tools.naruto.split_ipa import split
           archive = root / "Naruto-Activation-IPA.zip"
           game_data = root / "Naruto-Game-Data.zip"
           with tempfile.TemporaryDirectory(dir=root) as tmp:
@@ -818,13 +817,27 @@ jobs:
               signing.mkdir()
               data.mkdir()
               image = Path((root / "naruto-romfs.path").read_text())
-              split(root / "NxNative.ipa", signing, data, external_image=image,
-                    expected_dlc=2 if os.environ["WITH_DLC"] == "true" else 0)
-              ipa = next(signing.glob("*.ipa"))
+              # RomFS is already external. Preserve the verified IPA including its internal DLC.
+              if not image.is_file() or not image.stat().st_size:
+                  raise ValueError("Missing external RomFS")
+              ipa = signing / "Naruto-Storm-4-Slim.ipa"
+              os.link(root / "NxNative.ipa", ipa)
+              os.link(image, data / "romfs.img")
               if os.environ['V2_VARIANT'] == 'Collector-Only':
                   ipa = ipa.rename(signing / 'Naruto-V2-Collector-Only.ipa')
               with zipfile.ZipFile(ipa) as bundle:
                   info, = [n for n in bundle.namelist() if re.fullmatch(r"Payload/[^/]+\.app/Info\.plist", n)]
+                  prefix = info.removesuffix("Info.plist")
+                  names = bundle.namelist()
+                  if len(names) != len(set(names)) or bundle.testzip() is not None:
+                      raise ValueError("Duplicate or corrupt IPA entries")
+                  if not any(n.startswith(prefix + "msl/") for n in names):
+                      raise ValueError("Missing bundled shaders")
+                  if any(n == prefix + "romfs.img" or n.startswith(prefix + "romfs/") for n in names):
+                      raise ValueError("Expected external RomFS only")
+                  dlc = [e for e in bundle.infolist() if e.filename.startswith(prefix + "aoc/") and e.file_size and not e.is_dir()]
+                  if len(dlc) != (2 if os.environ["WITH_DLC"] == "true" else 0):
+                      raise ValueError(f"Unexpected internal DLC count: {len(dlc)}")
                   exe = plistlib.loads(bundle.read(info))["CFBundleExecutable"]
                   binary = bundle.read(info.rsplit("/", 1)[0] + "/" + exe)
                   key_header = (Path(os.environ["GITHUB_WORKSPACE"]) / "dm/ios/Sources/NarutoIssuer.h").read_text()
@@ -840,7 +853,7 @@ jobs:
               with load_aes_zip().AESZipFile(game_data) as check:
                   check.setpassword(password)
                   expected = {p.relative_to(data).as_posix() for p in data.rglob("*") if p.is_file()}
-                  if set(check.namelist()) != expected or check.testzip() is not None:
+                  if expected != {"romfs.img"} or check.namelist() != ["romfs.img"] or check.testzip() is not None:
                       raise ValueError("Game data ZIP verification failed")
 
       - uses: actions/upload-artifact@v4
