@@ -114,6 +114,7 @@ jobs:
           done
           python3 naruto-skin/tools/naruto/files_skin.py engine
           python3 integration/.github/ipa-v2/ds2.py configure engine
+          python3 ds2/tools/ds2_controls/ds2_display.py install engine
           cd engine
           gzip -t "dm/games/$TITLE/pso_manifest.tsv.gz"
           sdk="$(xcrun --sdk iphoneos --show-sdk-path)"
@@ -206,6 +207,9 @@ jobs:
 
       - name: Configure the V2 launcher and memory budget
         run: python integration/.github/ipa-v2/ds2.py configure .
+
+      - name: Apply DS2 water and flame controls and gated render settings
+        run: python ds2/tools/ds2_controls/ds2_display.py install .
 
       - name: Set launcher FPS cap independently of the counter
         shell: python
@@ -511,6 +515,8 @@ jobs:
                   print(f"Skipped identical duplicate {tid:016X}", file=sys.stderr)
               else:
                   seen[tid] = path
+          if len(indices) != 12:
+              raise SystemExit(f"Expected 12 unique DS2 DLC before compilation, got {len(indices)}")
           if sources != {"game","update","dlc1","dlc2","dlc3"}:
               raise SystemExit("Missing DS2 package group")
           with open(os.environ["GITHUB_ENV"],"a") as env:
@@ -624,6 +630,9 @@ jobs:
               if row['default'] != cap or set(dict(row['options'])) != {'0', '30', '60'}:
                   raise ValueError('Packaged FPS cap does not match the requested settings')
 
+      - name: Report packaged DS2 capabilities and local shader cache
+        run: python ds2/tools/ds2_controls/ds2_display.py report
+
       - name: Verify DS2 IPA and external image belong together
         if: env.V2_VARIANT == 'Verified'
         run: python3 integration/.github/ipa-v2/ds2_pair.py "$RUNNER_TEMP/NxNative.ipa" "$RUNNER_TEMP/naruto-romfs.path" "$GITHUB_WORKSPACE/dm/tools"
@@ -661,7 +670,6 @@ jobs:
           password = read_artifact_password()
           root = Path(os.environ["RUNNER_TEMP"])
           import plistlib, re, zipfile
-          from tools.naruto.split_ipa import split
           archive = root / "DS2-Activation-IPA.zip"
           game_data = root / "DS2-Game-Data.zip"
           with tempfile.TemporaryDirectory(dir=root) as tmp:
@@ -669,12 +677,19 @@ jobs:
               signing.mkdir()
               data.mkdir()
               image = Path((root / "naruto-romfs.path").read_text())
-              split(root / "NxNative.ipa", signing, data, external_image=image,
-                    expected_dlc=len(os.environ["DS2_INDICES"].split(",")))
-              ipa = next(signing.glob("*.ipa"))
-              ipa = ipa.rename(signing / "DS2-Activation.ipa")
+              # Packer already externalizes RomFS. Keep the verified app and all DLC byte-identical.
+              ipa = signing / "DS2-Activation.ipa"
+              os.link(root / "NxNative.ipa", ipa)
+              os.link(image, data / "romfs.img")
               with zipfile.ZipFile(ipa) as bundle:
                   info, = [n for n in bundle.namelist() if re.fullmatch(r"Payload/[^/]+\.app/Info\.plist", n)]
+                  names = bundle.namelist()
+                  prefix = info.removesuffix("Info.plist")
+                  if len(set(names)) != len(names) or any(n.startswith((prefix+"romfs/", prefix+"romfs.img")) for n in names):
+                      raise ValueError("Duplicate entries or embedded RomFS")
+                  dlc = [n for n in names if n.startswith(prefix+"aoc/") and not n.endswith("/")]
+                  if len(dlc)!=12 or set(data.iterdir())!={data/"romfs.img"}:
+                      raise ValueError("DS2 requires 12 internal DLC and only external romfs.img")
                   exe = plistlib.loads(bundle.read(info))["CFBundleExecutable"]
                   binary = bundle.read(info.rsplit("/", 1)[0] + "/" + exe)
                   if b"DS2ActivationPromptV3" not in binary:
