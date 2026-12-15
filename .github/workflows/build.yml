@@ -8,6 +8,9 @@
 #    generic "NxNative - Generic IPA Builder" workflow.
 #  - Open issue: game feels 2x speed in menus/fights at 60fps ->
 #    test input fps_cap=30 and compare.
+#  - Open issue: 3D characters render as black silhouettes (UI is fine).
+#    Suspect: BC->ASTC / BC decompress path of the NVN layer (see
+#    'BC texture report' + inputs textures / bc_keylog). Not fixed yet.
 # ============================================================
 name: NxNative - Naruto Storm 4 Road to Boruto (Activation V2 + GL capture + GL BC fix)
 run-name: Naruto Storm 4 V2 + GL capture + BC fix · ${{ inputs.resolution || '540' }} · ${{ inputs.device || 'iPhone 13+' }}
@@ -47,6 +50,10 @@ on:
         description: Decode BC1-3 textures in the GL (menu) layer on GPUs with no BC formats, fixing the MTLTextureDescriptor pixelFormat 134 crash
         type: boolean
         default: true
+      bc_keylog:
+        description: Diagnostic - log every BC3 texture key on device (DM_NO_BC_ASTC_KEYLOG=1) to find textures that need to stay RGBA8
+        type: boolean
+        default: false
       fps_cap:
         description: Initial FPS cap (editable in game, does not unlock 30 FPS scenes)
         type: choice
@@ -774,6 +781,53 @@ jobs:
           if not payloads:
               raise SystemExit("DLC was requested but the packaged app contains no add-on data.")
           print(f"Verified {len(payloads)} nonempty add-on files in the packaged app.")
+          PY
+
+      - name: BC texture report (and optional BC3 key log)
+        continue-on-error: true
+        env:
+          BC_KEYLOG: ${{ inputs.bc_keylog && 'true' || 'false' }}
+        run: |
+          python - <<'PY'
+          import os, re, shutil, zipfile
+          from pathlib import Path
+
+          src = Path(os.environ["RUNNER_TEMP"]) / "NxNative.ipa"
+          keylog = os.environ["BC_KEYLOG"] == "true"
+          tmp = src.with_name("NxNative.ipa.tmp")
+          pat = re.compile(r"Payload/[^/]+\.app/dm/env\.txt")
+          report = ["## BC texture report", f"- textures input: `{os.environ.get('TEXTURES')}`"]
+
+          with zipfile.ZipFile(src) as zi:
+              names = zi.namelist()
+              envs = [n for n in names if pat.fullmatch(n)]
+              keeps = [n for n in names if n.endswith("bc3_keep_rgba8.tsv")]
+              if len(envs) != 1:
+                  raise SystemExit(f"expected one dm/env.txt in the IPA, found {envs}")
+              text = zi.read(envs[0]).decode()
+              bc = [l for l in text.splitlines() if l.startswith("DM_NO_BC_ASTC")]
+              report.append(f"- packaged env: {bc or 'no DM_NO_BC_ASTC line (engine default: all)'}")
+              report.append(f"- BC3 keep table in the app: {'yes - ' + keeps[0] if keeps else 'none (no texture is kept as RGBA8)'}")
+              if keylog:
+                  if "DM_NO_BC_ASTC_KEYLOG" not in text:
+                      if not text.endswith("\n"):
+                          text += "\n"
+                      text += "DM_NO_BC_ASTC_KEYLOG=1\n"
+                  with zipfile.ZipFile(tmp, "w", allowZip64=True) as zo:
+                      for info in zi.infolist():
+                          if info.filename == envs[0]:
+                              zo.writestr(info, text.encode(), compress_type=info.compress_type)
+                          elif info.is_dir():
+                              zo.writestr(info, b"")
+                          else:
+                              with zi.open(info) as fin, zo.open(info, "w", force_zip64=True) as fout:
+                                  shutil.copyfileobj(fin, fout, 1 << 20)
+                  report.append("- DM_NO_BC_ASTC_KEYLOG=1 added to the app's env.txt (look for 'bc3 key' lines in the device log)")
+          if keylog:
+              tmp.replace(src)
+          out = "\n".join(report)
+          print(out)
+          Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a").write(out + "\n")
           PY
 
       - name: Check out the encrypted packager
