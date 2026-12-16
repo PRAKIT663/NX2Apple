@@ -54,6 +54,10 @@ on:
         description: Diagnostic - log every BC3 texture key on device (DM_NO_BC_ASTC_KEYLOG=1) to find textures that need to stay RGBA8
         type: boolean
         default: false
+      bc_cpu:
+        description: Experiment - decode BC textures on the CPU (DM_PROF_TEX_BC_CPU=1), the path of a build that shows no black characters
+        type: boolean
+        default: false
       fps_cap:
         description: Initial FPS cap (editable in game, does not unlock 30 FPS scenes)
         type: choice
@@ -787,6 +791,7 @@ jobs:
         continue-on-error: true
         env:
           BC_KEYLOG: ${{ inputs.bc_keylog && 'true' || 'false' }}
+          BC_CPU: ${{ inputs.bc_cpu && 'true' || 'false' }}
         run: |
           python - <<'PY'
           import os, re, shutil, zipfile
@@ -794,6 +799,7 @@ jobs:
 
           src = Path(os.environ["RUNNER_TEMP"]) / "NxNative.ipa"
           keylog = os.environ["BC_KEYLOG"] == "true"
+          bc_cpu = os.environ["BC_CPU"] == "true"
           tmp = src.with_name("NxNative.ipa.tmp")
           pat = re.compile(r"Payload/[^/]+\.app/dm/env\.txt")
           report = ["## BC texture report", f"- textures input: `{os.environ.get('TEXTURES')}`"]
@@ -808,11 +814,15 @@ jobs:
               bc = [l for l in text.splitlines() if l.startswith("DM_NO_BC_ASTC")]
               report.append(f"- packaged env: {bc or 'no DM_NO_BC_ASTC line (engine default: all)'}")
               report.append(f"- BC3 keep table in the app: {'yes - ' + keeps[0] if keeps else 'none (no texture is kept as RGBA8)'}")
-              if keylog:
-                  if "DM_NO_BC_ASTC_KEYLOG" not in text:
-                      if not text.endswith("\n"):
-                          text += "\n"
-                      text += "DM_NO_BC_ASTC_KEYLOG=1\n"
+              adds = []
+              if keylog and "DM_NO_BC_ASTC_KEYLOG" not in text:
+                  adds.append("DM_NO_BC_ASTC_KEYLOG=1")
+              if bc_cpu and "DM_PROF_TEX_BC_CPU" not in text:
+                  adds.append("DM_PROF_TEX_BC_CPU=1")
+              if adds:
+                  if not text.endswith("\n"):
+                      text += "\n"
+                  text += "".join(a + "\n" for a in adds)
                   with zipfile.ZipFile(tmp, "w", allowZip64=True) as zo:
                       for info in zi.infolist():
                           if info.filename == envs[0]:
@@ -822,8 +832,9 @@ jobs:
                           else:
                               with zi.open(info) as fin, zo.open(info, "w", force_zip64=True) as fout:
                                   shutil.copyfileobj(fin, fout, 1 << 20)
-                  report.append("- DM_NO_BC_ASTC_KEYLOG=1 added to the app's env.txt (look for 'bc3 key' lines in the device log)")
-          if keylog:
+                  report.append(f"- added to the app's env.txt: {', '.join(adds)}")
+              report.append(f"- BC on CPU requested: {bc_cpu}")
+          if tmp.exists():
               tmp.replace(src)
           out = "\n".join(report)
           print(out)
