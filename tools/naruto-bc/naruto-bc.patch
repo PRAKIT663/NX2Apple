@@ -1,5 +1,5 @@
 diff --git a/dm/gfx/nvn/nvn_mtl.m b/dm/gfx/nvn/nvn_mtl.m
-index 4bac31e..c64a705 100644
+index 376443d..f8a435e 100644
 --- a/dm/gfx/nvn/nvn_mtl.m
 +++ b/dm/gfx/nvn/nvn_mtl.m
 @@ -795,7 +795,61 @@ static void tu_stamp(id o, int wrote) {
@@ -124,25 +124,24 @@ index 4bac31e..c64a705 100644
                  free(cb);
                  up_blit_add(stg, off, up, up * h, MTLSizeMake(w, h, z), mt, y, l);
                  off += up * h * z;
-@@ -26311,6 +26370,78 @@ static int b2tq_find_clean(const p_copy_b2t *c, size_t bytes, __strong id<MTLBuf
-     *out_off = e->off;
-     return 1;
- }
-+// The fallback host texture is not a lossless copy of the guest BC blocks.
-+// Preserve the original blocks while the upload source is still available, so
-+// a later upload from guest storage does not discard the texture copy.
-+static void bc_fallback_store_upload(const p_copy_b2t *c, unsigned level, unsigned layer0,
-+                                     int is3d, unsigned nz, uint64_t src, size_t row, size_t img) {
+@@ -26314,12 +26373,77 @@ static int b2tq_find_clean(const p_copy_b2t *c, size_t bytes, __strong id<MTLBuf
+ // Keep guest storage in its original format even when Metal samples a converted texture.
+ static void finish_b2t(const p_copy_b2t *c, id<MTLTexture> t, unsigned level, unsigned layer0,
+                        int is3d, int nz, const tex_t *pair, uint64_t src, size_t row, size_t img) {
 +    uint64_t before = g_gsb_stores;
-+    gsb_store_buf(c->tex, level, is3d ? (unsigned)c->r.zoffset : layer0 + (unsigned)c->r.zoffset,
-+                  nz, &c->r, src, row, img);
+     unsigned slice = (unsigned)c->r.zoffset;
+     gsb_store_buf(c->tex, level, is3d ? slice : layer0 + slice, (unsigned)nz, &c->r, src, row, img);
 +    static unsigned samples;
-+    if (g_gsb_stores != before && samples < 32) {
++    if (no_bc() && nvn_fmt_bc(c->tex->d.format) && g_gsb_stores != before && samples < 32) {
 +        samples++;
 +        MLOG("[naruto-bc] BC source writeback preserved: format=%#x level=%u %dx%dx%u row=%zu image=%zu",
-+             (unsigned)c->tex->d.format, level, c->r.width, c->r.height, nz, row, img);
++             (unsigned)c->tex->d.format, level, c->r.width, c->r.height, (unsigned)nz, row, img);
 +    }
-+}
+     if (pair) bcp_after_to(c->tex, pair, level, layer0 + slice, &c->r);
++    else if (no_bc() && !layer0) bcp_after(c->tex, level, 0, &c->r);
+     if (level == 0) ua_note_write(c->tex, t, 0, 0);
+ }
+ 
 +// Decode from the original GPU bytes in replay order, not a CPU view of a
 +// buffer whose preceding GPU writer may not have completed. Only 2D slices
 +// and BC1-5 are supported by the existing GPU kernels.
@@ -203,7 +202,7 @@ index 4bac31e..c64a705 100644
  static void copy_b2t(const p_copy_b2t *c, uint32_t size) {
      if (!c->tex) return;
      id<MTLTexture> t = tex_mtl_all(c->tex); sparse_gpu_wrote(c->tex); tu_wrote(t);
-@@ -26345,6 +26476,14 @@ static void copy_b2t(const p_copy_b2t *c, uint32_t size) {
+@@ -26354,6 +26478,14 @@ static void copy_b2t(const p_copy_b2t *c, uint32_t size) {
      if (is3d && passdump()) { const char *dd = getenv("DM_NVN_CBDUMP"); if (dd) {   // the source bytes of a 3D upload, beside the uniform dumps (F<frame>_c3d_<serial>.bin)
          char p[1024]; snprintf(p, sizeof p, "%s/F%llu_c3d_%llu.bin", dd, (unsigned long long)atomic_load(&g_cur_frame), (unsigned long long)c->tex->serial);
          FILE *f = fopen(p, "wb"); if (f) { fwrite((const uint8_t *)sb.contents + mo, 1, img * nz, f); fclose(f); } } }
@@ -212,21 +211,13 @@ index 4bac31e..c64a705 100644
 +    if (!is3d && nz == 1 && c->r.zoffset >= 0 &&
 +        bc_replay_upload(c->tex, t, level, layer0 + (unsigned)c->r.zoffset,
 +                         c->r.xoffset, c->r.yoffset, c->r.width, c->r.height, sb.gpuAddress + mo, row)) {
-+        bc_fallback_store_upload(c, level, layer0, is3d, (unsigned)nz, sb.gpuAddress + mo, row, img);
++        finish_b2t(c, t, level, layer0, is3d, nz, paired ? &pair : NULL, sb.gpuAddress + mo, row, img);
 +        return;
 +    }
      uint32_t upf; int ubpp;
      if (is_astc4(t.pixelFormat) && nvn_fmt_bc((uint32_t)c->tex->d.format)) {   // No BC, BC1–3 stored as ASTC: the blocks in the source are transcoded on the CPU into a temporary buffer, then copied block-wise
          const uint8_t *src = [sb contents];
-@@ -26356,6 +26495,7 @@ static void copy_b2t(const p_copy_b2t *c, uint32_t size) {
-         id<MTL4ComputeCommandEncoder> b = blit();
-         for (int z = 0; z < nz; z++) enc_b_copy_buffer_texture(b, tb, z * aimg, ap, aimg, MTLSizeMake(c->r.width, c->r.height, 1), t, layer0 + c->r.zoffset + z, level, MTLOriginMake(c->r.xoffset, c->r.yoffset, 0));
-         defer_obj_release(tb);
-+        bc_fallback_store_upload(c, level, layer0, is3d, (unsigned)nz, sb.gpuAddress + mo, row, img);
-         return;
-     }
-     if (bc_unpack(c->tex->d.format, &upf, &ubpp)) {   // No BC: the compressed blocks in the source are decompressed on the CPU into a temporary buffer, then copied pixel-wise into the decompressed-format texture
-@@ -26363,12 +26503,19 @@ static void copy_b2t(const p_copy_b2t *c, uint32_t size) {
+@@ -26374,7 +26506,13 @@ static void copy_b2t(const p_copy_b2t *c, uint32_t size) {
          if (!src) { RED_ONCE(49, "no BC: the CPU cannot read the source buffer of a buffer→texture copy"); return; }
          size_t up = (size_t)c->r.width * ubpp, uimg = up * c->r.height;
          id<MTLBuffer> tb = [g_dev newBufferWithLength:uimg * nz ?: 16 options:MTLResourceStorageModeShared];
@@ -241,21 +232,7 @@ index 4bac31e..c64a705 100644
          res_add(tb);
          id<MTL4ComputeCommandEncoder> b = blit();
          if (is3d) enc_b_copy_buffer_texture(b, tb, 0, up, uimg, MTLSizeMake(c->r.width, c->r.height, nz), t, 0, level, MTLOriginMake(c->r.xoffset, c->r.yoffset, c->r.zoffset));
-         else for (int z = 0; z < nz; z++) enc_b_copy_buffer_texture(b, tb, z * uimg, up, uimg, MTLSizeMake(c->r.width, c->r.height, 1), t, layer0 + c->r.zoffset + z, level, MTLOriginMake(c->r.xoffset, c->r.yoffset, 0));
-         defer_obj_release(tb);   // Release after this submit has finished running (and remove from residency)
-+        bc_fallback_store_upload(c, level, layer0, is3d, (unsigned)nz, sb.gpuAddress + mo, row, img);
-         return;
-     }
-     // upstream's alignment staging (3fa4e26e) comes after our no-BC paths: they read the source on the CPU and return, and a GPU-staged copy would not be written yet
-@@ -26420,6 +26567,7 @@ static void copy_b2t(const p_copy_b2t *c, uint32_t size) {
-     // BC7 arrays a level of a layer per copy; LEGO Star Wars: The Skywalker Saga fills BC6H volumes a slice per copy and moves them by copying their storage (GitHub #1856)
-     gsb_store_buf(c->tex, level, is3d ? (unsigned)c->r.zoffset : layer0 + (unsigned)c->r.zoffset, (unsigned)nz, &c->r, gsrc, grow, gimg);
-     if (paired) bcp_after_to(c->tex, &pair, level, layer0 + (unsigned)c->r.zoffset, &c->r);
-+    else if (no_bc() && !layer0) bcp_after(c->tex, level, 0, &c->r);
-     if (level == 0) ua_note_write(c->tex, t, 0, 0);
- }
- 
-@@ -26827,7 +26975,66 @@ static void bcp_after_to(const tex_t *t, const tex_t *op, unsigned level, unsign
+@@ -26834,7 +26972,66 @@ static void bcp_after_to(const tex_t *t, const tex_t *op, unsigned level, unsign
      PD("t compressed alias: ser=%llu → ser=%llu level %u blocks %lu,%lu size %lux%lu", (unsigned long long)t->serial, (unsigned long long)o.serial, level, (unsigned long)bx, (unsigned long)by,
         (unsigned long)MIN(nx, (NSUInteger)99999), (unsigned long)MIN(ny, (NSUInteger)99999));
  }
@@ -323,7 +300,7 @@ index 4bac31e..c64a705 100644
  // A side's host texture just made as a GPU texture (tex_mtl_, before its fill from storage or zeros): filled from the other side's texture when that one has one, as the storage
  // holds those bytes on the console. A side made where no copy may run in the replay's order (a texture binding resolved for a draw inside a render pass) and read before its first
  // write saw what it was made with. The fill runs in the upload batch, so it takes the other side as the segments before this one left it; a write of the other side earlier in
-@@ -26874,6 +27081,10 @@ static int bc_alias_copy(const p_copy_t2t *c, id<MTLTexture> s, unsigned sl, uns
+@@ -26881,6 +27078,10 @@ static int bc_alias_copy(const p_copy_t2t *c, id<MTLTexture> s, unsigned sl, uns
      if (!dt || !c->src || c->src->d.target == 2 || (c->flags & ~NVN_COPY_FLAGS_ENGINE_2D_BIT) || mtl_fmt_block(s.pixelFormat) || dz0) return 0;
      if (c->sr.width != c->dr.width || c->sr.height != c->dr.height || (c->sr.depth ? c->sr.depth : 1) != 1 || c->sr.width <= 0 || c->sr.height <= 0 || c->sr.xoffset < 0 || c->sr.yoffset < 0
          || c->dr.xoffset < 0 || c->dr.yoffset < 0) return 0;
@@ -334,7 +311,7 @@ index 4bac31e..c64a705 100644
      if (dt->d.target != NVN_TEXTURE_TARGET_2D || bcp_kind(dt) <= 0 || !bcp_find(dt, &o) || bcp_have(dt)) return 0;   // a layered or already backed alias takes the copy (bcp_after)
      id<MTLTexture> bc = tex_mtl_replay(&o); while (bc.parentTexture) bc = bc.parentTexture;
      bcp_geo g;
-@@ -27449,7 +27660,41 @@ static void ua_prepare_shader(NvShader *sh, int st) {
+@@ -27456,7 +27657,41 @@ static void ua_prepare_shader(NvShader *sh, int st) {
      if (bindless && g_nua_bdirty) ua_prepare_bindless(bindless, 0);
  }
  // GPU: texture -> texture (previously mislisted as a no-op, 3 times per frame on the character select page). Same size, not mirrored, same format -> blit layer by layer; the other semantics (scaling with filtering, mirroring, format change) cannot be expressed by blit: report a failure, to be implemented
@@ -377,7 +354,7 @@ index 4bac31e..c64a705 100644
      if (!c->src || !c->dst) return nil;
      if (lc_sel_on()) {
          if (g_enc) rp_end();
-@@ -27638,6 +27883,7 @@ static id<MTLTexture> copy_t2t_enc(const p_copy_t2t *c) {
+@@ -27645,6 +27880,7 @@ static id<MTLTexture> copy_t2t_enc(const p_copy_t2t *c) {
              enc_b_copy_texture(b, s, s3 ? 0 : sz0 + src_z, sl, MTLOriginMake(c->sr.xoffset, c->sr.yoffset, s3 ? src_z : 0),
                                 MTLSizeMake(c->sr.width, c->sr.height, 1), d, d3 ? 0 : dz0 + dst_z, dl, MTLOriginMake(c->dr.xoffset, c->dr.yoffset, d3 ? dst_z : 0));
          }
@@ -385,7 +362,7 @@ index 4bac31e..c64a705 100644
      // Diagnostic DM_NVN_T2T_TRACE=WxH:file: after each copy into an RGBA16F texture of that size, copy the result once more into a trace buffer on the GPU timeline (frame numbers kept on the CPU side); after 240 copies write the file
      { static int on = -1; static uint32_t tw, th; static const char *tf; static id<MTLBuffer> tb; static int tn; static uint64_t tfr[240], from;
        if (on < 0) { const char *e = getenv("DM_NVN_T2T_TRACE"), *fe = getenv("DM_NVN_T2T_FROM"); on = e && sscanf(e, "%ux%u", &tw, &th) == 2 && (tf = strchr(e, ':')) && *++tf; from = fe ? strtoull(fe, NULL, 10) : 0; }
-@@ -27659,14 +27905,15 @@ static id<MTLTexture> copy_t2t_enc(const p_copy_t2t *c) {
+@@ -27666,14 +27902,15 @@ static id<MTLTexture> copy_t2t_enc(const p_copy_t2t *c) {
  // The destination's written region reaches its storage too when the CPU can read it (gsb_store), after the copy in command order: a 3D destination's planes from the region's z, any
  // other's layers from the view's first
  static void copy_t2t(const p_copy_t2t *c) {
