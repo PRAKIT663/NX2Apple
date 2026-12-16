@@ -50,6 +50,10 @@ on:
         description: Decode BC1-3 textures in the GL (menu) layer on GPUs with no BC formats, fixing the MTLTextureDescriptor pixelFormat 134 crash
         type: boolean
         default: true
+      mip_fix:
+        description: Fix black characters - let uncompressed colour textures (BGR565 character maps) use the longer texture's mip view (upstream tex_mip_prefix fix)
+        type: boolean
+        default: true
       bc_keylog:
         description: Diagnostic - log every BC3 texture key on device (DM_NO_BC_ASTC_KEYLOG=1) to find textures that need to stay RGBA8
         type: boolean
@@ -362,6 +366,32 @@ jobs:
             head -n 20 "$RUNNER_TEMP/hle_gl_orig_check.log" || true
           fi
           rm -f "$check"
+      - name: Fix black 3D characters (mip prefix view for uncompressed colour textures)
+        if: ${{ inputs.mip_fix }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - dm/gfx/nvn/nvn_mtl.m <<'PY'
+          import sys
+          from pathlib import Path
+          path = Path(sys.argv[1])
+          text = path.read_text()
+          start = text.index("static id<MTLTexture> tex_mip_prefix(")
+          end = text.index("NSUInteger levels", start)
+          head = text[start:end]
+          old = "!fmt_compressed(t->d.format)"
+          new = "fmt_depth(t->d.format)"
+          if new in head and old not in head:
+              print("tex_mip_prefix already accepts uncompressed colour formats; nothing to patch")
+          else:
+              if head.count(old) != 1:
+                  raise SystemExit("tex_mip_prefix does not have the expected compressed-only check; refusing to guess")
+              if "static int fmt_depth(" not in text[:start]:
+                  raise SystemExit("fmt_depth is not defined before tex_mip_prefix")
+              path.write_text(text[:start] + head.replace(old, new) + text[end:])
+              print("tex_mip_prefix: compressed-only check replaced by a depth-format exclusion")
+          PY
+          grep -n -B1 -A4 'static id<MTLTexture> tex_mip_prefix' dm/gfx/nvn/nvn_mtl.m | head -12
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
