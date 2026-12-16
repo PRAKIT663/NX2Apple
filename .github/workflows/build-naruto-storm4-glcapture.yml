@@ -210,6 +210,21 @@ jobs:
           path: naruto-config
           persist-credentials: false
           sparse-checkout: tools/naruto
+      - name: Read Naruto BC patch from this run's commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          path: nr-bc-patch
+          sparse-checkout: tools/naruto-bc
+          persist-credentials: false
+      - name: Apply Naruto BC writeback, GPU replay, alias copy and exact mips
+        shell: bash
+        run: |
+          set -euo pipefail
+          patch_file="$GITHUB_WORKSPACE/nr-bc-patch/tools/naruto-bc/naruto-bc.patch"
+          git apply --check "$patch_file"
+          git apply "$patch_file"
+          git diff --check -- dm/gfx/nvn/nvn_mtl.m dm/gfx/tex/nvn_bcdec.c
       - name: Apply the tested controls and adaptive output to the game engine
         run: |
           set -euo pipefail
