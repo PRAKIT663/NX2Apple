@@ -46,3 +46,17 @@ Do not leave a `Documents/env.txt` on the device: it overrides the values baked 
 2. Compare the engine commit that `build.yml` checks out with upstream head before debugging.
 3. Run with textures=bc1, fps_cap 30 first; check the log head (`boot: env ...`, `no BC: ...`).
 4. If an effect is missing (black, static), grep the log for `[RED]` skipped copies and `same-pass feedback`.
+
+## What to back up
+1. **Repo**: `build.yml` on main at `44acc16` and this file. Create a GitHub Release named `naruto-baseline`
+   from `44acc16` so main edits cannot overwrite it. Leave `build-naruto-storm4.yml` untouched.
+2. **Built files from run 49846683381** (artifacts expire after 7 days, so download them):
+   `Naruto-V2-Verified-IPA`, and `Naruto-V2-Verified-Game-Data` (`romfs.img`, about 13 GB).
+3. **Logs that prove it works**: the device `log.txt` with correct characters (compare `boot: env ...` and
+   `no BC: ...` lines on other games) and `V2-Diagnostics.zip` of the same run.
+4. **A short video** of character select and a fight with normal characters.
+5. **Outside the repo**: the artifact password (secret `ARTIFACT_PASSWORD`) and the `DLC_URL` secret.
+   A new repo needs both set again in Settings, Secrets.
+
+Not worth keeping: CapturedGL (the same 387 files every run), V2-Build-Logs, and the IPA or logs from runs
+where the characters were still black.
