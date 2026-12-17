@@ -83,6 +83,10 @@ on:
         description: Include matching DLC from DLC_URL and verify the packaged content
         type: boolean
         default: true
+      ipa_only:
+        description: Publish only the encrypted IPA and reuse existing matching game data
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -225,6 +229,17 @@ jobs:
           Path("dm/ios/Sources/NarutoIssuer.h").write_text(f'#define NR_PUBLIC_KEY @"{encoded}"\n')
           PY
           python3 naruto-config/tools/naruto/prepare.py .
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+          header = Path("dm/ios/Sources/NarutoActivation.h")
+          original = header.read_text()
+          service = 'kSecAttrService:@"Naruto-Storm4-A16/offline/v1'
+          if original.count(service) != 1:
+              raise ValueError("Unexpected Naruto Keychain service")
+          scope = os.environ["GITHUB_RUN_ID"] + "-" + os.environ["GITHUB_RUN_ATTEMPT"]
+          header.write_text(original.replace(service, service + "/build/" + scope))
+          PY
           python3 naruto-skin/tools/naruto/files_skin.py .
       - name: Decode BC1-3 textures in the GL layer on GPUs without BC formats
         if: ${{ inputs.gl_bc_fix }}
@@ -944,6 +959,8 @@ jobs:
                   if check.namelist() != [ipa.name] or check.testzip() is not None:
                       raise ValueError("Encrypted slim IPA verification failed")
 
+              if "${{ inputs.ipa_only }}" == "true":
+                  sys.exit(0)
               write_encrypted_zip(data, game_data, password)
               with load_aes_zip().AESZipFile(game_data) as check:
                   check.setpassword(password)
@@ -952,7 +969,7 @@ jobs:
                       raise ValueError("Game data ZIP verification failed")
 
       - uses: actions/upload-artifact@v4
-        if: success() && !inputs.test_only
+        if: success() && !inputs.test_only && !inputs.ipa_only
         with:
           name: Naruto-V2-${{ env.V2_VARIANT }}-Game-Data
           path: ${{ runner.temp }}/Naruto-Game-Data.zip
@@ -970,7 +987,7 @@ jobs:
           if-no-files-found: error
 
       - name: Encrypt diagnostics and available packer log
-        if: ${{ !cancelled() && !inputs.test_only && steps.password.outcome == 'success' && hashFiles('integration/.github/ipa-v2/builder.py') != '' }}
+        if: ${{ !cancelled() && !inputs.test_only && !inputs.ipa_only && steps.password.outcome == 'success' && hashFiles('integration/.github/ipa-v2/builder.py') != '' }}
         env:
           ZIP_PASSWORD: ${{ secrets.ARTIFACT_PASSWORD }}
           JOB_STATUS: ${{ job.status }}
@@ -980,7 +997,7 @@ jobs:
           fi
 
       - name: Upload encrypted Diagnostics
-        if: ${{ !cancelled() && !inputs.test_only && steps.password.outcome == 'success' }}
+        if: ${{ !cancelled() && !inputs.test_only && !inputs.ipa_only && steps.password.outcome == 'success' }}
         uses: actions/upload-artifact@v4
         with:
           name: V2-Diagnostics
@@ -990,7 +1007,7 @@ jobs:
           retention-days: 7
 
       - name: Upload encrypted Build-Logs
-        if: ${{ !cancelled() && !inputs.test_only && steps.password.outcome == 'success' }}
+        if: ${{ !cancelled() && !inputs.test_only && !inputs.ipa_only && steps.password.outcome == 'success' }}
         uses: actions/upload-artifact@v4
         with:
           name: V2-Build-Logs
@@ -1000,7 +1017,7 @@ jobs:
           retention-days: 7
 
       - name: Encrypt GL shader capture
-        if: ${{ !cancelled() && !inputs.test_only && steps.password.outcome == 'success' }}
+        if: ${{ !cancelled() && !inputs.test_only && !inputs.ipa_only && steps.password.outcome == 'success' }}
         env:
           ZIP_PASSWORD: ${{ secrets.ARTIFACT_PASSWORD }}
         shell: python
@@ -1028,7 +1045,7 @@ jobs:
                       zf.write(f, arcname)
               print(f"Encrypted {len(entries)} gl_capture files into {out.name} ({out.stat().st_size} bytes)")
       - name: Upload encrypted GL capture
-        if: ${{ !cancelled() && !inputs.test_only && steps.password.outcome == 'success' }}
+        if: ${{ !cancelled() && !inputs.test_only && !inputs.ipa_only && steps.password.outcome == 'success' }}
         uses: actions/upload-artifact@v4
         with:
           name: V2-GL-Capture
