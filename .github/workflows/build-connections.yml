@@ -1,0 +1,652 @@
+# ============================================================
+# build-connections.yml - NARUTO X BORUTO Ultimate Ninja STORM CONNECTIONS (iPhone 13+)
+# Same flow as build.yml (Naruto Storm 4): the nxnative-nobc engine at the pinned commit with the
+# BC fallback, the packer builds a slim IPA and keeps the RomFS image apart, DLC NSPs are packed
+# into the IPA. No Naruto overlay and no activation. build.yml and build-ipa.yml are not touched.
+# Secrets: CONNECTIONS_GAME_URL, CONNECTIONS_UPDATE_URL (optional), CONNECTIONS_DLC_URL (optional,
+# one NSP or one RAR holding the DLC NSPs), Keys_URL, ARTIFACT_PASSWORD.
+# Profile 0100D2D0190A4000 is the reviewed one (1.7.1). Another ID gets a provisional profile.
+# ============================================================
+name: NxNative - Storm Connections (BC fallback + DLC)
+run-name: Storm Connections - ${{ inputs.check_only && 'check only' || 'build' }} - DLC ${{ inputs.include_dlc && 'on' || 'off' }}
+on:
+  workflow_dispatch:
+    inputs:
+      check_only:
+        description: Download, extract and report the title ID, version and DLC packages, then stop (no build)
+        type: boolean
+        default: true
+      include_dlc:
+        description: Pack the DLC NSPs (needs CONNECTIONS_DLC_URL)
+        type: boolean
+        default: false
+      textures:
+        description: BC fallback on unsupported hardware (rgba uses more memory)
+        type: choice
+        options: ['auto', 'bc1', 'rgba']
+        default: 'bc1'
+      low_memory_mode:
+        description: 32 MiB NVN upload budget for phones with little memory
+        type: choice
+        options: ['on', 'off']
+        default: 'on'
+      fps_cap:
+        description: Launcher FPS cap (the game's own 60 fps patch only covers 1.0.0 and 1.7.1)
+        type: choice
+        options: ['auto', '30', '60']
+        default: '30'
+      show_fps:
+        description: Show the FPS counter
+        type: boolean
+        default: true
+      gl_bc_fix:
+        description: Decode BC1-3 in the GL layer on GPUs without BC formats (fixes invalid pixelFormat 134)
+        type: boolean
+        default: true
+      mip_fix:
+        description: Mip prefix view for uncompressed colour textures (black 3D models in Storm 4)
+        type: boolean
+        default: true
+      ipa_only:
+        description: Upload only the IPA, not the RomFS image
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: connections-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  FPS_CAP: ${{ inputs.fps_cap || '30' }}
+
+jobs:
+  build:
+    runs-on: xcode-27
+    timeout-minutes: 360
+    steps:
+      - name: Validate the artifact password
+        if: ${{ !inputs.check_only }}
+        env:
+          ARTIFACT_PASSWORD: ${{ secrets.ARTIFACT_PASSWORD }}
+        shell: python
+        run: |
+          import os
+          password = os.environ["ARTIFACT_PASSWORD"]
+          if len(password) < 16 or not password.strip():
+              raise SystemExit("Configure ARTIFACT_PASSWORD (minimum 16 characters).")
+
+      - name: Check DLC configuration
+        if: inputs.include_dlc
+        env:
+          HAS_DLC: ${{ secrets.CONNECTIONS_DLC_URL != '' }}
+        run: |
+          if [[ "$HAS_DLC" != true ]]; then
+            echo "::error::Set CONNECTIONS_DLC_URL before building with DLC enabled."
+            exit 1
+          fi
+
+      - name: Checkout BC fallback engine
+        uses: actions/checkout@v4
+        with:
+          repository: mianmuhammadse/nxnative-nobc
+          ref: 9d12f4ef33edf96728ecefaee80c9db26f5c1e16
+          persist-credentials: false
+
+      - name: Decode BC1-3 textures in the GL layer on GPUs without BC formats
+        if: ${{ !inputs.check_only && inputs.gl_bc_fix }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          src=dm/gfx/gl/hle_gl.m
+          check=dm/gfx/gl/.hle_gl_orig_check.m
+          test -f "$src"
+          cp "$src" "$check"
+          python3 - "$src" <<'PY'
+          #!/usr/bin/env python3
+          """Make the GL layer (dm/gfx/gl/hle_gl.m) work on a GPU with no BC texture formats (every iPhone).
+          BC1-3 (DXT1/3/5) are decoded to RGBA8 when uploaded; any other BC format makes no texture (a log line)
+          instead of Metal's descriptor assertion. Macs (BC supported) are untouched. Every edit is anchored on
+          exact text that must occur exactly once, so a source that differs stops the build with the anchor named."""
+          import re, sys
+          from pathlib import Path
+
+          path = Path(sys.argv[1])
+          src = path.read_text(encoding="utf-8")
+          MARK = "g_bc_ok"
+          if MARK in src:
+              sys.exit(f"{path}: already patched")
+
+          def once(text, anchor):
+              n = text.count(anchor)
+              if n != 1:
+                  sys.exit(f"{path}: anchor found {n} times (need 1): {anchor.strip()[:90]!r}")
+
+          def edit(text, anchor, new):
+              once(text, anchor)
+              return text.replace(anchor, new)
+
+          # 1. the flag, next to the device
+          src = edit(src, "static id<MTLDevice> g_dev;\n",
+                     "static id<MTLDevice> g_dev;\nstatic int g_bc_ok = 1;   // the GPU samples BC1-7 textures (a Mac); an iPhone's does not: BC1-3 are decoded on upload\n")
+
+          # 2. set at start-up
+          src = edit(src, "        g_dev = (__bridge id<MTLDevice>)mtl_device_classic();\n",
+                     "        g_dev = (__bridge id<MTLDevice>)mtl_device_classic();\n"
+                     "        g_bc_ok = g_dev.supportsBCTextureCompression ? 1 : 0;\n"
+                     "        if (!g_bc_ok) GLOG(\"no BC texture formats on this GPU: BC1-3 are decoded to RGBA8 on upload, other BC formats get no texture\");\n")
+
+          # 3. the decoder and the format helpers, after the format table
+          DECODER = r'''// BC1-3 (DXT1/3/5) blocks to RGBA8, for a GPU with no BC formats (every iPhone): decoded on upload, the texture stored as RGBA8.
+          // kind: 1 = DXT1 (8-byte blocks), 2 = DXT3, 3 = DXT5 (16-byte blocks); opaque: DXT1 without alpha. sp: bytes per row of blocks, dp: bytes per row of the output
+          static void bc_565(uint16_t c, uint8_t *o) {
+              unsigned r = c >> 11, g = (c >> 5) & 63, b = c & 31;
+              o[0] = (uint8_t)(r << 3 | r >> 2); o[1] = (uint8_t)(g << 2 | g >> 4); o[2] = (uint8_t)(b << 3 | b >> 2);
+          }
+          static void bc_decode_blocks(int kind, int opaque, const uint8_t *src, size_t sp, uint32_t w, uint32_t h, uint8_t *dst, size_t dp) {
+              size_t bsz = kind == 1 ? 8 : 16;
+              for (uint32_t by = 0; by < (h + 3) / 4; by++) for (uint32_t bx = 0; bx < (w + 3) / 4; bx++) {
+                  const uint8_t *b = src + (size_t)by * sp + (size_t)bx * bsz, *cb = b + (kind == 1 ? 0 : 8);
+                  uint16_t c0 = (uint16_t)(cb[0] | cb[1] << 8), c1 = (uint16_t)(cb[2] | cb[3] << 8);
+                  int four = kind != 1 || c0 > c1;   // DXT3 / DXT5 colours always have four entries
+                  uint8_t pal[4][4];
+                  bc_565(c0, pal[0]); bc_565(c1, pal[1]);
+                  for (int i = 0; i < 3; i++) {
+                      if (four) { pal[2][i] = (uint8_t)((2 * pal[0][i] + pal[1][i]) / 3); pal[3][i] = (uint8_t)((pal[0][i] + 2 * pal[1][i]) / 3); }
+                      else { pal[2][i] = (uint8_t)((pal[0][i] + pal[1][i]) / 2); pal[3][i] = 0; }
+                  }
+                  pal[0][3] = pal[1][3] = pal[2][3] = 255; pal[3][3] = four || opaque ? 255 : 0;
+                  uint32_t cbits = (uint32_t)cb[4] | (uint32_t)cb[5] << 8 | (uint32_t)cb[6] << 16 | (uint32_t)cb[7] << 24;
+                  uint8_t at[8] = {0}; uint64_t abits = 0;
+                  if (kind == 3) {
+                      unsigned a0 = b[0], a1 = b[1];
+                      at[0] = (uint8_t)a0; at[1] = (uint8_t)a1;
+                      if (a0 > a1) for (unsigned i = 2; i < 8; i++) at[i] = (uint8_t)(((8 - i) * a0 + (i - 1) * a1) / 7);
+                      else { for (unsigned i = 2; i < 6; i++) at[i] = (uint8_t)(((6 - i) * a0 + (i - 1) * a1) / 5); at[6] = 0; at[7] = 255; }
+                      for (int i = 0; i < 6; i++) abits |= (uint64_t)b[2 + i] << (8 * i);
+                  }
+                  for (uint32_t y = 0; y < 4; y++) for (uint32_t x = 0; x < 4; x++) {
+                      uint32_t px = bx * 4 + x, py = by * 4 + y;
+                      if (px >= w || py >= h) continue;
+                      unsigned i = y * 4 + x;
+                      uint8_t *o = dst + (size_t)py * dp + (size_t)px * 4;
+                      const uint8_t *c = pal[(cbits >> (2 * i)) & 3];
+                      o[0] = c[0]; o[1] = c[1]; o[2] = c[2];
+                      o[3] = kind == 1 ? c[3] : kind == 2 ? (uint8_t)(((b[i >> 1] >> (4 * (i & 1))) & 15) * 17) : at[(abits >> (3 * i)) & 7];
+                  }
+              }
+          }
+          // The BC kind a no-BC GPU decodes (1 DXT1, 2 DXT3, 3 DXT5), 0 for any other format
+          static int bc_kind(int f) {
+              switch (f) {
+                  case F_BC1_RGB: case F_BC1: case F_BC1_SRGB: return 1;
+                  case F_BC2: case F_BC2_SRGB: return 2;
+                  case F_BC3: case F_BC3_SRGB: return 3;
+                  default: return 0;
+              }
+          }
+          // The Metal format a texture of GL format f is stored in: its own, or RGBA8 for BC1-3 on a GPU with no BC formats
+          static MTLPixelFormat tex_pf(int f) {
+              if (g_bc_ok || !bc_kind(f)) return g_fmt[f].pf;
+              return f == F_BC1_SRGB || f == F_BC2_SRGB || f == F_BC3_SRGB ? MTLPixelFormatRGBA8Unorm_sRGB : MTLPixelFormatRGBA8Unorm;
+          }
+          '''
+          src = edit(src, "static size_t fmt_pitch(int f, uint32_t w) {", DECODER + "static size_t fmt_pitch(int f, uint32_t w) {")
+
+          # 4. tex_make: the stored format, and no assertion for a BC format nobody can decode
+          src = edit(src, "        td.pixelFormat = m->pf; td.width = t->w;", "        td.pixelFormat = tex_pf(t->fmt); td.width = t->w;")
+          src = edit(src, "    const fmt_t *m = &g_fmt[t->fmt];\n    @autoreleasepool {\n        MTLTextureDescriptor *td = [MTLTextureDescriptor new];\n",
+                     "    const fmt_t *m = &g_fmt[t->fmt];\n"
+                     "    if (!g_bc_ok && m->kind == K_BLOCK && !bc_kind(t->fmt)) {   // Metal asserts on a BC descriptor here: no texture instead\n"
+                     "        RED1(\"texture %ux%u %s: this GPU has no BC formats and only BC1-3 are decoded\", t->w, t->h, m->name);\n"
+                     "        t->made = 1; return 0;\n"
+                     "    }\n"
+                     "    @autoreleasepool {\n        MTLTextureDescriptor *td = [MTLTextureDescriptor new];\n")
+
+          # 5. tex_write: the blocks are decoded first when the texture is RGBA8
+          src = edit(src, "static void tex_write(tex_t *t, int face, int lv, uint32_t x, uint32_t y, uint32_t z, uint32_t w, uint32_t h, const void *data, size_t pitch) {\n    g_n_up++;\n    size_t rows = fmt_rows(t->fmt, h);\n",
+                     "static void tex_write_rows(tex_t *t, int face, int lv, uint32_t x, uint32_t y, uint32_t z, uint32_t w, uint32_t h, const void *data, size_t pitch, size_t rows) {\n    g_n_up++;\n")
+          WRAPPER = '''static void tex_write(tex_t *t, int face, int lv, uint32_t x, uint32_t y, uint32_t z, uint32_t w, uint32_t h, const void *data, size_t pitch) {
+              int kind = g_bc_ok ? 0 : bc_kind(t->fmt);
+              if (!kind) { tex_write_rows(t, face, lv, x, y, z, w, h, data, pitch, fmt_rows(t->fmt, h)); return; }
+              size_t dp = (size_t)w * 4;   // the texture is RGBA8 (tex_pf): the blocks given are decoded, whole or the part of a level
+              uint8_t *rgba = malloc(dp * h);
+              if (!rgba) return;
+              bc_decode_blocks(kind, t->fmt == F_BC1_RGB, (const uint8_t *)data, pitch, w, h, rgba, dp);
+              tex_write_rows(t, face, lv, x, y, z, w, h, rgba, dp, h);
+              free(rgba);
+          }
+          '''
+          src = edit(src, "static int tex_image_cube_face(GLenum target) {", WRAPPER + "static int tex_image_cube_face(GLenum target) {")
+
+          path.write_text(src, encoding="utf-8")
+          print(f"{path}: patched (BC1-3 decoded to RGBA8 on a GPU with no BC formats)")
+          PY
+          sdk="$(xcrun --sdk iphoneos --show-sdk-path)"
+          flags=(-target arm64-apple-ios26.0 -isysroot "$sdk" -fobjc-arc -fmodules -fsyntax-only
+                 -Idm/host/tests/memory_profile -Idm/ios/Sources -Idm/host)
+          if xcrun --sdk iphoneos clang "${flags[@]}" "$check" 2>"$RUNNER_TEMP/hle_gl_orig_check.log"; then
+            xcrun --sdk iphoneos clang "${flags[@]}" "$src"
+            echo "The patched hle_gl.m compiles for the device SDK."
+          else
+            echo "::warning::The unpatched hle_gl.m does not compile on its own with these flags, so the compile check of the patch is skipped."
+            head -n 20 "$RUNNER_TEMP/hle_gl_orig_check.log" || true
+          fi
+          rm -f "$check"
+      - name: Fix black 3D characters (mip prefix view for uncompressed colour textures)
+        if: ${{ !inputs.check_only && inputs.mip_fix }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - dm/gfx/nvn/nvn_mtl.m <<'PY'
+          import sys
+          from pathlib import Path
+          path = Path(sys.argv[1])
+          text = path.read_text()
+          start = text.index("static id<MTLTexture> tex_mip_prefix(")
+          end = text.index("NSUInteger levels", start)
+          head = text[start:end]
+          old = "!fmt_compressed(t->d.format)"
+          new = "fmt_depth(t->d.format)"
+          if new in head and old not in head:
+              print("tex_mip_prefix already accepts uncompressed colour formats; nothing to patch")
+          else:
+              if head.count(old) != 1:
+                  raise SystemExit("tex_mip_prefix does not have the expected compressed-only check; refusing to guess")
+              if "static int fmt_depth(" not in text[:start]:
+                  raise SystemExit("fmt_depth is not defined before tex_mip_prefix")
+              path.write_text(text[:start] + head.replace(old, new) + text[end:])
+              print("tex_mip_prefix: compressed-only check replaced by a depth-format exclusion")
+          PY
+          grep -n -B1 -A4 'static id<MTLTexture> tex_mip_prefix' dm/gfx/nvn/nvn_mtl.m | head -12
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Set up .NET SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: Install dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          brew install xcodegen zstd spirv-cross unar glslang
+          python -m pip install --upgrade pip
+          python -m pip install lz4 'capstone>=5,<6' fonttools backports.zstd gdown zbic pyzipper==0.3.6
+
+      - name: Set launcher FPS cap independently of the counter
+        shell: python
+        run: |
+          import os
+          from pathlib import Path
+          cap = {'auto': '0', '30': '30', '60': '60'}[os.environ['FPS_CAP']]
+          table = Path('dm/games/settings.tsv')
+          lines = table.read_text().splitlines(keepends=True)
+          i, = [i for i, line in enumerate(lines) if line.startswith('DM_FPS\t')]
+          fields = lines[i].split('\t')
+          if {opt.split('=', 1)[0] for opt in fields[2].split(',')} != {'0', '30', '60'}:
+              raise ValueError('Unexpected FPS choices')
+          fields[3] = cap
+          lines[i] = '\t'.join(fields)
+          table.write_text(''.join(lines))
+
+      - name: Download game files and keys
+        env:
+          GAME_URL: ${{ secrets.CONNECTIONS_GAME_URL }}
+          UPDATE_URL: ${{ secrets.CONNECTIONS_UPDATE_URL }}
+          DLC_URL: ${{ inputs.include_dlc && secrets.CONNECTIONS_DLC_URL || '' }}
+          KEYS_URL: ${{ secrets.Keys_URL }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          WORK="$RUNNER_TEMP/nxnative"
+          mkdir -p "$WORK"
+
+          download_file() {
+            local url="$1"
+            local output="$2"
+            local file_id
+
+            if [[ -z "${url:-}" ]]; then
+              echo "::error::A required download URL is empty."
+              exit 1
+            fi
+
+            if [[ "$url" == *"gofile.io"* ]]; then
+              echo "Downloading $(basename "$output") from Gofile..."
+              curl -sL --proto "=https" --fail --retry 3 -A "Mozilla/5.0" -o "$output" "$url"
+            else
+              file_id="$(python - "$url" <<'PY'
+          import re
+          import sys
+          from urllib.parse import parse_qs, urlparse
+
+          url = sys.argv[1].strip()
+          parsed = urlparse(url)
+          query = parse_qs(parsed.query)
+          file_id = None
+
+          if parsed.netloc.lower() in ("drive.google.com", "www.drive.google.com"):
+              match = re.search(r"/file/d/([^/]+)", parsed.path)
+              if match:
+                  file_id = match.group(1)
+              elif query.get("id"):
+                  file_id = query["id"][0]
+
+          if not file_id and re.fullmatch(r"[-A-Za-z0-9_]{20,}", url):
+              file_id = url
+
+          if not file_id:
+              raise SystemExit("Could not extract a Google Drive file ID.")
+
+          print(file_id)
+          PY
+              )"
+              echo "Downloading $(basename "$output")..."
+              gdown "$file_id" -O "$output" >/dev/null 2>&1
+            fi
+
+            if [[ ! -s "$output" ]]; then
+              echo "::error::Downloaded file is empty."
+              exit 1
+            fi
+
+            file "$output"
+          }
+
+          download_file "$GAME_URL" "$WORK/game.download"
+          download_file "$KEYS_URL" "$WORK/prod.keys"
+
+          if [[ -n "${UPDATE_URL:-}" ]]; then
+            download_file "$UPDATE_URL" "$WORK/update.download"
+          else
+            echo "No UPDATE_URL configured; continuing without an update."
+          fi
+
+          if [[ -n "${DLC_URL:-}" ]]; then
+            download_file "$DLC_URL" "$WORK/dlc.download"
+          else
+            echo "No DLC_URL configured; continuing without DLC."
+          fi
+
+          chmod 600 "$WORK/prod.keys"
+
+      - name: Extract RAR archives or accept direct game packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          WORK="$RUNNER_TEMP/nxnative"
+          GAME_DIR="$RUNNER_TEMP/GameFiles"
+          mkdir -p "$GAME_DIR"
+
+          python - "$WORK" "$GAME_DIR" <<'PY'
+          import shutil
+          import subprocess
+          import sys
+          from pathlib import Path
+
+          work = Path(sys.argv[1])
+          game_dir = Path(sys.argv[2])
+          package_extensions = {".nsp", ".xci", ".nsz", ".xcz"}
+          rar_signatures = (b"Rar!\x1a\x07\x00", b"Rar!\x1a\x07\x01\x00")
+
+          def validate_package(path: Path):
+              with path.open("rb") as f:
+                  magic = f.read(4)
+                  f.seek(0x100)
+                  xci_magic = f.read(4)
+
+              suffix = path.suffix.lower()
+              if suffix in (".nsp", ".nsz") and magic != b"PFS0":
+                  raise SystemExit(f"Invalid {suffix} package signature: {path.name}")
+              if suffix in (".xci", ".xcz") and xci_magic != b"HEAD":
+                  raise SystemExit(f"Invalid {suffix} package signature: {path.name}")
+
+          def add_package(source: Path, label: str):
+              target = game_dir / source.name
+              if target.exists():
+                  raise SystemExit("Duplicate package filename: " + source.name)
+
+              validate_package(source)
+              shutil.move(str(source), str(target))
+              print(f"Added {label}: {target.name} ({target.stat().st_size:,} bytes)")
+
+          def process_download(label: str):
+              source = work / f"{label}.download"
+              if not source.exists():
+                  print(f"No {label} download; skipping.")
+                  return
+
+              with source.open("rb") as f:
+                  signature = f.read(8)
+                  f.seek(0x100)
+                  xci_sig = f.read(4)
+
+              is_rar = any(signature.startswith(magic) for magic in rar_signatures)
+              if is_rar:
+                  extract_dir = work / f"extracted-{label}"
+                  extract_dir.mkdir(parents=True, exist_ok=True)
+                  print(f"{label}: RAR archive detected; extracting.")
+                  subprocess.run(["unar", "-o", str(extract_dir), str(source)], check=True, stdout=subprocess.DEVNULL)
+
+                  packages = sorted(
+                      p for p in extract_dir.rglob("*")
+                      if p.is_file() and p.suffix.lower() in package_extensions
+                  )
+                  if not packages:
+                      raise SystemExit(f"No NSP/XCI/NSZ/XCZ packages found in the {label} RAR archive.")
+
+                  for package in packages:
+                      add_package(package, label)
+                  source.unlink()
+              else:
+                  print(f"{label}: not a RAR archive; checking as a direct package.")
+                  if signature[:4] == b"PFS0":
+                      extension = ".nsp"
+                  elif xci_sig == b"HEAD":
+                      extension = ".xci"
+                  else:
+                      raise SystemExit(
+                          f"{label} is not a recognized RAR archive or direct NSP/XCI package."
+                      )
+
+                  target = game_dir / f"{label}{extension}"
+                  if target.exists():
+                      raise SystemExit(f"Output package already exists: {target.name}")
+
+                  shutil.move(str(source), str(target))
+                  validate_package(target)
+                  print(f"Added direct package: {target.name} ({target.stat().st_size:,} bytes)")
+
+          for item in ("game", "update", "dlc"):
+              process_download(item)
+
+          packages = sorted(
+              p for p in game_dir.iterdir()
+              if p.is_file() and p.suffix.lower() in package_extensions
+          )
+          if not packages:
+              raise SystemExit("No game packages were prepared.")
+
+          print("\n=== Prepared game packages ===")
+          for package in packages:
+              print(f"{package.name}: {package.stat().st_size:,} bytes")
+          PY
+
+          test -s "$WORK/prod.keys"
+
+      - name: Detect the base title ID, version and DLC packages
+        id: detect
+        shell: bash
+        run: |
+          set -euo pipefail
+          GAME_DIR="$RUNNER_TEMP/GameFiles"
+          python - "$GAME_DIR" <<'PY'
+          import re, struct, sys
+          from pathlib import Path
+
+          root = Path(sys.argv[1])
+          rows = []
+          for path in sorted(root.iterdir()):
+              if not path.is_file() or path.suffix.lower() not in {".nsp", ".xci", ".nsz", ".xcz"}:
+                  continue
+              ids = set()
+              try:
+                  with path.open("rb") as f:
+                      header = f.read(16)
+                      if header[:4] == b"PFS0":
+                          count, size = struct.unpack_from("<II", header, 4)
+                          entries = f.read(count * 0x18)
+                          strings = f.read(size)
+                          for i in range(count):
+                              off = struct.unpack_from("<I", entries, i * 0x18 + 0x10)[0]
+                              end = strings.find(b"\0", off)
+                              m = re.fullmatch(r"([0-9a-f]{16})[0-9a-f]{16}\.tik", strings[off:end].decode(errors="replace"))
+                              if m:
+                                  ids.add(m.group(1).upper())
+              except (OSError, struct.error):
+                  pass
+              kind = "base" if any(int(i, 16) & 0xFFF == 0 for i in ids) else "update/DLC"
+              rows.append((path.name, f"{path.stat().st_size:,}", sorted(ids), kind))
+          lines = ["### Packages", "", "| file | bytes | title IDs in tickets | kind |", "|---|---|---|---|"]
+          lines += [f"| {n} | {s} | {', '.join(i) or '-'} | {k} |" for n, s, i, k in rows]
+          bases = {i for _, _, ids, _ in rows for i in ids if int(i, 16) & 0xFFF == 0}
+          lines += ["", f"Base title ID(s): {', '.join(sorted(bases)) or 'none found'}"]
+          lines += ["Reviewed profile: 0100D2D0190A4000 (update 1.7.1). 0100FA10190A0000 has only a shader-cache list."]
+          out = "\n".join(lines)
+          print(out)
+          import os
+          open(os.environ["GITHUB_STEP_SUMMARY"], "a").write(out + "\n")
+          if len(bases) != 1:
+              raise SystemExit("Could not identify exactly one base title ID.")
+          open(os.environ["GITHUB_ENV"], "a").write(f"DETECTED_TITLE_ID={next(iter(bases))}\n")
+          PY
+
+      - name: Build the IPA (RomFS kept separate, DLC packed from the folder)
+        if: ${{ !inputs.check_only }}
+        env:
+          TEXTURES: ${{ inputs.textures }}
+          LOW_MEMORY: ${{ inputs.low_memory_mode }}
+          SHOW_FPS: ${{ inputs.show_fps }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          WORK="$RUNNER_TEMP/nxnative"
+          GAME_DIR="$RUNNER_TEMP/GameFiles"
+          {
+            case "$TEXTURES" in bc1) echo DM_NO_BC_ASTC=bc1;; rgba) echo DM_NO_BC_ASTC=0;; *) echo DM_NO_BC_ASTC=all;; esac
+            if [[ "$LOW_MEMORY" == on ]]; then echo DM_NVN_UPLOAD_SRC_MB=32; fi
+          } > "$RUNNER_TEMP/connections.env"
+          flag=--no-show-fps; if [[ "$SHOW_FPS" == true ]]; then flag=--show-fps; fi
+          set +e
+          python -u scripts/build_ipa_from_nsp.py "$GAME_DIR" -k "$WORK/prod.keys" -o "$RUNNER_TEMP/NxNative.ipa" \
+            --keep-extracted --romfs separate --allow-other-metal --env-file "$RUNNER_TEMP/connections.env" \
+            --title-id "$DETECTED_TITLE_ID" "$flag" > "$RUNNER_TEMP/packer.log" 2>&1
+          code=$?
+          set -e
+          # Only stage names, never addresses or raw packer output, go to the public log.
+          grep -a -i -E "game profile|provisional|Extracting|shaders ready|IPA created|Traceback|BuildError|No space left|not enough|undefined symbols|fatal error|DLC|image stays" "$RUNNER_TEMP/packer.log" | cut -c1-160 | head -60 || true
+          if [[ $code -ne 0 ]]; then echo "::error::Packer failed (exit $code). See the encrypted build log."; exit $code; fi
+          image="$(grep -a "image stays at" "$RUNNER_TEMP/packer.log" | tail -1 | sed 's/.*image stays at //' | tr -d '\r')"
+          test -f "$image" || { echo "::error::The RomFS image was not found."; exit 1; }
+          echo "$image" > "$RUNNER_TEMP/connections-romfs.path"
+          ls -l "$RUNNER_TEMP/NxNative.ipa" | awk '{print "IPA bytes:", $5}'
+
+      - name: Verify the IPA (shaders inside, RomFS outside, DLC as asked)
+        if: ${{ !inputs.check_only }}
+        env:
+          WITH_DLC: ${{ inputs.include_dlc && 'true' || 'false' }}
+        shell: python
+        run: |
+          import os, re, zipfile
+          from pathlib import Path
+          with zipfile.ZipFile(Path(os.environ["RUNNER_TEMP"]) / "NxNative.ipa") as z:
+              names = z.namelist()
+              info, = [n for n in names if re.fullmatch(r"Payload/[^/]+\.app/Info\.plist", n)]
+              prefix = info.removesuffix("Info.plist")
+              if len(names) != len(set(names)) or z.testzip() is not None:
+                  raise SystemExit("Duplicate or corrupt IPA entries")
+              if any(n == prefix + "romfs.img" or n.startswith(prefix + "romfs/") for n in names):
+                  raise SystemExit("Expected the RomFS outside the IPA")
+              dlc = [e for e in z.infolist() if e.filename.startswith(prefix + "aoc/") and e.file_size and not e.is_dir()]
+              print(f"msl files: {sum(n.startswith(prefix + 'msl/') for n in names)}; DLC images inside: {len(dlc)}")
+              if os.environ["WITH_DLC"] == "true" and not dlc:
+                  raise SystemExit("DLC was requested but the IPA holds none")
+              if os.environ["WITH_DLC"] != "true" and dlc:
+                  raise SystemExit("The IPA holds DLC that was not requested")
+
+      - name: Check out the encrypted packager
+        if: ${{ !inputs.check_only }}
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository }}
+          ref: ${{ github.sha }}
+          path: packager
+          sparse-checkout: tools
+          persist-credentials: false
+
+      - name: Encrypt the downloads
+        if: ${{ !inputs.check_only }}
+        working-directory: packager
+        env:
+          ARTIFACT_PASSWORD: ${{ secrets.ARTIFACT_PASSWORD }}
+          IPA_ONLY: ${{ inputs.ipa_only && 'true' || 'false' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip install -r tools/requirements-ipa.txt
+          python - <<'PY'
+          import os, sys, tempfile
+          from pathlib import Path
+          sys.path.insert(0, os.getcwd())
+          from tools.build_private_game_ipa import read_artifact_password, write_encrypted_zip, load_aes_zip
+          password = read_artifact_password()
+          root = Path(os.environ["RUNNER_TEMP"])
+          image = Path((root / "connections-romfs.path").read_text().strip())
+          with tempfile.TemporaryDirectory(dir=root) as tmp:
+              ipa_dir, data = Path(tmp) / "ipa", Path(tmp) / "data"
+              ipa_dir.mkdir(); data.mkdir()
+              os.link(root / "NxNative.ipa", ipa_dir / "Storm-Connections-Slim.ipa")
+              write_encrypted_zip(ipa_dir, root / "Connections-IPA.zip", password)
+              with load_aes_zip().AESZipFile(root / "Connections-IPA.zip") as check:
+                  check.setpassword(password)
+                  if check.namelist() != ["Storm-Connections-Slim.ipa"] or check.testzip() is not None:
+                      raise SystemExit("Encrypted IPA verification failed")
+              if os.environ["IPA_ONLY"] != "true":
+                  os.link(image, data / "romfs.img")
+                  write_encrypted_zip(data, root / "Connections-Game-Data.zip", password)
+                  with load_aes_zip().AESZipFile(root / "Connections-Game-Data.zip") as check:
+                      check.setpassword(password)
+                      if check.namelist() != ["romfs.img"] or check.testzip() is not None:
+                          raise SystemExit("Encrypted game data verification failed")
+          PY
+
+      - uses: actions/upload-artifact@v4
+        if: ${{ !inputs.check_only && !inputs.ipa_only }}
+        with:
+          name: Connections-Game-Data
+          path: ${{ runner.temp }}/Connections-Game-Data.zip
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        if: ${{ !inputs.check_only }}
+        with:
+          name: Connections-IPA
+          path: ${{ runner.temp }}/Connections-IPA.zip
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: error
+
+      - name: Clean up downloaded files and keys
+        if: always()
+        shell: bash
+        run: |
+          rm -f "$RUNNER_TEMP/packer.log" "$RUNNER_TEMP/NxNative.ipa"
+          rm -rf "$RUNNER_TEMP/nxnative" "$RUNNER_TEMP/GameFiles"
