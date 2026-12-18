@@ -432,7 +432,15 @@ jobs:
                   extract_dir = work / f"extracted-{label}"
                   extract_dir.mkdir(parents=True, exist_ok=True)
                   print(f"{label}: RAR archive detected; extracting.")
-                  subprocess.run(["unar", "-o", str(extract_dir), str(source)], check=True, stdout=subprocess.DEVNULL)
+                  result = subprocess.run(["unar", "-o", str(extract_dir), str(source)], capture_output=True, text=True)
+                  if result.returncode:
+                      # Names, sizes and unar's own messages only: no download address or key is printed.
+                      print(f"::error::unar could not extract the {label} archive (exit {result.returncode}).")
+                      print((result.stdout + result.stderr)[-3000:])
+                      listing = subprocess.run(["lsar", "-l", str(source)], capture_output=True, text=True)
+                      print((listing.stdout + listing.stderr)[:4000])
+                      print(f"size on disk: {source.stat().st_size:,} bytes")
+                      raise SystemExit(f"The {label} archive did not extract cleanly; fix or re-upload it.")
 
                   packages = sorted(
                       p for p in extract_dir.rglob("*")
