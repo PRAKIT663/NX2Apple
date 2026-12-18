@@ -262,7 +262,14 @@ jobs:
           print("packages:", [p.name for p in packages])
           # Which package is the base game and which the update is told by their content meta, which
           # nx_extract checks itself: try each pair until one yields an ExeFS with a main.
-          pairs = [(b, u) for b, u in itertools.product(packages, packages)]
+          # Distinct files first, the base game before its update: base=update=<one file> also "works" but
+          # yields the base game's own ExeFS (build 1.0.0), not the update's, which is what the device runs.
+          def rank(pair):
+              b, u = pair
+              return (b == u, "update" in b.name.lower(), "update" not in u.name.lower(), b.name, u.name)
+          pairs = sorted(itertools.product(packages, packages), key=rank)
+          if len(packages) > 1:
+              pairs = [pr for pr in pairs if pr[0] != pr[1]]
           for base, update in pairs:
               shutil.rmtree(out, ignore_errors=True)
               r = subprocess.run([nx, keys, str(base), str(update), str(out), "--manifest"],
@@ -271,6 +278,10 @@ jobs:
               print(f"base={base.name} update={update.name}: exit {r.returncode}, main {'found' if ok else 'missing'}")
               for line in (r.stdout + r.stderr).splitlines()[-4:]:
                   print("   ", line[:200])
+              if ok:
+                  for line in r.stdout.splitlines():
+                      if line.startswith(("title ", "display version", "name ")):
+                          print("   ", line[:200])
               if ok:
                   break
           else:
