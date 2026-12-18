@@ -593,6 +593,23 @@ jobs:
               if os.environ["WITH_DLC"] != "true" and dlc:
                   raise SystemExit("The IPA holds DLC that was not requested")
 
+      - name: Free disk for the encrypted RomFS ZIP (drop the packages and the extra work folders)
+        if: ${{ !inputs.check_only }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          image="$(cat "$RUNNER_TEMP/connections-romfs.path")"
+          echo "RomFS image: $(stat -f %z "$image") bytes"
+          df -h "$RUNNER_TEMP" | tail -1
+          # The packages are no longer needed once the IPA exists; the RomFS image stays.
+          rm -f "$RUNNER_TEMP"/GameFiles/*.nsp "$RUNNER_TEMP"/GameFiles/*.xci "$RUNNER_TEMP"/GameFiles/*.nsz "$RUNNER_TEMP"/GameFiles/*.xcz
+          rm -rf "$RUNNER_TEMP/nxnative"
+          for d in "$RUNNER_TEMP"/GameFiles/*_build "$RUNNER_TEMP"/GameFiles/*_survey; do
+            [[ -e "$d" ]] || continue
+            case "$image" in "$d"/*) ;; *) rm -rf "$d";; esac
+          done
+          df -h "$RUNNER_TEMP" | tail -1
+
       - name: Check out the encrypted packager
         if: ${{ !inputs.check_only }}
         uses: actions/checkout@v4
@@ -613,6 +630,7 @@ jobs:
         run: |
           set -euo pipefail
           python -m pip install -r tools/requirements-ipa.txt
+          df -h "$RUNNER_TEMP" | tail -1
           python - <<'PY'
           import os, sys, tempfile
           from pathlib import Path
