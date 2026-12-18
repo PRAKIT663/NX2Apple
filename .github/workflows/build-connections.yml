@@ -500,6 +500,7 @@ jobs:
 
           root = Path(sys.argv[1])
           rows = []
+          derived = set()
           for path in sorted(root.iterdir()):
               if not path.is_file() or path.suffix.lower() not in {".nsp", ".xci", ".nsz", ".xcz"}:
                   continue
@@ -521,10 +522,14 @@ jobs:
                   pass
               kind = "base" if any(int(i, 16) & 0xFFF == 0 for i in ids) else "update/DLC"
               rows.append((path.name, f"{path.stat().st_size:,}", sorted(ids), kind))
+              for i in ids:
+                  v = int(i, 16)
+                  # A base game has no ticket in a plain dump: derive it from the update (base + 0x800) or a DLC (base + 0x1000 + n).
+                  derived.add(f"{(v if v & 0xFFF == 0 else (v & ~0xFFF) if v & 0xFFF == 0x800 else (v & ~0xFFF) - 0x1000):016X}")
           lines = ["### Packages", "", "| file | bytes | title IDs in tickets | kind |", "|---|---|---|---|"]
           lines += [f"| {n} | {s} | {', '.join(i) or '-'} | {k} |" for n, s, i, k in rows]
-          bases = {i for _, _, ids, _ in rows for i in ids if int(i, 16) & 0xFFF == 0}
-          lines += ["", f"Base title ID(s): {', '.join(sorted(bases)) or 'none found'}"]
+          bases = derived
+          lines += ["", f"Base title ID(s): {', '.join(sorted(bases)) or 'none found'} (from tickets; a base game without a ticket is derived from its update or DLC)"]
           lines += ["Reviewed profile: 0100D2D0190A4000 (update 1.7.1). 0100FA10190A0000 has only a shader-cache list."]
           out = "\n".join(lines)
           print(out)
