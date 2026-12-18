@@ -64,3 +64,9 @@ where the characters were still black.
 ## Story-mode battle crash (update 1.3.0)
 
 The first story battle crashed at the same place in three device logs: `CRASH sig=11 pc=sdk+0x50ac50 lr=main+0xf7fd20`, with and without a romfs overlay. The code (read with the `analyze-naruto-crash` workflow, ExeFS of base + update 1.3.0, build ID D3016FC0C0402DFB70FBA6B826EA772F705BE02F) is `strlen(NULL)` in the function at `main+0xf7fce0`: an item whose text pointers at +0x18 and +0x20 are both null (confirmed from the object words in both crash dumps). Input `story_fix` (default on) makes the `cbz x0` at `main+0xf7fd0c` branch to the function's epilogue (`B4000080` -> `B40004A0`) through a pchtxt ExeFS patch (`DM_EXEFS_PATCHES`). Why the item has no text on iOS is not known.
+
+## Touch button arrangement (`touch_layout`)
+`build.yml` input `touch_layout` (builtin, fighter, high, wide) adds `DM_TOUCH_LAYOUT=1;2d/...;3d/...` to the app's `dm/env.txt`
+(same value the in-app touch editor writes: steps of a quarter face key, x right, y down). The engine puts a control back in its
+built-in place when a move does not fit, so a preset cannot break the pad. Not yet checked on a device: fine-tune in the app's editor.
+Button artwork is separate (Documents/custom_buttons, see tools/naruto/files_skin.py).
