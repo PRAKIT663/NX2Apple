@@ -58,6 +58,11 @@ on:
         description: Fix the story-mode battle crash (strlen of a null text pointer at main+0xf7fd1c, update 1.3.0, build D3016FC0...) by skipping the text-less item
         type: boolean
         default: true
+      touch_layout:
+        description: Starting arrangement of the on-screen buttons (DM_TOUCH_LAYOUT, same steps as the in-app editor, which still overrides it and fixes small moves)
+        type: choice
+        options: ['builtin', 'fighter', 'high', 'wide']
+        default: 'fighter'
       bc_keylog:
         description: Diagnostic - log every BC3 texture key on device (DM_NO_BC_ASTC_KEYLOG=1) to find textures that need to stay RGBA8
         type: boolean
@@ -862,6 +867,7 @@ jobs:
         env:
           BC_KEYLOG: ${{ inputs.bc_keylog && 'true' || 'false' }}
           BC_CPU: ${{ inputs.bc_cpu && 'true' || 'false' }}
+          TOUCH_LAYOUT: ${{ inputs.touch_layout }}
         run: |
           python - <<'PY'
           import os, re, shutil, zipfile
@@ -870,6 +876,15 @@ jobs:
           src = Path(os.environ["RUNNER_TEMP"]) / "NxNative.ipa"
           keylog = os.environ["BC_KEYLOG"] == "true"
           bc_cpu = os.environ["BC_CPU"] == "true"
+          # Steps are a quarter of a face key, x right and y down; the engine puts a control back
+          # in its built-in place when the move would not fit, so a preset cannot break the pad.
+          both = lambda c: ";2d/" + c + ";3d/" + c
+          presets = {
+              "fighter": both("face:-2,-3/stick:1,-3"),
+              "high": both("face:0,-4/stick:0,-4"),
+              "wide": both("face:3,0/stick:-3,0"),
+          }
+          layout = presets.get(os.environ["TOUCH_LAYOUT"])
           tmp = src.with_name("NxNative.ipa.tmp")
           pat = re.compile(r"Payload/[^/]+\.app/dm/env\.txt")
           report = ["## BC texture report", f"- textures input: `{os.environ.get('TEXTURES')}`"]
@@ -889,6 +904,9 @@ jobs:
                   adds.append("DM_NO_BC_ASTC_KEYLOG=1")
               if bc_cpu and "DM_PROF_TEX_BC_CPU" not in text:
                   adds.append("DM_PROF_TEX_BC_CPU=1")
+              if layout and "DM_TOUCH_LAYOUT" not in text:
+                  adds.append("DM_TOUCH_LAYOUT=1" + layout)
+              report.append(f"- touch layout preset: {os.environ['TOUCH_LAYOUT']}")
               if adds:
                   if not text.endswith("\n"):
                       text += "\n"
