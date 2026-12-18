@@ -60,3 +60,7 @@ Do not leave a `Documents/env.txt` on the device: it overrides the values baked 
 
 Not worth keeping: CapturedGL (the same 387 files every run), V2-Build-Logs, and the IPA or logs from runs
 where the characters were still black.
+
+## Story-mode battle crash (update 1.3.0)
+
+The first story battle crashed at the same place in three device logs: `CRASH sig=11 pc=sdk+0x50ac50 lr=main+0xf7fd20`, with and without a romfs overlay. The code (read with the `analyze-naruto-crash` workflow, ExeFS of base + update 1.3.0, build ID D3016FC0C0402DFB70FBA6B826EA772F705BE02F) is `strlen(NULL)` in the function at `main+0xf7fce0`: an item whose text pointers at +0x18 and +0x20 are both null (confirmed from the object words in both crash dumps). Input `story_fix` (default on) makes the `cbz x0` at `main+0xf7fd0c` branch to the function's epilogue (`B4000080` -> `B40004A0`) through a pchtxt ExeFS patch (`DM_EXEFS_PATCHES`). Why the item has no text on iOS is not known.
