@@ -31,9 +31,9 @@ on:
         options: ['on', 'off']
         default: 'on'
       fps_cap:
-        description: Launcher FPS cap (the game's own 60 fps patch only covers 1.0.0 and 1.7.1)
+        description: Launcher FPS cap (the pinned engine offers Auto or 30; the game's own 60 fps patch covers 1.0.0 and 1.7.1)
         type: choice
-        options: ['auto', '30', '60']
+        options: ['auto', '30']
         default: '30'
       show_fps:
         description: Show the FPS counter
@@ -284,12 +284,12 @@ jobs:
         run: |
           import os
           from pathlib import Path
-          cap = {'auto': '0', '30': '30', '60': '60'}[os.environ['FPS_CAP']]
+          cap = {'auto': '0', '30': '30'}[os.environ['FPS_CAP']]
           table = Path('dm/games/settings.tsv')
           lines = table.read_text().splitlines(keepends=True)
           i, = [i for i, line in enumerate(lines) if line.startswith('DM_FPS\t')]
           fields = lines[i].split('\t')
-          if {opt.split('=', 1)[0] for opt in fields[2].split(',')} != {'0', '30', '60'}:
+          if {opt.split('=', 1)[0] for opt in fields[2].split(',')} != {'0', '30'}:
               raise ValueError('Unexpected FPS choices')
           fields[3] = cap
           lines[i] = '\t'.join(fields)
