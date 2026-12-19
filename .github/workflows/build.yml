@@ -148,6 +148,13 @@ jobs:
           ref: 9d12f4ef33edf96728ecefaee80c9db26f5c1e16
           path: engine
           persist-credentials: false
+      - name: Load Activation theme C
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          path: theme-source
+          sparse-checkout: .github/naruto-theme-c
+          persist-credentials: false
       - name: Apply the native controls and compile both iOS sources with the device SDK
         shell: bash
         run: |
@@ -156,6 +163,7 @@ jobs:
           "$RUNNER_TEMP/issuer-test/bin/pip" install cryptography
           NARUTO_ACTIVATION_SEED=ci-fixture-only-ci-fixture-only-ci-fixture "$RUNNER_TEMP/issuer-test/bin/python" tools/naruto/activation.py header engine/dm/ios/Sources/NarutoIssuer.h
           python3 tools/naruto/prepare.py engine
+          python3 "$GITHUB_WORKSPACE/theme-source/.github/naruto-theme-c/apply.py" engine/dm/ios/Sources/NarutoActivation.h
           python3 naruto-skin/tools/naruto/files_skin.py engine
           python3 integration/.github/ipa-v2/naruto.py configure engine
           python3 integration/.github/ipa-v2/test_naruto.py -v
@@ -223,6 +231,13 @@ jobs:
           path: naruto-config
           persist-credentials: false
           sparse-checkout: tools/naruto
+      - name: Load Activation theme C
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          path: theme-source
+          sparse-checkout: .github/naruto-theme-c
+          persist-credentials: false
       - name: Apply the tested controls and adaptive output to the game engine
         run: |
           set -euo pipefail
@@ -238,6 +253,7 @@ jobs:
           Path("dm/ios/Sources/NarutoIssuer.h").write_text(f'#define NR_PUBLIC_KEY @"{encoded}"\n')
           PY
           python3 naruto-config/tools/naruto/prepare.py .
+          python3 "$GITHUB_WORKSPACE/theme-source/.github/naruto-theme-c/apply.py" dm/ios/Sources/NarutoActivation.h
           python3 - <<'PY'
           import os
           from pathlib import Path
