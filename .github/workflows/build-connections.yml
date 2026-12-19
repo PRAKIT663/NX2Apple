@@ -31,9 +31,9 @@ on:
         options: ['on', 'off']
         default: 'on'
       fps_cap:
-        description: Launcher FPS cap at first start (Auto follows the game; a 30 fps cap runs this game in slow motion, so the launcher no longer offers it)
+        description: Launcher FPS cap at first start (Auto follows the game; the launcher row also offers 30, which can run this game in slow motion)
         type: choice
-        options: ['auto', '60']
+        options: ['auto', '30', '60']
         default: 'auto'
       resolution:
         description: Output resolution the launcher starts with (the launcher row can change it; native is the screen's own)
@@ -371,17 +371,16 @@ jobs:
         run: |
           import os
           from pathlib import Path
-          cap = {'auto': '0', '60': '60'}[os.environ['FPS_CAP']]
+          cap = {'auto': '0', '30': '30', '60': '60'}[os.environ['FPS_CAP']]
           table = Path('dm/games/settings.tsv')
           lines = table.read_text().splitlines(keepends=True)
           i, = [i for i, line in enumerate(lines) if line.startswith('DM_FPS\t')]
           fields = lines[i].split('\t')
-          options = fields[2].split(',')
-          if {opt.split('=', 1)[0] for opt in options} != {'0', '30', '60'}:
+          if {opt.split('=', 1)[0] for opt in fields[2].split(',')} != {'0', '30', '60'}:
               raise ValueError('Unexpected FPS choices')
           # A pinned 30 fps presents every second frame of a game whose logic runs once per presented frame: in battle the round timer
-          # advanced 12 s in 45 s of real time (about a quarter speed). Auto and 60 keep normal speed, so the row only offers those.
-          fields[2] = ','.join(opt for opt in options if opt.split('=', 1)[0] != '30')
+          # advanced 12 s in 45 s of real time. The row keeps 30 (asked for), and its text says so; Auto and 60 run at normal speed.
+          fields[7] = 'Auto และ 60 เล่นด้วยความเร็วปกติ ส่วน 30 อาจทำให้เกมช้าลง (สโลว์) ในด่านต่อสู้ ใช้เมื่อต้องการลดความร้อน'
           fields[3] = cap
           lines[i] = '\t'.join(fields)
           table.write_text(''.join(lines))
