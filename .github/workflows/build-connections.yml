@@ -624,7 +624,13 @@ jobs:
           set -e
           # Only stage names, never addresses or raw packer output, go to the public log.
           grep -a -i -E "game profile|provisional|Extracting|shaders ready|IPA created|Traceback|BuildError|No space left|not enough|undefined symbols|fatal error|DLC|image stays" "$RUNNER_TEMP/packer.log" | cut -c1-160 | head -60 || true
-          if [[ $code -ne 0 ]]; then echo "::error::Packer failed (exit $code). See the encrypted build log."; exit $code; fi
+          if [[ $code -ne 0 ]]; then
+            # The last lines say which stage stopped. Long hex strings (keys, hashes) and paths under the runner are masked.
+            echo "--- last packer lines ---"
+            tail -n 40 "$RUNNER_TEMP/packer.log" | tr -d '\r' | sed -E 's/[0-9A-Fa-f]{32,}/<hex>/g; s#/Users/runner/work/_temp#<tmp>#g' | cut -c1-220 || true
+            echo "::error::Packer failed (exit $code)."
+            exit $code
+          fi
           image="$(grep -a "image stays at" "$RUNNER_TEMP/packer.log" | tail -1 | sed 's/.*image stays at //' | tr -d '\r')"
           test -f "$image" || { echo "::error::The RomFS image was not found."; exit 1; }
           echo "$image" > "$RUNNER_TEMP/connections-romfs.path"
