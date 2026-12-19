@@ -114,6 +114,22 @@ jobs:
           path: naruto-menu
           persist-credentials: false
 
+      - name: Keep the GLSL capture list when the title is packed from a derived profile
+        if: ${{ !inputs.check_only }}
+        shell: python
+        run: |
+          # The EU title ID is not the registered profile's, so the packer derives a profile and leaves out gl_capture.tsv.
+          # Without it the packer plans no GL capture and the game's second (OpenGL) renderer, which draws the menu text, has no shaders.
+          # The list is keyed by the hash of each GLSL source, and a derived profile is only made for the same main build, so it stays valid.
+          from pathlib import Path
+          path = Path('scripts/build_ipa_from_nsp.py')
+          text = path.read_text()
+          old = "DERIVED_SKIP = DERIVED_SHADER_TABLES | {'game.tsv', 'vk_capture.tsv', 'gl_capture.tsv', 'patches.py'}"
+          new = "DERIVED_SKIP = DERIVED_SHADER_TABLES | {'game.tsv', 'vk_capture.tsv', 'patches.py'}"
+          if text.count(old) != 1:
+              raise SystemExit('Unexpected DERIVED_SKIP line in the packer')
+          path.write_text(text.replace(old, new))
+
       - name: Decode BC1-3 textures in the GL layer on GPUs without BC formats
         if: ${{ !inputs.check_only && inputs.gl_bc_fix }}
         shell: bash
