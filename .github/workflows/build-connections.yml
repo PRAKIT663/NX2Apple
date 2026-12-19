@@ -31,12 +31,12 @@ on:
         options: ['on', 'off']
         default: 'on'
       fps_cap:
-        description: Launcher FPS cap (Auto follows the game, 60 fps on this title)
+        description: Launcher FPS cap at first start (Auto follows the game; a 30 fps cap runs this game in slow motion, so the launcher no longer offers it)
         type: choice
-        options: ['auto', '30', '60']
+        options: ['auto', '60']
         default: 'auto'
       resolution:
-        description: Output height (native keeps what the build did before)
+        description: Output resolution the launcher starts with (the launcher row can change it; native is the screen's own)
         type: choice
         options: ['native', '540', '720', 'auto']
         default: 'native'
@@ -371,14 +371,40 @@ jobs:
         run: |
           import os
           from pathlib import Path
-          cap = {'auto': '0', '30': '30', '60': '60'}[os.environ['FPS_CAP']]
+          cap = {'auto': '0', '60': '60'}[os.environ['FPS_CAP']]
           table = Path('dm/games/settings.tsv')
           lines = table.read_text().splitlines(keepends=True)
           i, = [i for i, line in enumerate(lines) if line.startswith('DM_FPS\t')]
           fields = lines[i].split('\t')
-          if {opt.split('=', 1)[0] for opt in fields[2].split(',')} != {'0', '30', '60'}:
+          options = fields[2].split(',')
+          if {opt.split('=', 1)[0] for opt in options} != {'0', '30', '60'}:
               raise ValueError('Unexpected FPS choices')
+          # A pinned 30 fps presents every second frame of a game whose logic runs once per presented frame: in battle the round timer
+          # advanced 12 s in 45 s of real time (about a quarter speed). Auto and 60 keep normal speed, so the row only offers those.
+          fields[2] = ','.join(opt for opt in options if opt.split('=', 1)[0] != '30')
           fields[3] = cap
+          lines[i] = '\t'.join(fields)
+          table.write_text(''.join(lines))
+
+      - name: Let the launcher choose the output resolution (adds 1080p, default from the resolution input)
+        if: ${{ !inputs.check_only }}
+        env:
+          RESOLUTION: ${{ inputs.resolution }}
+        shell: python
+        run: |
+          import os
+          from pathlib import Path
+          table = Path('dm/games/settings.tsv')
+          lines = table.read_text().splitlines(keepends=True)
+          i, = [i for i, line in enumerate(lines) if line.startswith('DM_NARUTO_OUTPUT\t')]
+          fields = lines[i].split('\t')
+          options = fields[2].split(',')
+          values = [opt.split('=', 1)[0] for opt in options]
+          if values != ['0', '480', '540', '720', '-1']:
+              raise ValueError(f'Unexpected resolution choices: {values}')
+          options.insert(values.index('-1'), '1080=1080p')
+          fields[2] = ','.join(options)
+          fields[3] = {'native': '-1', '540': '540', '720': '720', 'auto': '0'}[os.environ['RESOLUTION']]
           lines[i] = '\t'.join(fields)
           table.write_text(''.join(lines))
 
@@ -644,7 +670,8 @@ jobs:
             case "$TEXTURES" in bc1) echo DM_NO_BC_ASTC=bc1;; rgba) echo DM_NO_BC_ASTC=0;; *) echo DM_NO_BC_ASTC=all;; esac
             if [[ "$LOW_MEMORY" == on ]]; then echo DM_NVN_UPLOAD_SRC_MB=32; fi
             # The Naruto output policy renders 540p (480p when hot) unless told otherwise; Connections keeps its native size by default.
-            case "$RESOLUTION" in native) echo DM_NARUTO_OUTPUT=-1;; 540) echo DM_NARUTO_OUTPUT=540;; 720) echo DM_NARUTO_OUTPUT=720;; esac
+            # The output resolution is not written here: a value in env.txt wins over the launcher row ("kept at -1 (env file)"), so it could not be changed.
+            # The resolution input sets the row's default instead (the step "Let the launcher choose the output resolution").
             both() { echo ";2d/$1;3d/$1"; }
             case "$TOUCH_LAYOUT" in
               fighter) echo "DM_TOUCH_LAYOUT=1$(both 'face:-2,-3/stick:1,-3')";;
