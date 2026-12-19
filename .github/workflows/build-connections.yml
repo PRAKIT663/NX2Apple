@@ -130,6 +130,43 @@ jobs:
               raise SystemExit('Unexpected DERIVED_SKIP line in the packer')
           path.write_text(text.replace(old, new))
 
+      - name: Let the Mac host skip NVN submissions on a GPU without Metal 4 (GL shader capture on the runner)
+        if: ${{ !inputs.check_only }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          # GitHub's Mac runners have a paravirtual GPU with no Metal 4. The engine then starts "classic only" for the GL and Vulkan layers
+          # and drops presents, but the NVN queue worker still encodes this game's NVN submissions and aborts in mtl_sub_begin
+          # ("failed to create a new MTL4CommandAllocator"), before the game builds its GLSL shaders. In that mode the worker now drops the
+          # NVN commands and presents too (the GL capture only needs the GL layer to run). A device with Metal 4 (every iPhone and Mac) never
+          # takes this path: g_classic stays 0, so the IPA's behaviour does not change.
+          from pathlib import Path
+
+          def patch(path, pairs):
+              p = Path(path)
+              text = p.read_text(encoding='utf-8')
+              for old, new in pairs:
+                  if text.count(old) != 1:
+                      raise SystemExit(f'{path}: expected one occurrence of: {old[:70]!r}, found {text.count(old)}')
+                  text = text.replace(old, new)
+              p.write_text(text, encoding='utf-8')
+
+          patch('dm/gfx/nvn/nvn_mtl.m', [(
+              "void *mtl_device_classic(void) {\n    atomic_store_explicit(&g_classic_ok, 1, memory_order_relaxed);\n    return mtl_device();\n}\n",
+              "void *mtl_device_classic(void) {\n    atomic_store_explicit(&g_classic_ok, 1, memory_order_relaxed);\n    return mtl_device();\n}\n"
+              "int mtl_is_classic(void) { return g_classic; }   // no Metal 4: the NVN queue worker drops its submissions and presents\n")])
+          patch('dm/gfx/nvn/nvn_queue.inc', [
+              ("static void *nq_worker(void *unused) {\n",
+               "int mtl_is_classic(void);\nstatic void *nq_worker(void *unused) {\n"),
+              ("        if(n->kind==NQ_COMMANDS || n->kind==NQ_PRESENT || wait_gl) {\n",
+               "        int classic_skip=(n->kind==NQ_COMMANDS || n->kind==NQ_PRESENT || wait_gl) && mtl_is_classic();\n"
+               "        if(classic_skip && n->kind==NQ_PRESENT) { void dm_vi_frame_ticket(uint64_t,uint64_t); dm_vi_frame_ticket(j->frame+1,0); }\n"
+               "        if(!classic_skip && (n->kind==NQ_COMMANDS || n->kind==NQ_PRESENT || wait_gl)) {\n")])
+          PY
+          git diff --stat -- dm || true
+          grep -n "mtl_is_classic" dm/gfx/nvn/nvn_mtl.m dm/gfx/nvn/nvn_queue.inc
+
       - name: Decode BC1-3 textures in the GL layer on GPUs without BC formats
         if: ${{ !inputs.check_only && inputs.gl_bc_fix }}
         shell: bash
