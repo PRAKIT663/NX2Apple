@@ -636,6 +636,15 @@ jobs:
               start=$(( cut_at > 45 ? cut_at - 45 : 1 ))
               sed -n "${start},$((cut_at - 1))p" "$RUNNER_TEMP/packer.log" | grep -a -v -E "^\[dm\]   0x|thread 0x|backtrace" | mask || true
             fi
+            glcap="$(find "$RUNNER_TEMP/GameFiles" -name gl_capture.log -path '*logs*' 2>/dev/null | head -1 || true)"
+            if [[ -n "$glcap" ]]; then
+              echo "--- gl_capture.log: first 40 lines, then abort/GPU lines ---"
+              grep -a -v -E "^\[dm\]   |thread 0x|backtrace" "$glcap" | head -n 40 | mask || true
+              echo "--- gl_capture.log: abort / Metal / GPU lines ---"
+              grep -a -i -E "abort|assert|metal|mtl|gpu|device|unsupported|feature|no (such|usable)|failed|cannot|not (found|supported)|fatal" "$glcap" | grep -a -v -E "thread 0x|backtrace|stack scan" | head -n 30 | mask || true
+              echo "--- host GPU ---"
+              system_profiler SPDisplaysDataType 2>/dev/null | head -n 15 || true
+            fi
             grep -a -i -E "\[gl\]|capture|SIGSEGV|SIGABRT|SIGBUS|exception|crash|fault|abort|panic|killed|timed out|watchdog|stalled|hang|out of memory|cannot|failed" "$RUNNER_TEMP/packer.log" | grep -a -v -E "thread 0x|backtrace|shader <" | tail -n 40 | mask || true
             echo "::error::Packer failed (exit $code)."
             exit $code
