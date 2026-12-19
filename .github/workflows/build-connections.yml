@@ -31,10 +31,20 @@ on:
         options: ['on', 'off']
         default: 'on'
       fps_cap:
-        description: Launcher FPS cap (the pinned engine offers Auto or 30; the game's own 60 fps patch covers 1.0.0 and 1.7.1)
+        description: Launcher FPS cap (Auto follows the game, 60 fps on this title)
         type: choice
-        options: ['auto', '30']
-        default: '30'
+        options: ['auto', '30', '60']
+        default: 'auto'
+      resolution:
+        description: Output height (native keeps what the build did before)
+        type: choice
+        options: ['native', '540', '720', 'auto']
+        default: 'native'
+      touch_layout:
+        description: Starting arrangement of the on-screen buttons (same presets as the Naruto build; the in-app editor overrides it)
+        type: choice
+        options: ['builtin', 'fighter', 'high', 'wide']
+        default: 'builtin'
       show_fps:
         description: Show the FPS counter
         type: boolean
@@ -60,7 +70,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  FPS_CAP: ${{ inputs.fps_cap || '30' }}
+  FPS_CAP: ${{ inputs.fps_cap || 'auto' }}
 
 jobs:
   build:
@@ -93,6 +103,15 @@ jobs:
         with:
           repository: mianmuhammadse/nxnative-nobc
           ref: 9d12f4ef33edf96728ecefaee80c9db26f5c1e16
+          persist-credentials: false
+
+      - name: Checkout the Naruto menu and frame-rate patches (pinned)
+        if: ${{ !inputs.check_only }}
+        uses: actions/checkout@v4
+        with:
+          ref: 3490002fa2bde11a8121f53eafa873c1ddfe89e3
+          sparse-checkout: tools/naruto
+          path: naruto-menu
           persist-credentials: false
 
       - name: Decode BC1-3 textures in the GL layer on GPUs without BC formats
@@ -279,17 +298,32 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install lz4 'capstone>=5,<6' fonttools backports.zstd gdown zbic pyzipper==0.3.6
 
+      - name: Add the Thai menu, frame-rate cap and touch editor (Naruto patches without the activation gate)
+        if: ${{ !inputs.check_only }}
+        shell: python
+        run: |
+          import os, runpy
+          from pathlib import Path
+          tool = Path(os.environ['GITHUB_WORKSPACE']) / 'naruto-menu/tools/naruto/prepare.py'
+          text = tool.read_text().split('# Compile the gate')[0]
+          assert 'NRActivate' not in text
+          ns = {'__file__': str(tool), '__name__': '__main__'}
+          import sys
+          sys.argv = [str(tool), os.getcwd()]
+          exec(compile(text, str(tool), 'exec'), ns)
+
       - name: Set launcher FPS cap independently of the counter
+        if: ${{ !inputs.check_only }}
         shell: python
         run: |
           import os
           from pathlib import Path
-          cap = {'auto': '0', '30': '30'}[os.environ['FPS_CAP']]
+          cap = {'auto': '0', '30': '30', '60': '60'}[os.environ['FPS_CAP']]
           table = Path('dm/games/settings.tsv')
           lines = table.read_text().splitlines(keepends=True)
           i, = [i for i, line in enumerate(lines) if line.startswith('DM_FPS\t')]
           fields = lines[i].split('\t')
-          if {opt.split('=', 1)[0] for opt in fields[2].split(',')} != {'0', '30'}:
+          if {opt.split('=', 1)[0] for opt in fields[2].split(',')} != {'0', '30', '60'}:
               raise ValueError('Unexpected FPS choices')
           fields[3] = cap
           lines[i] = '\t'.join(fields)
@@ -546,6 +580,8 @@ jobs:
           TEXTURES: ${{ inputs.textures }}
           LOW_MEMORY: ${{ inputs.low_memory_mode }}
           SHOW_FPS: ${{ inputs.show_fps }}
+          RESOLUTION: ${{ inputs.resolution }}
+          TOUCH_LAYOUT: ${{ inputs.touch_layout }}
         shell: bash
         run: |
           set -euo pipefail
@@ -554,6 +590,14 @@ jobs:
           {
             case "$TEXTURES" in bc1) echo DM_NO_BC_ASTC=bc1;; rgba) echo DM_NO_BC_ASTC=0;; *) echo DM_NO_BC_ASTC=all;; esac
             if [[ "$LOW_MEMORY" == on ]]; then echo DM_NVN_UPLOAD_SRC_MB=32; fi
+            # The Naruto output policy renders 540p (480p when hot) unless told otherwise; Connections keeps its native size by default.
+            case "$RESOLUTION" in native) echo DM_NARUTO_OUTPUT=-1;; 540) echo DM_NARUTO_OUTPUT=540;; 720) echo DM_NARUTO_OUTPUT=720;; esac
+            both() { echo ";2d/$1;3d/$1"; }
+            case "$TOUCH_LAYOUT" in
+              fighter) echo "DM_TOUCH_LAYOUT=1$(both 'face:-2,-3/stick:1,-3')";;
+              high) echo "DM_TOUCH_LAYOUT=1$(both 'face:0,-4/stick:0,-4')";;
+              wide) echo "DM_TOUCH_LAYOUT=1$(both 'face:3,0/stick:-3,0')";;
+            esac
           } > "$RUNNER_TEMP/connections.env"
           flag=--no-show-fps; if [[ "$SHOW_FPS" == true ]]; then flag=--show-fps; fi
           set +e
