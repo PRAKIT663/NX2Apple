@@ -628,6 +628,15 @@ jobs:
             # The last lines say which stage stopped. Long hex strings (keys, hashes) and paths under the runner are masked.
             echo "--- last packer lines ---"
             tail -n 40 "$RUNNER_TEMP/packer.log" | tr -d '\r' | sed -E 's/[0-9A-Fa-f]{32,}/<hex>/g; s#/Users/runner/work/_temp#<tmp>#g' | cut -c1-220 || true
+            # The tail may be a host thread dump. Show what came right before it and the error-like lines, without thread or stack lines.
+            echo "--- before the dump / error lines ---"
+            mask() { tr -d '\r' | sed -E 's/[0-9A-Fa-f]{32,}/<hex>/g; s#/Users/runner/work/_temp#<tmp>#g' | cut -c1-220; }
+            cut_at="$(grep -a -n -E "stack scan|address space:|handle table use" "$RUNNER_TEMP/packer.log" | head -1 | cut -d: -f1 || true)"
+            if [[ -n "$cut_at" && "$cut_at" -gt 1 ]]; then
+              start=$(( cut_at > 45 ? cut_at - 45 : 1 ))
+              sed -n "${start},$((cut_at - 1))p" "$RUNNER_TEMP/packer.log" | grep -a -v -E "^\[dm\]   0x|thread 0x|backtrace" | mask || true
+            fi
+            grep -a -i -E "\[gl\]|capture|SIGSEGV|SIGABRT|SIGBUS|exception|crash|fault|abort|panic|killed|timed out|watchdog|stalled|hang|out of memory|cannot|failed" "$RUNNER_TEMP/packer.log" | grep -a -v -E "thread 0x|backtrace|shader <" | tail -n 40 | mask || true
             echo "::error::Packer failed (exit $code)."
             exit $code
           fi
