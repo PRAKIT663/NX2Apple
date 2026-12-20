@@ -726,7 +726,7 @@ jobs:
           PY
 
       - name: Checkout Thai overlay only
-        if: ${{ !inputs.check_only }}
+        if: ${{ !inputs.check_only && env.DETECTED_TITLE_ID != '01005A20190A6000' }}
         uses: actions/checkout@v4
         with:
           ref: ${{ github.sha }}
@@ -734,10 +734,22 @@ jobs:
           sparse-checkout: ThaiOverlay
           persist-credentials: false
       - name: Add optional Thai overlay to iOS Sources
-        if: ${{ !inputs.check_only }}
+        if: ${{ !inputs.check_only && env.DETECTED_TITLE_ID != '01005A20190A6000' }}
         run: |
           python3 connections-translation/ThaiOverlay/integrate.py engine .
           xcrun --sdk iphoneos swiftc -sdk "$(xcrun --sdk iphoneos --show-sdk-path)" -target arm64-apple-ios26.0 -swift-version 5 -typecheck dm/ios/Sources/ThaiOverlay.swift dm/ios/Sources/THLexicon.swift
+
+      - name: Checkout Connections native language reader
+        if: ${{ !inputs.check_only && env.DETECTED_TITLE_ID == '01005A20190A6000' }}
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          path: connections-language-src
+          sparse-checkout: ThaiNative
+          persist-credentials: false
+      - name: Install language reader only
+        if: ${{ !inputs.check_only && env.DETECTED_TITLE_ID == '01005A20190A6000' }}
+        run: python3 connections-language-src/ThaiNative/install.py engine .
 
       - name: Build the IPA (RomFS kept separate, DLC packed from the folder)
         if: ${{ !inputs.check_only }}
