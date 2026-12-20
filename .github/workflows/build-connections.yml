@@ -38,7 +38,7 @@ on:
       resolution:
         description: Output resolution the launcher starts with (the launcher row can change it; native is the screen's own)
         type: choice
-        options: ['native', '480', '540', '720', 'auto']
+        options: ['native', '360', '432', '480', '540', '720', 'auto']
         default: '480'
       touch_layout:
         description: Starting arrangement of the on-screen buttons (same presets as the Naruto build; the in-app editor overrides it)
@@ -473,8 +473,10 @@ jobs:
           if values != ['0', '480', '540', '720', '-1']:
               raise ValueError(f'Unexpected resolution choices: {values}')
           options.insert(values.index('-1'), '1080=1080p')
+          options.insert(values.index('480'), '432=432p')
+          options.insert(values.index('480'), '360=360p')
           fields[2] = ','.join(options)
-          fields[3] = {'native': '-1', '480': '480', '540': '540', '720': '720', 'auto': '0'}[os.environ['RESOLUTION']]
+          fields[3] = {'native': '-1', '360': '360', '432': '432', '480': '480', '540': '540', '720': '720', 'auto': '0'}[os.environ['RESOLUTION']]
           lines[i] = '\t'.join(fields)
           table.write_text(''.join(lines))
 
