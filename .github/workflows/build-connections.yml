@@ -49,6 +49,10 @@ on:
         description: Ask for the activation code at start (the same gate, issuer and code system as the Naruto Storm 4 build, Thai theme C)
         type: boolean
         default: true
+      present_link_test:
+        description: "Experiment: keep the 60 Hz display link when the launcher pins 30 fps (DM_PRESENT_LINK=1); may or may not fix the slow motion"
+        type: boolean
+        default: false
       show_fps:
         description: Show the FPS counter
         type: boolean
@@ -722,6 +726,7 @@ jobs:
         env:
           TEXTURES: ${{ inputs.textures }}
           LOW_MEMORY: ${{ inputs.low_memory_mode }}
+          PRESENT_LINK_TEST: ${{ inputs.present_link_test }}
           SHOW_FPS: ${{ inputs.show_fps }}
           RESOLUTION: ${{ inputs.resolution }}
           TOUCH_LAYOUT: ${{ inputs.touch_layout }}
@@ -733,6 +738,7 @@ jobs:
           {
             case "$TEXTURES" in bc1) echo DM_NO_BC_ASTC=bc1;; rgba) echo DM_NO_BC_ASTC=0;; *) echo DM_NO_BC_ASTC=all;; esac
             if [[ "$LOW_MEMORY" == on ]]; then echo DM_NVN_UPLOAD_SRC_MB=32; fi
+            if [[ "$PRESENT_LINK_TEST" == true ]]; then echo DM_PRESENT_LINK=1; fi
             # The Naruto output policy renders 540p (480p when hot) unless told otherwise; Connections keeps its native size by default.
             # The output resolution is not written here: a value in env.txt wins over the launcher row ("kept at -1 (env file)"), so it could not be changed.
             # The resolution input sets the row's default instead (the step "Let the launcher choose the output resolution").
