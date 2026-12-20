@@ -50,9 +50,9 @@ on:
         type: boolean
         default: true
       present_link_test:
-        description: "Experiment: keep the 60 Hz display link when the launcher pins 30 fps (DM_PRESENT_LINK=1); may or may not fix the slow motion"
+        description: "Keep the 60 Hz display link (DM_PRESENT_LINK=1): the 30 fps pin then no longer slows the game, which runs real 60 fps frames"
         type: boolean
-        default: false
+        default: true
       show_fps:
         description: Show the FPS counter
         type: boolean
@@ -436,6 +436,8 @@ jobs:
 
       - name: Set launcher FPS cap independently of the counter
         if: ${{ !inputs.check_only }}
+        env:
+          PRESENT_LINK: ${{ inputs.present_link_test }}
         shell: python
         run: |
           import os
@@ -449,7 +451,7 @@ jobs:
               raise ValueError('Unexpected FPS choices')
           # A pinned 30 fps presents every second frame of a game whose logic runs once per presented frame: in battle the round timer
           # advanced 12 s in 45 s of real time. The row keeps 30 (asked for), and its text says so; Auto and 60 run at normal speed.
-          fields[7] = 'Auto และ 60 เล่นด้วยความเร็วปกติ ส่วน 30 อาจทำให้เกมช้าลง (สโลว์) ในด่านต่อสู้ ใช้เมื่อต้องการลดความร้อน'
+          fields[7] = 'ทุกตัวเลือกเล่นด้วยความเร็วปกติ (เฟรมจริง ไม่ใช้เฟรมเจน) ตัว 30 ไม่ได้ลดเหลือ 30 เฟรม ถ้าร้อนให้ลดความละเอียดแทน' if os.environ.get('PRESENT_LINK') == 'true' else 'Auto และ 60 เล่นด้วยความเร็วปกติ ส่วน 30 อาจทำให้เกมช้าลง (สโลว์) ในด่านต่อสู้ ใช้เมื่อต้องการลดความร้อน'
           fields[3] = cap
           lines[i] = '\t'.join(fields)
           table.write_text(''.join(lines))
