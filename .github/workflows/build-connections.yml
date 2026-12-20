@@ -38,8 +38,8 @@ on:
       resolution:
         description: Output resolution the launcher starts with (the launcher row can change it; native is the screen's own)
         type: choice
-        options: ['native', '540', '720', 'auto']
-        default: 'native'
+        options: ['native', '480', '540', '720', 'auto']
+        default: '480'
       touch_layout:
         description: Starting arrangement of the on-screen buttons (same presets as the Naruto build; the in-app editor overrides it)
         type: choice
@@ -456,26 +456,6 @@ jobs:
           lines[i] = '\t'.join(fields)
           table.write_text(''.join(lines))
 
-      - name: Add a launcher row for the display link (60 Hz real frames, or no display link)
-        if: ${{ !inputs.check_only }}
-        env:
-          PRESENT_LINK: ${{ inputs.present_link_test }}
-        shell: python
-        run: |
-          import os
-          from pathlib import Path
-          table = Path('dm/games/settings.tsv')
-          lines = table.read_text().splitlines(keepends=True)
-          if any(line.startswith('DM_PRESENT_LINK\t') for line in lines):
-              raise ValueError('The launcher already has a DM_PRESENT_LINK row')
-          i, = [i for i, line in enumerate(lines) if line.startswith('DM_FPS\t')]
-          default = '1' if os.environ['PRESENT_LINK'] == 'true' else '0'
-          # The launcher always sets the variable, so a 30 Hz display link (what the engine picks when it is unset) cannot be chosen here.
-          row = '\t'.join(['DM_PRESENT_LINK', 'choice', '1=60 Hz (เฟรมจริง ความเร็วปกติ),0=ไม่ใช้ลิงก์จอ (ทดลอง)', default, 'always', 'Game',
-                          'ลิงก์จอ', 'เลือก 60 Hz ให้เกมวิ่งเฟรมจริงที่ความเร็วปกติ (ตัว 30 fps จะไม่ลดเหลือ 30) ส่วน "ไม่ใช้ลิงก์จอ" เป็นโหมดทดลอง ยังไม่ทราบผลกับความเร็วเกม', 'level=basic']) + '\n'
-          lines.insert(i + 1, row)
-          table.write_text(''.join(lines))
-
       - name: Let the launcher choose the output resolution (adds 1080p, default from the resolution input)
         if: ${{ !inputs.check_only }}
         env:
@@ -494,7 +474,7 @@ jobs:
               raise ValueError(f'Unexpected resolution choices: {values}')
           options.insert(values.index('-1'), '1080=1080p')
           fields[2] = ','.join(options)
-          fields[3] = {'native': '-1', '540': '540', '720': '720', 'auto': '0'}[os.environ['RESOLUTION']]
+          fields[3] = {'native': '-1', '480': '480', '540': '540', '720': '720', 'auto': '0'}[os.environ['RESOLUTION']]
           lines[i] = '\t'.join(fields)
           table.write_text(''.join(lines))
 
@@ -760,7 +740,8 @@ jobs:
           {
             case "$TEXTURES" in bc1) echo DM_NO_BC_ASTC=bc1;; rgba) echo DM_NO_BC_ASTC=0;; *) echo DM_NO_BC_ASTC=all;; esac
             if [[ "$LOW_MEMORY" == on ]]; then echo DM_NVN_UPLOAD_SRC_MB=32; fi
-            # DM_PRESENT_LINK is a launcher row (an env.txt value would override it), see the step that adds the row.
+            # 60 Hz display link: the 30 fps pin then runs real 60 fps frames at normal speed (the no-link mode stutters, see the log of run 28).
+            if [[ "$PRESENT_LINK_TEST" == true ]]; then echo DM_PRESENT_LINK=1; fi
             # The Naruto output policy renders 540p (480p when hot) unless told otherwise; Connections keeps its native size by default.
             # The output resolution is not written here: a value in env.txt wins over the launcher row ("kept at -1 (env file)"), so it could not be changed.
             # The resolution input sets the row's default instead (the step "Let the launcher choose the output resolution").
