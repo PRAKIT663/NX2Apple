@@ -797,9 +797,10 @@ jobs:
         if: ${{ !inputs.check_only }}
         env:
           WITH_DLC: ${{ inputs.include_dlc && 'true' || 'false' }}
+          ACTIVATION: ${{ inputs.activation }}
         shell: python
         run: |
-          import os, re, zipfile
+          import os, plistlib, re, zipfile
           from pathlib import Path
           with zipfile.ZipFile(Path(os.environ["RUNNER_TEMP"]) / "NxNative.ipa") as z:
               names = z.namelist()
@@ -815,6 +816,15 @@ jobs:
                   raise SystemExit("DLC was requested but the IPA holds none")
               if os.environ["WITH_DLC"] != "true" and dlc:
                   raise SystemExit("The IPA holds DLC that was not requested")
+              exe = plistlib.loads(z.read(info))["CFBundleExecutable"]
+              binary = z.read(prefix + exe)
+              key_header = Path("dm/ios/Sources/NarutoIssuer.h")
+              has_gate = key_header.exists() and key_header.read_text().split('"')[1].encode() in binary and b"SecKeyVerifySignature" in binary
+              print(f"activation gate in the executable: {has_gate}")
+              if os.environ["ACTIVATION"] == "true" and not has_gate:
+                  raise SystemExit("Activation was requested but the packaged executable does not hold the gate")
+              if os.environ["ACTIVATION"] != "true" and has_gate:
+                  raise SystemExit("The packaged executable holds the activation gate although it was not requested")
 
       - name: Free disk for the encrypted RomFS ZIP (drop the packages and the extra work folders)
         if: ${{ !inputs.check_only }}
