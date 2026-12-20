@@ -50,9 +50,9 @@ on:
         type: boolean
         default: true
       present_link_test:
-        description: "Keep the 60 Hz display link (DM_PRESENT_LINK=1): the 30 fps pin then no longer slows the game, which runs real 60 fps frames"
+        description: "Experiment: write DM_PRESENT_LINK=1 so the 30 fps pin runs real 60 fps frames; leave off for the engine's own pacing (as in the first smooth builds)"
         type: boolean
-        default: true
+        default: false
       show_fps:
         description: Show the FPS counter
         type: boolean
