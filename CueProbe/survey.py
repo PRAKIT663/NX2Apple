@@ -173,6 +173,19 @@ with open(img_path, 'rb') as f:
             except Exception as ex:  # report the structure we could not read; the build itself is not affected
                 print(f'    ACB read failed: {type(ex).__name__}: {ex}')
 print(f'cue map rows: {len(rows_out)}; unresolved: {dict(unresolved)}')
+# Text files (the other route: translate the game's own message files). Names, sizes, compression and magic only.
+print('--- message files ---')
+for p, (d, a, b) in sorted(idx.items()):
+    if not d and 'message' in p.lower(): print(f'  romfs {p} size={b}')
+with open(img_path, 'rb') as f:
+    for cpk in sorted(p for p, (d, _, _) in idx.items() if not d and p.lower().endswith('.cpk')):
+        _, base, size = idx[cpk]
+        try: files = cpk_files(f, base, size) or []
+        except Exception as ex: print(f'  {cpk}: TOC not read ({type(ex).__name__})'); continue
+        for path, off, fsz, xsz, _ in files:
+            if 'message' not in path.lower(): continue
+            f.seek(base + off); magic = f.read(4)
+            print(f'  {cpk} :: {path} size={fsz} extract={xsz} {"compressed" if xsz != fsz else "stored"} magic={magic!r}')
 with open(out / 'cue_map.tsv', 'w', encoding='utf8') as w:
     w.write('bank\tlanguage\tcpk\tcueId\tcueName\tstart\tend\n')
     for r in rows_out: w.write('\t'.join(map(str, r)) + '\n')
