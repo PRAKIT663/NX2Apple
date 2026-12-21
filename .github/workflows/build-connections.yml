@@ -751,6 +751,18 @@ jobs:
         if: ${{ !inputs.check_only && env.DETECTED_TITLE_ID == '01005A20190A6000' }}
         run: python3 connections-language-src/ThaiNative/install.py engine .
 
+      - name: Checkout CueProbe (voice file probe, phase 0)
+        if: ${{ !inputs.check_only && env.DETECTED_TITLE_ID == '01005A20190A6000' }}
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          path: cue-probe-src
+          sparse-checkout: CueProbe
+          persist-credentials: false
+      - name: Install CueProbe (records sound.cpk reads to Documents/ThaiLanguage)
+        if: ${{ !inputs.check_only && env.DETECTED_TITLE_ID == '01005A20190A6000' }}
+        run: python3 cue-probe-src/CueProbe/install.py engine .
+
       - name: Build the IPA (RomFS kept separate, DLC packed from the folder)
         if: ${{ !inputs.check_only }}
         env:
@@ -818,6 +830,21 @@ jobs:
           test -f "$image" || { echo "::error::The RomFS image was not found."; exit 1; }
           echo "$image" > "$RUNNER_TEMP/connections-romfs.path"
           ls -l "$RUNNER_TEMP/NxNative.ipa" | awk '{print "IPA bytes:", $5}'
+
+      - name: Voice survey (sound.cpk table of contents, ACB cue tables; names and offsets only)
+        if: ${{ !inputs.check_only && env.DETECTED_TITLE_ID == '01005A20190A6000' }}
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          python3 cue-probe-src/CueProbe/survey.py "$(cat "$RUNNER_TEMP/connections-romfs.path")" dm/tools "$RUNNER_TEMP/cue-survey" 2>&1 | cut -c1-240
+      - name: Keep the cue map (bank, cue id, byte range in sound.cpk)
+        if: ${{ !inputs.check_only && env.DETECTED_TITLE_ID == '01005A20190A6000' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: cue-map
+          path: ${{ runner.temp }}/cue-survey/cue_map.tsv
+          retention-days: 7
 
       - name: Verify the IPA (shaders inside, RomFS outside, DLC as asked)
         if: ${{ !inputs.check_only }}
