@@ -1,0 +1,34 @@
+# Measures whether the runner has room to build EA SPORTS FC 27 (31.8 GB of RomFS).
+# Uses no game files and no secrets. It only removes preinstalled tools from this run's own throwaway VM.
+name: FC 27 runner probe
+on:
+  push:
+    branches: [fc27-probe]
+permissions: {}
+jobs:
+  probe:
+    runs-on: xcode-27
+    timeout-minutes: 25
+    steps:
+      - name: Memory, cores, disk before and after removing unused tools
+        run: |
+          set -uo pipefail
+          free_gb() { df -k /System/Volumes/Data | awk 'NR==2 {printf "%.1f", $4/1048576}'; }
+          echo "RAM GB: $(( $(sysctl -n hw.memsize) / 1073741824 ))  cores: $(sysctl -n hw.ncpu)"
+          sw_vers | tr '\n' ' '; echo; xcode-select -p
+          df -h
+          echo "FREE start: $(free_gb) GiB"
+          ls -d /Applications/Xcode*.app
+          xcrun simctl runtime list 2>/dev/null | head -20
+          keep="$(cd "$(xcode-select -p)/../.." && pwd -P)"
+          for x in /Applications/Xcode*.app; do
+            [ -L "$x" ] && continue
+            [ "$(cd "$x" && pwd -P)" = "$keep" ] || sudo rm -rf "$x"
+          done
+          echo "FREE after other Xcodes: $(free_gb) GiB"
+          xcrun simctl runtime delete all 2>/dev/null; sleep 45
+          echo "FREE after simulator runtimes: $(free_gb) GiB"
+          sudo rm -rf "$HOME/Library/Android" /usr/local/share/dotnet "$HOME/.dotnet" "$HOME/hostedtoolcache/CodeQL" "$HOME/.rustup" "$HOME/.cargo" /Library/Developer/CoreSimulator/Caches
+          echo "FREE after Android, .NET, CodeQL, Rust: $(free_gb) GiB"
+          xcrun --sdk iphoneos --show-sdk-version && echo "iOS SDK still present"
+          xcrun -f metal && echo "metal tool still present"
