@@ -1,0 +1,72 @@
+name: Dragon Ball Slim IPA - activation identity only
+on:
+  push:
+    branches: ['build/db-ipa-only-identity-2076']
+    paths: ['.github/workflows/dragon-ball-ipa-identity.yml']
+permissions:
+  contents: read
+jobs:
+  activation:
+    runs-on: macos-15
+    timeout-minutes: 10
+    steps:
+      - name: Compile only the device identity component for private IPA assembly
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > Identity.m <<'OBJC'
+          #import <Foundation/Foundation.h>
+          #import <Security/Security.h>
+          
+          // Preserve only the existing installation identity. The application still
+          // performs its own /check and /redeem; this is not an approval receipt.
+          static void persistInstallation(void) {
+              NSFileManager *fm = NSFileManager.defaultManager;
+              NSURL *root = [fm URLsForDirectory:NSApplicationSupportDirectory inDomains:NSUserDomainMask].firstObject;
+              NSURL *dir = [root URLByAppendingPathComponent:@"Activation" isDirectory:YES];
+              if (!dir || ![fm createDirectoryAtURL:dir withIntermediateDirectories:YES attributes:nil error:nil]) return;
+              if (![dir setResourceValue:@YES forKey:NSURLIsExcludedFromBackupKey error:nil]) return;
+              NSURL *file = [dir URLByAppendingPathComponent:@"installation"];
+              NSError *err = nil;
+              NSData *local = [NSData dataWithContentsOfURL:file options:0 error:&err];
+              if (local && local.length != 32) return;
+              if (!local && !([err.domain isEqualToString:NSCocoaErrorDomain] && err.code == NSFileReadNoSuchFileError)) return;
+              NSDictionary *key = @{(__bridge id)kSecClass:(__bridge id)kSecClassGenericPassword,
+                  (__bridge id)kSecAttrService:@"org.nxnative.010035f022078000.installation.v1",
+                  (__bridge id)kSecAttrAccount:@"installation",
+                  (__bridge id)kSecAttrSynchronizable:@NO};
+              NSMutableDictionary *query = key.mutableCopy;
+              query[(__bridge id)kSecReturnData] = @YES;
+              CFTypeRef ref = NULL;
+              OSStatus rc = SecItemCopyMatching((__bridge CFDictionaryRef)query,&ref);
+              NSData *saved = CFBridgingRelease(ref);
+              if (rc == errSecSuccess) {
+                  if (!local && saved.length == 32)
+                      [saved writeToURL:file options:NSDataWritingWithoutOverwriting error:nil];
+                  return;
+              }
+              if (rc != errSecItemNotFound) return;
+              if (!local) {
+                  uint8_t bytes[32];
+                  if (SecRandomCopyBytes(kSecRandomDefault,sizeof bytes,bytes) != errSecSuccess) return;
+                  local = [NSData dataWithBytes:bytes length:sizeof bytes];
+                  if (![local writeToURL:file options:NSDataWritingWithoutOverwriting error:nil]) return;
+              }
+              NSMutableDictionary *item = key.mutableCopy;
+              item[(__bridge id)kSecValueData] = local;
+              item[(__bridge id)kSecAttrAccessible] = (__bridge id)kSecAttrAccessibleWhenUnlockedThisDeviceOnly;
+              if (SecItemAdd((__bridge CFDictionaryRef)item,NULL) != errSecSuccess)
+                  NSLog(@"Activation: device-only storage unavailable; existing verification unchanged.");
+          }
+          __attribute__((constructor)) static void DBInstallationStart(void) {
+              @autoreleasepool { persistInstallation(); }
+          }
+          OBJC
+          xcrun --sdk iphoneos clang -target arm64-apple-ios18.0 -isysroot "$(xcrun --sdk iphoneos --show-sdk-path)" -fobjc-arc -Os -dynamiclib -framework Foundation -framework Security -install_name @executable_path/Frameworks/DBIdentity.dylib -o DBIdentity.dylib Identity.m
+          xcrun otool -L DBIdentity.dylib
+          shasum -a 256 DBIdentity.dylib
+          python3 - <<'PY'
+          import base64,zlib,pathlib
+          blob = pathlib.Path('DBIdentity.dylib').read_bytes()
+          print("DBIDENTITY_ZLIB=" + base64.b64encode(zlib.compress(blob,9)).decode())
+          PY
