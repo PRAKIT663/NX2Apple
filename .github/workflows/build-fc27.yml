@@ -91,7 +91,7 @@ jobs:
           export DEVELOPER_DIR="$xcode/Contents/Developer"
           xcodebuild -version
           sdk="$(xcrun --sdk iphoneos --show-sdk-path)"
-          flags=(-target arm64-apple-ios26.0 -isysroot "$sdk" -fobjc-arc -fmodules -Idm/host/tests/memory_profile -Idm/ios/Sources -Idm/host)
+          flags=(-target arm64-apple-ios26.0 -isysroot "$sdk" -fobjc-arc -fmodules -Idm/host/tests/memory_profile -Idm/ios/Sources -Idm/host '-DDM_GAME_ROMFS_MARKER="x"')
           for source in DmGamepad front_ios main; do
             xcrun --sdk iphoneos clang "${flags[@]}" -c "dm/ios/Sources/$source.m" -o "$RUNNER_TEMP/$source.o"
           done
