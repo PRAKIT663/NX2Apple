@@ -108,7 +108,9 @@ edit(launcher,
             GameIcon(art: appIcon().map { Image(uiImage: $0) }, side: size)
 """, """        VStack(alignment: .leading, spacing: 6) {
 """),
-     (".font(.system(.title, design: .rounded).weight(.bold)).multilineTextAlignment(.center).lineLimit(3)", ".font(.system(size: 30, weight: .black)).foregroundStyle(.white).lineLimit(2)"),
+     ("""            Text((info("CFBundleDisplayName") as? String) ?? "Game")
+                .font(.system(.title, design: .rounded).weight(.bold)).multilineTextAlignment(.center).lineLimit(3)
+            Text(([Self.publisher] + [""", """            Text(([info("CFBundleDisplayName") as? String] + ["""),   # the cover carries the big 27
      ('Label("เริ่มเกม", systemImage: "play.fill").font(.system(.title3, design: .rounded).weight(.semibold)).frame(maxWidth: 220)', 'Label("เริ่มเกม", systemImage: "play.fill")'),
      ("        if #available(iOS 26.0, *) { button.buttonStyle(.glassProminent) } else { button.buttonStyle(.borderedProminent) }", "        button.buttonStyle(FCPlayStyle()).padding(.top, 6)"),
      ("""            VStack(spacing: 12) {
@@ -117,7 +119,10 @@ edit(launcher,
                 Text("ภาพและการตั้งค่า").font(.title3.weight(.bold)).foregroundStyle(.white).padding(.horizontal, 4)
                 Box {
                     ForEach(m.settings.filter { $0.basic && m.visible($0) })"""))
-s = launcher.read_text(encoding="utf-8")
+s = launcher.read_text(encoding="utf-8")   # Play first, the version under it
+m = re.search(r"(            Text\(\(\[info\(\"CFBundleDisplayName.*?lineLimit\(1\)\n)(            playButton\n)", s, re.S)
+if not m: raise SystemExit("launcher: version line not found")
+s = s[:m.start()] + m[2] + m[1] + s[m.end():]
 a = s.index("    private func appIcon() -> UIImage? {"); z = s.index("\n}\n", a)
 launcher.write_text(s[:a].rstrip() + s[z:], encoding="utf-8")   # the cover replaced the icon tile
 rows = src / "LauncherRow.swift"
