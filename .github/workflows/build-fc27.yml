@@ -92,9 +92,10 @@ jobs:
           xcodebuild -version
           sdk="$(xcrun --sdk iphoneos --show-sdk-path)"
           flags=(-target arm64-apple-ios26.0 -isysroot "$sdk" -fobjc-arc -fmodules -Idm/host/tests/memory_profile -Idm/ios/Sources -Idm/host)
-          for source in DmGamepad front_ios; do
+          for source in DmGamepad front_ios main; do
             xcrun --sdk iphoneos clang "${flags[@]}" -c "dm/ios/Sources/$source.m" -o "$RUNNER_TEMP/$source.o"
           done
+          xcrun --sdk iphoneos clang "${flags[@]}" -c dm/host/crash.c -o "$RUNNER_TEMP/crash.o"
           xcrun --sdk iphoneos swiftc -sdk "$sdk" -target arm64-apple-ios26.0 -swift-version 5 -typecheck \
             -import-objc-header dm/ios/Sources/DmIOS-Bridging-Header.h -Xcc -Idm/ios/Sources -Xcc -Idm/host -Xcc -Idm/host/tests/memory_profile dm/ios/Sources/*.swift
 

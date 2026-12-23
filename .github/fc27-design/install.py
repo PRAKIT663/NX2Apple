@@ -153,4 +153,62 @@ change("DM_METAL_HUD", default="0")
 change("DM_NVN_PREFETCH", default="0")   # the engine's own default on iOS: loading every shader early takes memory for good (#3561)
 i, f = row("DM_FPS"); del lines[i]        # a second frame-rate row; the game's own rate is the one above
 table.write_text("".join(lines), encoding="utf-8")
+
+# ---- 5. Black box: the app went away at Play with nothing in log.txt. The host's crash handler prints through stdio and leaves with _exit, so a second
+# fault while it prints loses everything. One plain write() comes first now, exit() leaves a line too, and each step after Play is logged.
+crash = engine / "dm/host/crash.c"
+edit(crash,
+     ("static void on_crash(int sig, siginfo_t *si, void *uc_) {\n    ucontext_t *uc = uc_;\n", """extern const struct mach_header *_dyld_get_image_header(uint32_t);
+static void bb_write(const char *b, int n, size_t cap) { if (n > 0 && write(2, b, (size_t)n < cap ? (size_t)n : cap - 1) < 0) {} }
+static void bb_frames(uint64_t fp) {   // return addresses in the app itself as main+offset; read with vm_read_overwrite, which cannot fault
+    uint64_t base = (uint64_t)(uintptr_t)_dyld_get_image_header(0);
+    for (int i = 0; i < 24 && fp && !(fp & 7); i++) {
+        uint64_t next = 0, ra = 0; char b[96];
+        if (!crash_read_u64(fp, 0, &next) || !crash_read_u64(fp, 8, &ra)) break;
+        ra &= 0x7fffffffffull;
+        bb_write(b, snprintf(b, sizeof b, "[box]   ra=%#llx main%+lld\\n", (unsigned long long)ra, (long long)(ra - base)), sizeof b);
+        if (next <= fp) break;
+        fp = next;
+    }
+}
+static void bb_exit(void) { char b[64]; bb_write(b, snprintf(b, sizeof b, "\\n[box] exit() called\\n"), sizeof b); bb_frames((uint64_t)(uintptr_t)__builtin_frame_address(0)); }
+static void on_crash(int sig, siginfo_t *si, void *uc_) {
+    ucontext_t *uc = uc_;
+"""),
+     ("    crash_gate(sig);\n    dm_session_events_end_crash_sig(sig);\n", """    {
+        static _Atomic int n; char b[256]; uint64_t base = (uint64_t)(uintptr_t)_dyld_get_image_header(0);
+        uint64_t pc = uc->uc_mcontext->__ss.__pc & 0x7fffffffffull, lr = uc->uc_mcontext->__ss.__lr & 0x7fffffffffull;
+        if (atomic_fetch_add(&n, 1) < 4) {
+            bb_write(b, snprintf(b, sizeof b, "\\n[box] signal %d code %d addr %#llx pc %#llx main%+lld lr %#llx main%+lld main thread %d\\n", sig, si->si_code, (unsigned long long)(uintptr_t)si->si_addr,
+                                 (unsigned long long)pc, (long long)(pc - base), (unsigned long long)lr, (long long)(lr - base), pthread_main_np()), sizeof b);
+            bb_frames(uc->uc_mcontext->__ss.__fp);
+        }
+    }
+    crash_gate(sig);
+    dm_session_events_end_crash_sig(sig);
+"""),
+     ("void crash_install(void) {\n", "void crash_install(void) {\n    atexit(bb_exit);\n"))
+edit(launcher,
+     ("    private func start() {\n", '    private func start() {\n        fputs("[box] play pressed\\n", stderr)\n'),
+     ("    private func go(_ choice: String?) {\n        asking = nil\n        AccountUsers.applyToEnv()\n",
+      '    private func go(_ choice: String?) {\n        fputs("[box] go\\n", stderr)\n        asking = nil\n        AccountUsers.applyToEnv()\n        fputs("[box] user set\\n", stderr)\n'),
+     ("        guard let h = host else { return }\n        model.apply()\n        LanPlay.finish()\n        host = nil\n        h.dismiss(animated: false) { done() }\n",
+      '        guard let h = host else { fputs("[box] no launcher to close\\n", stderr); return }\n        model.apply()\n        fputs("[box] settings applied\\n", stderr)\n        LanPlay.finish()\n        host = nil\n        h.dismiss(animated: false) { fputs("[box] launcher closed\\n", stderr); done() }\n'))
+edit(src / "front_ios.m",
+     ("- (void)startGame {\n    if (self.game) return;\n", '- (void)startGame {\n    if (self.game) return;\n    LOG("[box] start game");\n'),
+     ("    self.game = [[DmGameView alloc] initWithFrame:self.view.bounds];\n    dm_prewarm_upload_schedule();\n",
+      '    self.game = [[DmGameView alloc] initWithFrame:self.view.bounds];\n    LOG("[box] game view");\n    dm_prewarm_upload_schedule();\n'),
+     ("    dm_haptics_apple_init();\n    self.pad = dm_gamepad_view(self.view.bounds);\n",
+      '    dm_haptics_apple_init();\n    LOG("[box] haptics");\n    self.pad = dm_gamepad_view(self.view.bounds);\n    LOG("[box] pad");\n'),
+     ("    front_ios_boot();\n}\n", '    LOG("[box] boot");\n    front_ios_boot();\n}\n'))
+edit(src / "main.m",
+     ("- (void)sceneWillResignActive:(UIScene *)s { ", '- (void)sceneWillResignActive:(UIScene *)s { fprintf(stderr, "[box] resign active\\n"); '),
+     ("- (void)sceneDidEnterBackground:(UIScene *)s { ", '- (void)sceneDidEnterBackground:(UIScene *)s { fprintf(stderr, "[box] background\\n"); '),
+     ("- (void)sceneDidBecomeActive:(UIScene *)s { ", '- (void)sceneDidBecomeActive:(UIScene *)s { fprintf(stderr, "[box] active\\n"); '))
+
+# The code field keeps what was typed when the page comes back (texts only: nothing about how a code is checked).
+edit(gate,
+     ('    field.placeholder = @"กรอกรหัส";\n', '    static NSString *typed;   // until the app ends\n    field.placeholder = @"กรอกรหัส"; field.text = typed;\n'),
+     ("        NSString *code = input.lowercaseString;\n", "        typed = input;\n        NSString *code = input.lowercaseString;\n"))
+if checks(gate.read_text(encoding="utf-8")) != before: raise SystemExit("activation: a check changed")
 print("FC 27 design installed")
