@@ -28,7 +28,7 @@ concurrency:
 jobs:
   check:
     name: Compile the app's screens (no game files)
-    runs-on: macos-26
+    runs-on: macos-15
     timeout-minutes: 30
     steps:
       - name: Checkout BC fallback engine
@@ -87,6 +87,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          xcode="$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)"
+          export DEVELOPER_DIR="$xcode/Contents/Developer"
+          xcodebuild -version
           sdk="$(xcrun --sdk iphoneos --show-sdk-path)"
           flags=(-target arm64-apple-ios26.0 -isysroot "$sdk" -fobjc-arc -fmodules -Idm/host/tests/memory_profile -Idm/ios/Sources -Idm/host)
           for source in DmGamepad front_ios; do
@@ -96,7 +99,6 @@ jobs:
             -import-objc-header dm/ios/Sources/DmIOS-Bridging-Header.h -Xcc -Idm/ios/Sources -Xcc -Idm/host -Xcc -Idm/host/tests/memory_profile dm/ios/Sources/*.swift
 
   build:
-    needs: check
     runs-on: xcode-27
     timeout-minutes: 360
     steps:
