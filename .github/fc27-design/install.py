@@ -1,0 +1,151 @@
+#!/usr/bin/env python3
+"""FC 27 look on the nxnative-nobc engine, after tools/naruto/prepare.py, the activation theme and files_skin.py.
+
+  install.py <engine folder>
+Own artwork: no EA or FIFA logo. The activation checks (key, signature, server calls) are not touched, only texts, colours, the
+picture and the Keychain name, so a code entered here stays for later versions of this app and does not mix with the Naruto app's.
+Every edit has to match exactly once."""
+import json, re, sys
+from pathlib import Path
+
+here, engine = Path(__file__).resolve().parent, Path(sys.argv[1]).resolve()
+src = engine / "dm/ios/Sources"
+
+def edit(path, *pairs, times=1):
+    s = path.read_text(encoding="utf-8")
+    for old, new in pairs:
+        if s.count(old) != times: raise SystemExit(f"{path.name}: expected {times}, found {s.count(old)}: {old[:80]!r}")
+        s = s.replace(old, new)
+    path.write_text(s, encoding="utf-8")
+
+def as_bytes(name):
+    d = (here / name).read_bytes()
+    return ",\n".join(",".join(map(str, d[i:i + 64])) for i in range(0, len(d), 64))
+
+# ---- 1. Activation page ----
+gate = src / "NarutoActivation.h"
+s = gate.read_text(encoding="utf-8")
+checks = lambda t: [re.search(p, t, re.S)[0] for p in (r"static BOOL NRValid\(.*?\n}\n", r"static BOOL NRSave\(.*?\n}\n", r"static NSString \*NRInstallation\(.*?\n}\n")]
+before = checks(s)
+s, n = re.subn(r"static const unsigned char artwork\[\] = \{.*?\};", lambda m: "static const unsigned char artwork[] = {" + as_bytes("activation.jpg") + "};", s, count=1, flags=re.S)
+if n != 1: raise SystemExit("activation: artwork not found")
+gate.write_text(s, encoding="utf-8")
+edit(gate,
+     ('kSecAttrService:@"Naruto-Storm4-A16/offline/v1"', 'kSecAttrService:@"FC27-NX/offline/v1"'),
+     ("[UIColor colorWithRed:1 green:0.79 blue:0.13 alpha:1]", "[UIColor colorWithRed:0.831 green:1 blue:0.227 alpha:1]"),
+     ("v.backgroundColor = [UIColor colorWithWhite:0.035 alpha:1];", "v.backgroundColor = [UIColor colorWithRed:0.016 green:0.063 blue:0.047 alpha:1];"),
+     ("art.contentMode = UIViewContentModeScaleAspectFit;", "art.contentMode = UIViewContentModeScaleAspectFill; art.clipsToBounds = YES;"),
+     ("[art.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor]", "[art.leadingAnchor constraintEqualToAnchor:v.leadingAnchor]"),
+     ("[scroll.leadingAnchor constraintEqualToAnchor:safe.centerXAnchor constant:8]", "[scroll.leadingAnchor constraintEqualToAnchor:safe.centerXAnchor constant:18]"),
+     ("field.backgroundColor = [UIColor colorWithWhite:0.13 alpha:1];", "field.backgroundColor = [UIColor colorWithRed:0.055 green:0.149 blue:0.114 alpha:1];"),
+     ('label(@"เปิดใช้งานเกม", 28);', 'label(@"เปิดใช้งาน FC 27", 28);'),
+     ("กรุณาตรวจรหัส Naruto", "กรุณาตรวจรหัสเปิดใช้งาน"))
+edit(gate, ("แล้ววางรหัส Naruto ที่คุณเอส่งให้", "แล้ววางรหัสเปิดใช้งานที่คุณเอส่งให้"), times=2)
+if checks(gate.read_text(encoding="utf-8")) != before: raise SystemExit("activation: a check changed")
+
+# ---- 2. Touch buttons ----
+pad = src / "DmGamepad.m"
+groups = json.loads((here / "pad.json").read_text())["groups"]
+names = {"face", "stick", "dpad", "minus", "plus", "l3", "r3", "A", "B", "X", "Y", "ZL", "L", "ZR", "R"}
+for k, v in groups.items():
+    x, y, z = map(float, v.split(","))
+    if k not in names or not (0 <= x <= 1 and 0 <= y <= 1 and .5 <= z <= 2): raise SystemExit(f"pad.json: {k}")
+(src / "NarutoArena.h").write_text("#define NR_ARENA_GROUPS @{" + ", ".join(f'@"{k}": @"{v}"' for k, v in groups.items()) + "}\n")
+edit(pad,
+     ("static BOOL fullOnly(int b) {", (here / "Icons.inc").read_text(encoding="utf-8") + "static BOOL fullOnly(int b) {"),
+     ("CALayer *_buttonArt[4];", "CALayer *_buttonArt[4]; CAShapeLayer *_fcIcon[B_N];"),
+     ("k_idle = [UIColor colorWithRed:0.08 green:0.11 blue:0.17 alpha:0.63]; k_on = UIColor.systemOrangeColor; k_line = [UIColor colorWithRed:1 green:0.65 blue:0.24 alpha:0.83];",
+      "k_idle = [UIColor colorWithRed:0.02 green:0.09 blue:0.065 alpha:0.60]; k_on = [UIColor colorWithRed:0.831 green:1 blue:0.227 alpha:0.95]; k_line = [UIColor colorWithRed:0.831 green:1 blue:0.227 alpha:0.80];"),
+     ("            if (names[b]) _label[b] = label(_key[b], names[b]);",
+      """            CGPathRef probe = fc_icon_path(b);
+            if (probe) {
+                CGPathRelease(probe);
+                _fcIcon[b] = [CAShapeLayer layer]; _fcIcon[b].fillColor = nil; _fcIcon[b].strokeColor = UIColor.whiteColor.CGColor;
+                _fcIcon[b].lineCap = kCALineCapRound; _fcIcon[b].lineJoin = kCALineJoinRound;
+                [_key[b] addSublayer:_fcIcon[b]];
+            }
+            if (names[b]) _label[b] = label(_key[b], names[b]);"""),
+     ("    CGFloat mr = K_MENU_R * u; CGPoint mc = self.menuCenter;",
+      """    for (int b = 0; b < B_N; b++) if (_fcIcon[b]) {   // the drawing in the middle, the button's letter small below it
+        CGPoint c = b <= B_Y ? [self facePos:b] : [self dropCenter:b]; CGFloat r = b <= B_Y ? [self faceRadius:b] : [self dropR:b];
+        fc_icon_place(_fcIcon[b], b, c, r);
+        placeLabel(_label[b], CGPointMake(c.x, c.y + r * 0.66), r * 0.38);
+    }
+    CGFloat mr = K_MENU_R * u; CGPoint mc = self.menuCenter;"""),
+     ("_label[b].foregroundColor = (on ? k_textOn : k_text).CGColor; }",
+      """_label[b].foregroundColor = (on ? k_textOn : k_text).CGColor;
+        if (_fcIcon[b]) {
+            _fcIcon[b].strokeColor = on ? [UIColor colorWithRed:0.02 green:0.09 blue:0.065 alpha:1].CGColor : UIColor.whiteColor.CGColor;
+            _fcIcon[b].hidden = _skin[b] != nil || (b <= B_Y && _buttonArt[b].contents != nil);   // the player's own picture replaces it
+        } }"""))
+edit(src / "NarutoPadFiles.inc", ('@"Naruto-controls.json"', '@"FC27-controls.json"'), ("ไม่ตรงกับผังปุ่มของ Naruto", "ไม่ตรงกับผังปุ่มของเกมนี้"))
+
+# ---- 3. Cover and launcher ----
+(src / "FCCover.h").write_text("static const unsigned char k_fc_cover[] = {" + as_bytes("cover.jpg") + "};\n")
+edit(src / "front_ios.m", ('#import "NarutoActivation.h"\n',
+     '#import "NarutoActivation.h"\n#import "FCCover.h"\nconst void *fc_cover_bytes(int *length) { *length = (int)sizeof k_fc_cover; return k_fc_cover; }\n'))
+b = src / "DmIOS-Bridging-Header.h"
+b.write_text(b.read_text() + "const void *fc_cover_bytes(int *length);   // the launcher's cover, a JPEG (front_ios.m)\n")
+launcher = src / "Launcher.swift"
+edit(launcher,
+     ("private struct LauncherView: View {", (here / "Style.swift").read_text(encoding="utf-8") + "\nprivate struct LauncherView: View {"),
+     ("""                    header(icon: 96)
+                        .padding(16)
+                        .frame(width: geometry.size.width / 3, height: geometry.size.height)
+                    settingsPane.frame(width: geometry.size.width * 2 / 3)""",
+      """                    header(icon: 96)
+                        .padding(.leading, 4).padding(.trailing, 20).padding(.vertical, 14)
+                        .frame(width: geometry.size.width * 0.40, height: geometry.size.height, alignment: .bottomLeading)
+                    settingsPane.frame(width: geometry.size.width * 0.60)"""),
+     ("""                    header(icon: 72).padding(.horizontal, 16).padding(.vertical, 12)
+                    settingsPane""",
+      """                    header(icon: 72).padding(.horizontal, 20).padding(.vertical, 14)
+                        .frame(maxWidth: .infinity, minHeight: geometry.size.height * 0.34, alignment: .bottomLeading)
+                    settingsPane"""),
+     ("        .background(Surface.ground.ignoresSafeArea())\n        .preferredColorScheme(.dark)",
+      "        .background(FCBackdrop().ignoresSafeArea())\n        .tint(FCStyle.volt)\n        .preferredColorScheme(.dark)"),
+     ("""        VStack(spacing: size > 72 ? 14 : 8) {
+            GameIcon(art: appIcon().map { Image(uiImage: $0) }, side: size)
+""", """        VStack(alignment: .leading, spacing: 6) {
+"""),
+     (".font(.system(.title, design: .rounded).weight(.bold)).multilineTextAlignment(.center).lineLimit(3)", ".font(.system(size: 30, weight: .black)).foregroundStyle(.white).lineLimit(2)"),
+     ('Label("เริ่มเกม", systemImage: "play.fill").font(.system(.title3, design: .rounded).weight(.semibold)).frame(maxWidth: 220)', 'Label("เริ่มเกม", systemImage: "play.fill")'),
+     ("        if #available(iOS 26.0, *) { button.buttonStyle(.glassProminent) } else { button.buttonStyle(.borderedProminent) }", "        button.buttonStyle(FCPlayStyle()).padding(.top, 6)"),
+     ("""            VStack(spacing: 12) {
+                Box {
+                    ForEach(m.settings.filter { $0.basic && m.visible($0) })""", """            VStack(alignment: .leading, spacing: 12) {
+                Text("ภาพและการตั้งค่า").font(.title3.weight(.bold)).foregroundStyle(.white).padding(.horizontal, 4)
+                Box {
+                    ForEach(m.settings.filter { $0.basic && m.visible($0) })"""))
+s = launcher.read_text(encoding="utf-8")
+a = s.index("    private func appIcon() -> UIImage? {"); z = s.index("\n}\n", a)
+launcher.write_text(s[:a].rstrip() + s[z:], encoding="utf-8")   # the cover replaced the icon tile
+rows = src / "LauncherRow.swift"
+edit(rows,
+     ("UIColor(white: 0.11, alpha: 1)", "UIColor(red: 0.016, green: 0.063, blue: 0.047, alpha: 1)"),
+     ("UIColor(white: 0.18, alpha: 1)", "UIColor(red: 0.051, green: 0.137, blue: 0.106, alpha: 1)"),
+     ('        "DM_OPMODE": "console.handheld",', '        "DM_OPMODE": "console.handheld",\n        "DM_NARUTO_OUTPUT": "aspectratio",'))
+
+# ---- 4. Settings: resolution first ----
+table = engine / "dm/games/settings.tsv"
+lines = table.read_text(encoding="utf-8").splitlines(keepends=True)
+def row(name):
+    i, = [i for i, l in enumerate(lines) if l.startswith(name + "\t")]
+    return i, lines[i].rstrip("\n").split("\t")
+i, f = row("DM_NARUTO_OUTPUT")
+if [o.split("=")[0] for o in f[2].split(",")] != ["0", "480", "540", "720", "-1"]: raise SystemExit("settings: resolution choices changed")
+f[2] = "0=อัตโนมัติ,360=360p,432=432p,480=480p,540=540p,720=720p,1080=1080p,-1=ตามหน้าจอ"
+f[6] = "ความละเอียดภาพ"
+f[7] = "ยิ่งต่ำยิ่งเย็นและลื่นขึ้น ยิ่งสูงยิ่งคม อัตโนมัติใช้ 540p และลดเป็น 480p เมื่อเครื่องร้อนหรือเปิดโหมดประหยัดพลังงาน"
+del lines[i]
+at, _ = row("DM_FPS_TARGET"); lines.insert(at, "\t".join(f) + "\n")
+def change(name, **kw):
+    i, f = row(name)
+    for k, v in kw.items(): f[{"default": 3, "label": 6, "note": 7}[k]] = v
+    lines[i] = "\t".join(f) + "\n"
+change("DM_FPS_TARGET", label="เฟรมเรตของเกม", note="30 เครื่องเย็นกว่า 60 ลื่นกว่าแต่ร้อนเร็ว")
+change("DM_METAL_HUD", default="0")
+change("DM_NVN_PREFETCH", default="0")   # the engine's own default on iOS: loading every shader early takes memory for good (#3561)
+i, f = row("DM_FPS"); del lines[i]        # a second frame-rate row; the game's own rate is the one above
+table.write_text("".join(lines), encoding="utf-8")
+print("FC 27 design installed")

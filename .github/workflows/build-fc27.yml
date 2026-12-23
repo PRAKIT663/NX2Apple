@@ -1,7 +1,8 @@
 # ============================================================
 # build-fc27.yml - EA SPORTS FC 27 for Switch 1 (0100C49025D3E000), experimental, for a personal copy.
 # Same flow as build-connections.yml: the nxnative-nobc engine at the pinned commit, a slim IPA with the
-# RomFS image apart, both only as AES-256 ZIPs. No activation and no other game's patches.
+# RomFS image apart, both only as AES-256 ZIPs. The activation gate, Thai menu, touch editor and output resolution row are
+# the Naruto build's (pinned), the look is .github/fc27-design. A push makes only the IPA: the RomFS image does not change.
 # Secrets: FC27_GAME_URL, FC27_UPDATE_URL, Keys_URL, ARTIFACT_PASSWORD.
 # Registered profile: update 1.8d.310c (v393216). Another update is packed from a derived profile.
 # ============================================================
@@ -9,11 +10,11 @@ name: NxNative - FC 27 (experimental)
 on:
   push:
     branches: [fc27-probe]
-    paths: ['.github/workflows/build-fc27.yml']
+    paths: ['.github/workflows/build-fc27.yml', '.github/fc27-design/**']
   workflow_dispatch:
     inputs:
-      ipa_only:
-        description: Upload only the IPA, not the RomFS image
+      with_romfs:
+        description: Upload the RomFS image (34 GB) too
         type: boolean
         default: false
 
@@ -25,7 +26,77 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  check:
+    name: Compile the app's screens (no game files)
+    runs-on: xcode-27
+    timeout-minutes: 30
+    steps:
+      - name: Checkout BC fallback engine
+        uses: actions/checkout@v4
+        with:
+          repository: mianmuhammadse/nxnative-nobc
+          ref: 9d12f4ef33edf96728ecefaee80c9db26f5c1e16
+          persist-credentials: false
+
+      - name: Checkout the Naruto menu, frame-rate and activation patches (pinned)
+        uses: actions/checkout@v4
+        with:
+          ref: 3490002fa2bde11a8121f53eafa873c1ddfe89e3
+          sparse-checkout: tools/naruto
+          path: naruto-menu
+          persist-credentials: false
+
+      - name: Checkout the button skin installer (pinned)
+        uses: actions/checkout@v4
+        with:
+          ref: 199bc0e61504668908845485903a33079bd619eb
+          sparse-checkout: tools/naruto
+          path: naruto-skin
+          persist-credentials: false
+
+      - name: Checkout the activation page and the FC 27 look
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          sparse-checkout: |
+            .github/naruto-theme-c
+            .github/fc27-design
+          path: design
+          persist-credentials: false
+
+      - name: Activation (issuer key, gate, page), Thai menu, touch editor, resolution row, FC 27 look
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl --fail --silent --show-error --proto '=https' --max-time 30 --retry 3 'https://dragon-ball-activation.fcprakit02443.workers.dev/naruto/offline/public-key' > "$RUNNER_TEMP/issuer.json"
+          python3 - "$RUNNER_TEMP/issuer.json" <<'PY'
+          import base64, json, sys
+          from pathlib import Path
+          data = json.loads(Path(sys.argv[1]).read_text())
+          raw = base64.b64decode(data["publicKey"], validate=True)
+          if data.get("game") != "naruto-storm-4-a16" or len(raw) != 65 or raw[0] != 4:
+              raise ValueError("Invalid issuer key")
+          Path("dm/ios/Sources/NarutoIssuer.h").write_text(f'#define NR_PUBLIC_KEY @"{base64.b64encode(raw).decode()}"\n')
+          PY
+          python3 naruto-menu/tools/naruto/prepare.py .
+          python3 design/.github/naruto-theme-c/apply.py dm/ios/Sources/NarutoActivation.h
+          python3 naruto-skin/tools/naruto/files_skin.py .
+          python3 design/.github/fc27-design/install.py .
+
+      - name: Compile with the device SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdk="$(xcrun --sdk iphoneos --show-sdk-path)"
+          flags=(-target arm64-apple-ios26.0 -isysroot "$sdk" -fobjc-arc -fmodules -Idm/host/tests/memory_profile -Idm/ios/Sources -Idm/host)
+          for source in DmGamepad front_ios; do
+            xcrun --sdk iphoneos clang "${flags[@]}" -c "dm/ios/Sources/$source.m" -o "$RUNNER_TEMP/$source.o"
+          done
+          xcrun --sdk iphoneos swiftc -sdk "$sdk" -target arm64-apple-ios26.0 -swift-version 5 -typecheck \
+            -import-objc-header dm/ios/Sources/DmIOS-Bridging-Header.h -Xcc -Idm/ios/Sources -Xcc -Idm/host -Xcc -Idm/host/tests/memory_profile dm/ios/Sources/*.swift
+
   build:
+    needs: check
     runs-on: xcode-27
     timeout-minutes: 360
     steps:
@@ -60,6 +131,51 @@ jobs:
           repository: mianmuhammadse/nxnative-nobc
           ref: 9d12f4ef33edf96728ecefaee80c9db26f5c1e16
           persist-credentials: false
+
+      - name: Checkout the Naruto menu, frame-rate and activation patches (pinned)
+        uses: actions/checkout@v4
+        with:
+          ref: 3490002fa2bde11a8121f53eafa873c1ddfe89e3
+          sparse-checkout: tools/naruto
+          path: naruto-menu
+          persist-credentials: false
+
+      - name: Checkout the button skin installer (pinned)
+        uses: actions/checkout@v4
+        with:
+          ref: 199bc0e61504668908845485903a33079bd619eb
+          sparse-checkout: tools/naruto
+          path: naruto-skin
+          persist-credentials: false
+
+      - name: Checkout the activation page and the FC 27 look
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          sparse-checkout: |
+            .github/naruto-theme-c
+            .github/fc27-design
+          path: design
+          persist-credentials: false
+
+      - name: Activation (issuer key, gate, page), Thai menu, touch editor, resolution row, FC 27 look
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl --fail --silent --show-error --proto '=https' --max-time 30 --retry 3 'https://dragon-ball-activation.fcprakit02443.workers.dev/naruto/offline/public-key' > "$RUNNER_TEMP/issuer.json"
+          python3 - "$RUNNER_TEMP/issuer.json" <<'PY'
+          import base64, json, sys
+          from pathlib import Path
+          data = json.loads(Path(sys.argv[1]).read_text())
+          raw = base64.b64decode(data["publicKey"], validate=True)
+          if data.get("game") != "naruto-storm-4-a16" or len(raw) != 65 or raw[0] != 4:
+              raise ValueError("Invalid issuer key")
+          Path("dm/ios/Sources/NarutoIssuer.h").write_text(f'#define NR_PUBLIC_KEY @"{base64.b64encode(raw).decode()}"\n')
+          PY
+          python3 naruto-menu/tools/naruto/prepare.py .
+          python3 design/.github/naruto-theme-c/apply.py dm/ios/Sources/NarutoActivation.h
+          python3 naruto-skin/tools/naruto/files_skin.py .
+          python3 design/.github/fc27-design/install.py .
 
       - name: Profile for a phone with little memory (30 fps, handheld)
         shell: python
@@ -343,6 +459,7 @@ jobs:
           set +e
           python -u scripts/build_ipa_from_nsp.py "$GAME_DIR" -k "$WORK/prod.keys" -o "$RUNNER_TEMP/NxNative.ipa" \
             --keep-extracted --romfs separate --allow-other-metal --env-file "$RUNNER_TEMP/fc27.env" \
+            --app-name "FC 27" --icon design/.github/fc27-design/icon.png \
             --title-id "$DETECTED_TITLE_ID" --show-fps --no-heap-check > "$RUNNER_TEMP/packer.log" 2>&1
           code=$?
           set -e
@@ -381,7 +498,7 @@ jobs:
       - name: Verify the IPA (shaders inside, RomFS outside)
         shell: python
         run: |
-          import os, re, zipfile
+          import json, os, plistlib, re, zipfile
           from pathlib import Path
           with zipfile.ZipFile(Path(os.environ["RUNNER_TEMP"]) / "NxNative.ipa") as z:
               names = z.namelist()
@@ -392,6 +509,20 @@ jobs:
               if any(n == prefix + "romfs.img" or n.startswith(prefix + "romfs/") for n in names):
                   raise SystemExit("Expected the RomFS outside the IPA")
               print("msl files:", sum(n.startswith(prefix + "msl/") for n in names))
+              info_plist = plistlib.loads(z.read(info))
+              binary = z.read(prefix + info_plist["CFBundleExecutable"])
+              key = Path("dm/ios/Sources/NarutoIssuer.h").read_text().split('"')[1].encode()
+              if key not in binary or b"SecKeyVerifySignature" not in binary or b"FC27-NX/offline/v1" not in binary:
+                  raise SystemExit("The activation gate is not in the app")
+              print("activation gate: in the app; name:", info_plist.get("CFBundleDisplayName"), "| bundle:", info_plist["CFBundleIdentifier"])
+              for n in names:
+                  if n.endswith("dm/launcher.json"):
+                      rows = json.loads(z.read(n))["settings"]
+                      print("first rows:", [s["env"] for s in rows][:4])
+                      if rows[0]["env"] != "DM_NARUTO_OUTPUT": raise SystemExit("The resolution row is not first")
+              print("romfs.id:", z.read(prefix + "romfs.id").decode().strip())
+              size = Path((Path(os.environ["RUNNER_TEMP"]) / "fc27-romfs.path").read_text().strip()).stat().st_size
+              if size != 34054512029: print(f"::warning::The RomFS image is {size} bytes, not the 34054512029 of run 51003239686: the image already downloaded will not fit.")
 
       - name: Free disk for the encrypted RomFS ZIP (drop the packages and the extra work folders)
         shell: bash
@@ -422,7 +553,7 @@ jobs:
         working-directory: packager
         env:
           ARTIFACT_PASSWORD: ${{ secrets.ARTIFACT_PASSWORD }}
-          IPA_ONLY: ${{ inputs.ipa_only && 'true' || 'false' }}
+          IPA_ONLY: ${{ inputs.with_romfs && 'false' || 'true' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -463,7 +594,7 @@ jobs:
           if-no-files-found: error
 
       - uses: actions/upload-artifact@v4
-        if: ${{ !inputs.ipa_only }}
+        if: ${{ inputs.with_romfs }}
         with:
           name: FC27-Game-Data
           path: ${{ runner.temp }}/FC27-Game-Data.zip

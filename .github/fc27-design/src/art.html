@@ -1,0 +1,29 @@
+<!doctype html><meta charset=utf8><style>
+*{margin:0;box-sizing:border-box}
+html,body{width:100vw;height:100vh;overflow:hidden;background:#04100c}
+.sky{position:absolute;inset:0;background:radial-gradient(90% 60% at 72% -8%,#2f7f63 0,#0d3a2c 34%,#061a14 66%,#04100c 100%)}
+.stage{position:absolute;left:50%;top:var(--top);width:2400px;height:2400px;margin-left:-1200px;transform-origin:50% 0;transform:scale(var(--k)) perspective(3400px) rotateX(40deg) rotateZ(var(--z));}
+.grass{position:absolute;inset:0;background:repeating-linear-gradient(90deg,#0f5a40 0 200px,#0b4a34 200px 400px)}
+svg{position:absolute;inset:0;width:100%;height:100%}
+.num{font-family:"Anton","Archivo Black","Inter","Liberation Sans Narrow",sans-serif;font-weight:900;font-size:1180px;letter-spacing:-46px}
+.glow{position:absolute;inset:0;background:radial-gradient(50% 42% at 62% 30%,rgba(214,255,170,.24),transparent 70%)}
+.vig{position:absolute;inset:0;background:linear-gradient(180deg,rgba(4,16,12,.55) 0,transparent 26%,transparent var(--v,60%),rgba(4,16,12,.94) 100%)}
+.lamp{position:absolute;visibility:var(--lamp,visible);top:-1.5vh;width:26vmin;height:3vmin;display:flex;gap:1.1vmin}
+.lamp i{flex:1;border-radius:1vmin;background:#f4ffe6;box-shadow:0 0 4vmin 1.4vmin rgba(226,255,190,.75)}
+</style>
+<div class=sky></div>
+<div class=stage><div class=grass></div>
+<svg viewBox="0 0 2400 2400">
+<defs><filter id=chalk x="-5%" y="-5%" width="110%" height="110%"><feTurbulence type="fractalNoise" baseFrequency=".035 .4" numOctaves="3" seed="7" result="n"/><feColorMatrix in="n" type="matrix" values="0 0 0 0 1  0 0 0 0 1  0 0 0 0 1  0 0 0 -2.6 2.45" result="m"/><feComposite in="SourceGraphic" in2="m" operator="in"/></filter>
+<filter id=g><feGaussianBlur stdDeviation="16"/></filter></defs>
+<g fill="none" stroke="#f3fff4" stroke-width="15" opacity=".62" filter="url(#chalk)">
+<path d="M-100 330H2500M-100 2050H2500M1200 330V2050"/><circle cx="1200" cy="1190" r="700"/><rect x="-100" y="620" width="380" height="1140"/><rect x="2120" y="620" width="380" height="1140"/></g>
+<text class=num x="1215" y="1640" text-anchor="middle" fill="#f6fff2" filter="url(#chalk)" textLength="1130">27</text>
+<g id=play fill="none" stroke="#d4ff3a" stroke-width="26" stroke-linecap="round" stroke-linejoin="round">
+<path id=tr d="M520 1900C470 1500 640 1000 1010 820S1700 560 1880 800" stroke-dasharray="66 50"/>
+<path d="M1782 742L1884 806L1874 688"/>
+<circle cx="520" cy="1965" r="46" fill="#d4ff3a"/><path d="M470 1240l84 84M554 1240l-84 84M1900 1330l84 84M1984 1330l-84 84M1480 1840l84 84M1564 1840l-84 84" stroke="#f3fff4" stroke-width="22" opacity=".9"/></g>
+</svg></div>
+<div class=glow></div><div class=vig></div>
+<div class=lamp style="left:8vw"><i></i><i></i><i></i><i></i></div><div class=lamp style="right:8vw"><i></i><i></i><i></i><i></i></div>
+<script>const q=new URLSearchParams(location.search);for(const[k,v]of q)document.documentElement.style.setProperty('--'+k,v)</script>
