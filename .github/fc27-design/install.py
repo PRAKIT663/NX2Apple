@@ -211,4 +211,12 @@ edit(gate,
      ('    field.placeholder = @"กรอกรหัส";\n', '    static NSString *typed;   // until the app ends\n    field.placeholder = @"กรอกรหัส"; field.text = typed;\n'),
      ("        NSString *code = input.lowercaseString;\n", "        typed = input;\n        NSString *code = input.lowercaseString;\n"))
 if checks(gate.read_text(encoding="utf-8")) != before: raise SystemExit("activation: a check changed")
+
+# ---- 6. Black scene on the A16: the first dispatches of each compute shader and the lighting table's draw run alone on the GPU (lone.inc) ----
+edit(engine / "dm/gfx/nvn/nvn_mtl.m",
+     ("    uint64_t loop_sub, loop_gpu; _Atomic int loop_reported;", "    uint16_t lone_n; uint8_t lone_bad;   // lone_dispatch\n    uint64_t loop_sub, loop_gpu; _Atomic int loop_reported;"),
+     ("static void draw_copy_indexed(const p_draw_idx *di) {", (here / "lone.inc").read_text(encoding="utf-8") + "static void draw_copy_indexed(const p_draw_idx *di) {"),
+     ("mesh_tasks_draw(dw); else draw_(dw, NULL); cp_end(5, cs); g_exec_next = NULL; break; }   // Lookahead start point",
+      "mesh_tasks_draw(dw); else if (!lone_table(dw)) draw_(dw, NULL); cp_end(5, cs); g_exec_next = NULL; break; }   // Lookahead start point"),
+     ("                g_fb_tiled_bar = 0; dispatch(a); break;", "                g_fb_tiled_bar = 0; lone_dispatch(a); break;"))
 print("FC 27 design installed")
