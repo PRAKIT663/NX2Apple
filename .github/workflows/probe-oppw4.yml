@@ -41,7 +41,7 @@ jobs:
     name: Read the dump
     needs: secrets
     if: needs.secrets.outputs.ready == 'true'
-    runs-on: macos-15
+    runs-on: macos-15-intel   # the survey needs no Apple GPU, and the arm64 machines are often all taken
     timeout-minutes: 180
     defaults:
       run:
