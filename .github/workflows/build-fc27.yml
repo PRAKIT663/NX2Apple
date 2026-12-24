@@ -587,14 +587,15 @@ jobs:
           password = read_artifact_password()
           root = Path(os.environ["RUNNER_TEMP"])
           image = Path((root / "fc27-romfs.path").read_text().strip())
+          ipa_name = f"FC27-build{os.environ['GITHUB_RUN_NUMBER']}.ipa"   # each build its own name: an old one was installed by mistake
           with tempfile.TemporaryDirectory(dir=root) as tmp:
               ipa_dir, data = Path(tmp) / "ipa", Path(tmp) / "data"
               ipa_dir.mkdir(); data.mkdir()
-              os.link(root / "NxNative.ipa", ipa_dir / "FC27-Slim.ipa")
+              os.link(root / "NxNative.ipa", ipa_dir / ipa_name)
               write_encrypted_zip(ipa_dir, root / "FC27-IPA.zip", password)
               with load_aes_zip().AESZipFile(root / "FC27-IPA.zip") as check:
                   check.setpassword(password)
-                  if check.namelist() != ["FC27-Slim.ipa"] or check.testzip() is not None:
+                  if check.namelist() != [ipa_name] or check.testzip() is not None:
                       raise SystemExit("Encrypted IPA verification failed")
               if os.environ["IPA_ONLY"] != "true":
                   os.link(image, data / "romfs.img")
@@ -607,7 +608,7 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: FC27-IPA
+          name: FC27-IPA-build${{ github.run_number }}
           path: ${{ runner.temp }}/FC27-IPA.zip
           compression-level: 0
           retention-days: 7

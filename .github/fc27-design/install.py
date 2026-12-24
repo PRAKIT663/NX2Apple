@@ -30,6 +30,7 @@ before = checks(s)
 s, n = re.subn(r"static const unsigned char artwork\[\] = \{.*?\};", lambda m: "static const unsigned char artwork[] = {" + as_bytes("activation.jpg") + "};", s, count=1, flags=re.S)
 if n != 1: raise SystemExit("activation: artwork not found")
 gate.write_text(s, encoding="utf-8")
+BUILD = __import__("os").environ.get("GITHUB_RUN_NUMBER", "0")   # shown on the start page and in the IPA's name
 edit(gate,
      ('kSecAttrService:@"Naruto-Storm4-A16/offline/v1"', 'kSecAttrService:@"FC27-NX/offline/v1"'),
      ("[UIColor colorWithRed:1 green:0.79 blue:0.13 alpha:1]", "[UIColor colorWithRed:0.831 green:1 blue:0.227 alpha:1]"),
@@ -110,7 +111,7 @@ edit(launcher,
 """),
      ("""            Text((info("CFBundleDisplayName") as? String) ?? "Game")
                 .font(.system(.title, design: .rounded).weight(.bold)).multilineTextAlignment(.center).lineLimit(3)
-            Text(([Self.publisher] + [""", """            Text(([info("CFBundleDisplayName") as? String] + ["""),   # the cover carries the big 27
+            Text(([Self.publisher] + [""", """            Text(([info("CFBundleDisplayName") as? String, "บิลด์ """ + BUILD + """"] + ["""),   # the cover carries the big 27
      ('Label("เริ่มเกม", systemImage: "play.fill").font(.system(.title3, design: .rounded).weight(.semibold)).frame(maxWidth: 220)', 'Label("เริ่มเกม", systemImage: "play.fill")'),
      ("        if #available(iOS 26.0, *) { button.buttonStyle(.glassProminent) } else { button.buttonStyle(.borderedProminent) }", "        button.buttonStyle(FCPlayStyle()).padding(.top, 6)"),
      ("""            VStack(spacing: 12) {
