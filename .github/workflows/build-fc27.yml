@@ -101,8 +101,18 @@ jobs:
           m=dm/gfx/nvn/nvn_mtl.m
           xcrun --sdk iphoneos clang "${flags[@]}" -mcpu=apple-m1 -Wno-everything -ferror-limit=0 -Idm/gfx/nvn/include -Idm/host/gen/0100C49025D3E000 -fsyntax-only $m 2> "$RUNNER_TEMP/mtl.txt" || true
           first="$(grep -n '^// FC 27 on the A16' $m | cut -d: -f1)"; last="$(grep -n '^static void draw_copy_indexed(const p_draw_idx' $m | cut -d: -f1)"
+          nfirst="$(grep -n '^// FC 27 without BC (A16)' $m | cut -d: -f1)"; nlast="$(grep -n '^static void copy_b2t(const p_copy_b2t' $m | cut -d: -f1)"
           grep -c 'error:' "$RUNNER_TEMP/mtl.txt" || true
-          if awk -F: -v a="$first" -v b="$last" '/error:/ && (/lone/ || ($2 >= a && $2 <= b) || /fatal/) {print; bad=1} END {exit !bad}' "$RUNNER_TEMP/mtl.txt"; then exit 1; fi
+          if awk -F: -v a="$first" -v b="$last" -v c="$nfirst" -v d="$nlast" '/error:/ && (/lone/ || /nobc_/ || /bcd_fmt|bca_pso|gsb_geo/ || ($2 >= c && $2 <= d) || ($2 >= a && $2 <= b) || /fatal/) {print; bad=1} END {exit !bad}' "$RUNNER_TEMP/mtl.txt"; then exit 1; fi
+          python3 - "$m" > "$RUNNER_TEMP/nobc.metal" <<'PY'
+          import json, sys
+          t = open(sys.argv[1]).read(); t = t[t.index("k_nobc_msl[] ="):]
+          print("".join(json.loads(l.strip().rstrip(";")) for l in t[:t.index("static int nobc_gpu")].splitlines()[1:] if l.strip().startswith('"')))
+          PY
+          grep -c kernel "$RUNNER_TEMP/nobc.metal"
+          if xcrun --sdk iphoneos --find metal >/dev/null 2>&1; then
+            xcrun --sdk iphoneos metal -std=metal3.2 -c "$RUNNER_TEMP/nobc.metal" -o "$RUNNER_TEMP/nobc.air" 2> "$RUNNER_TEMP/metal.txt" || { cat "$RUNNER_TEMP/metal.txt"; grep -q "missing Metal Toolchain" "$RUNNER_TEMP/metal.txt" || exit 1; }
+          fi
           xcrun --sdk iphoneos swiftc -sdk "$sdk" -target arm64-apple-ios26.0 -swift-version 5 -typecheck \
             -import-objc-header dm/ios/Sources/DmIOS-Bridging-Header.h -Xcc -Idm/ios/Sources -Xcc -Idm/host -Xcc -Idm/host/tests/memory_profile dm/ios/Sources/*.swift
 

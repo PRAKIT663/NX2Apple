@@ -219,4 +219,41 @@ edit(engine / "dm/gfx/nvn/nvn_mtl.m",
      ("mesh_tasks_draw(dw); else draw_(dw, NULL); cp_end(5, cs); g_exec_next = NULL; break; }   // Lookahead start point",
       "mesh_tasks_draw(dw); else if (!lone_table(dw)) draw_(dw, NULL); cp_end(5, cs); g_exec_next = NULL; break; }   // Lookahead start point"),
      ("                g_fb_tiled_bar = 0; dispatch(a); break;", "                g_fb_tiled_bar = 0; lone_dispatch(a); break;"))
+# ---- 7. Without BC (A16): compressed textures the GPU itself writes, shirts and arms among them (nobc.inc) ----
+msl = "\n".join('"' + l.replace("\\", "\\\\").replace('"', '\\"') + '\\n"' for l in (here / "nobc.msl.inc").read_text(encoding="utf-8").splitlines())
+edit(engine / "dm/gfx/nvn/nvn_mtl.m",
+     ("// After a buffer-to-texture copy into it: the region from the copy's source, at GPU address src",
+      """// As gsb_target, and without BC also a compressed texture in memory only the GPU uses: its blocks are read back from there (nobc.inc)
+static int nobc_target(const tex_t *t) {
+    return gsb_target(t) || (t && no_bc() && nvn_fmt_bc(t->d.format) && gsb_on() && t->mem && t->pool && !(t->pool->flags & NVN_MEMORY_POOL_FLAGS_VIRTUAL) && t->d.samples <= 1
+                             && t->d.target != NVN_TEXTURE_TARGET_BUFFER && t->d.target != NVN_TEXTURE_TARGET_1D_ARRAY);
+}
+// After a buffer-to-texture copy into it: the region from the copy's source, at GPU address src"""),
+     ("    if (!n || !gsb_target(t) || !nvn_fmt_bpb(t->d.format, &bw, &bh) || bw <= 0 || bh <= 0) return;", "    if (!n || !nobc_target(t) || !nvn_fmt_bpb(t->d.format, &bw, &bh) || bw <= 0 || bh <= 0) return;"),
+     ("static void copy_b2t(const p_copy_b2t *c, uint32_t size) {\n", (here / "nobc.inc").read_text(encoding="utf-8").replace("@MSL@", msl) + "static void copy_b2t(const p_copy_b2t *c, uint32_t size) {\n"),
+     ("    uint32_t upf; int ubpp;\n    if (is_astc4(t.pixelFormat) && nvn_fmt_bc((uint32_t)c->tex->d.format)) {",
+      """    uint32_t upf; int ubpp;
+    if (!is3d && nobc_can(c->tex, t)) {   // nobc.inc
+        for (int z = 0; z < nz; z++) nobc_put(c->tex, t, level, layer0 + (unsigned)c->r.zoffset + (unsigned)z, (uint32_t)c->r.xoffset, (uint32_t)c->r.yoffset, (uint32_t)c->r.width, (uint32_t)c->r.height, sb.gpuAddress + mo + (size_t)z * img, row);
+        nobc_note(0, c->tex, level, (uint32_t)c->r.width, (uint32_t)c->r.height);
+        finish_b2t(c, t, level, layer0, is3d, nz, paired ? &pair : NULL, sb.gpuAddress + mo, row, img);
+        return;
+    }
+    if (is_astc4(t.pixelFormat) && nvn_fmt_bc((uint32_t)c->tex->d.format)) {"""),
+     ('on = !(e && !strcmp(e, "0")) && !no_bc(); if (!on) MLOG("DM_NVN_BC_ALIAS=0', 'on = !(e && !strcmp(e, "0")) && (!no_bc() || nobc_gpu()); if (!on) MLOG("DM_NVN_BC_ALIAS=0'),
+     ("    if (!mt || !bcp_find(t, o)) return 0;\n", "    if (!mt || !bcp_find(t, o)) return 0;\n    if (no_bc()) return 1;   // nobc.inc: every write of the uncompressed side is in the compressed one already\n"),
+     ("    bcp_geo g;\n    if (first >= end || !bcp_geom(m, level, bx, by, nx, ny, om, level, bx, by, &g) || !g.img) return;\n",
+      """    if (no_bc()) {   // nobc.inc; the other way there are no blocks to copy
+        if (to_bc) for (unsigned s = first; s < end; s++) if (!nobc_alias(m, level, s, bx, by, nx, ny, &o, om)) return;
+        return;
+    }
+    bcp_geo g;
+    if (first >= end || !bcp_geom(m, level, bx, by, nx, ny, om, level, bx, by, &g) || !g.img) return;
+"""),
+     ("static int bcp_up_blocks(id<MTLTexture> from, id<MTLTexture> to) {\n", "static int bcp_up_blocks(id<MTLTexture> from, id<MTLTexture> to) {\n    if (no_bc()) return 0;   // the sides do not hold the same bytes\n"),
+     ("    if (!om || om == m || !bcp_up_blocks(om, m)) return 0;\n",
+      '    if (om && om != m && no_bc() && bcp_kind(t) < 0) nobc_miss("a compressed texture was made after its blocks were written through an uncompressed one", t, 0);\n    if (!om || om == m || !bcp_up_blocks(om, m)) return 0;\n'),
+     ("    const tex_t *dt = c->dst; tex_t o;\n", "    const tex_t *dt = c->dst; tex_t o;\n    if (no_bc()) return 0;\n"),
+     ("    gsb_store(c->dst, d, level, first, (unsigned)(c->dr.depth ? c->dr.depth : 1), &c->dr);\n",
+      "    if (!nobc_store_copy(c, level, first)) gsb_store(c->dst, d, level, first, (unsigned)(c->dr.depth ? c->dr.depth : 1), &c->dr);\n"))
 print("FC 27 design installed")
