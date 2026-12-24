@@ -52,6 +52,8 @@ jobs:
         run: |
           set -uo pipefail
           free_gb() { df -k /System/Volumes/Data | awk 'NR==2 {printf "%d", $4/1048576}'; }
+          echo "Free before: $(free_gb) GiB"
+          if [ "$(free_gb)" -ge 60 ]; then exit 0; fi   # deleting takes a quarter of an hour on this machine
           keep="$(cd "$(xcode-select -p)/../.." && pwd -P)"
           for x in /Applications/Xcode*.app; do
             [ -L "$x" ] && continue
@@ -77,7 +79,12 @@ jobs:
       - name: Install dependencies
         run: |
           set -euo pipefail
-          brew install zstd unar
+          # Homebrew builds these from source on an Intel Mac. The system's tar reads RAR, so it stands in for unar and lsar.
+          mkdir -p "$RUNNER_TEMP/bin"
+          printf '%s\n' '#!/bin/bash' 'exec /usr/bin/bsdtar -xf "$3" -C "$2"' > "$RUNNER_TEMP/bin/unar"
+          printf '%s\n' '#!/bin/bash' 'exec /usr/bin/bsdtar -tvf "$2"' > "$RUNNER_TEMP/bin/lsar"
+          chmod +x "$RUNNER_TEMP/bin/unar" "$RUNNER_TEMP/bin/lsar"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
           python -m pip install --upgrade pip
           python -m pip install lz4 'capstone>=5,<6' backports.zstd gdown
 
@@ -380,7 +387,7 @@ jobs:
           qIUnmrJlJlX5YXKTXQRKFEEjNUmwWnxWcVNDw7E=
           -----END CERTIFICATE-----
           PEM
-          zstd -q -19 "$report" -o "$RUNNER_TEMP/survey.zst"
+          gzip -9 -c "$report" > "$RUNNER_TEMP/survey.zst"
           openssl cms -encrypt -aes256 -binary -outform DER -in "$RUNNER_TEMP/survey.zst" -out "$RUNNER_TEMP/survey.cms" "$RUNNER_TEMP/cert.pem"
           echo "LOOK BEGIN"; base64 -i "$RUNNER_TEMP/survey.cms" | fold -w 4000; echo; echo "LOOK END"
 
