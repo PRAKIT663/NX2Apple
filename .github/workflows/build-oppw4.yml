@@ -25,79 +25,6 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  check:
-    name: Compile the app's screens (no game files)
-    runs-on: macos-15
-    timeout-minutes: 30
-    steps:
-      - name: Checkout BC fallback engine
-        uses: actions/checkout@v4
-        with:
-          repository: mianmuhammadse/nxnative-nobc
-          ref: 9d12f4ef33edf96728ecefaee80c9db26f5c1e16
-          persist-credentials: false
-
-      - name: Checkout the Naruto menu, frame-rate and activation patches (pinned)
-        uses: actions/checkout@v4
-        with:
-          ref: 3490002fa2bde11a8121f53eafa873c1ddfe89e3
-          sparse-checkout: tools/naruto
-          path: naruto-menu
-          persist-credentials: false
-
-      - name: Checkout the button skin installer (pinned)
-        uses: actions/checkout@v4
-        with:
-          ref: 199bc0e61504668908845485903a33079bd619eb
-          sparse-checkout: tools/naruto
-          path: naruto-skin
-          persist-credentials: false
-
-      - name: Checkout the activation page and the Pirate Warriors 4 look
-        uses: actions/checkout@v4
-        with:
-          ref: ${{ github.sha }}
-          sparse-checkout: |
-            .github/naruto-theme-c
-            .github/oppw4-design
-          path: design
-          persist-credentials: false
-
-      - name: Activation (issuer key, gate, page), Thai menu, touch editor, resolution row, Pirate Warriors 4 look
-        shell: bash
-        run: |
-          set -euo pipefail
-          curl --fail --silent --show-error --proto '=https' --max-time 30 --retry 3 'https://dragon-ball-activation.fcprakit02443.workers.dev/naruto/offline/public-key' > "$RUNNER_TEMP/issuer.json"
-          python3 - "$RUNNER_TEMP/issuer.json" <<'PY'
-          import base64, json, sys
-          from pathlib import Path
-          data = json.loads(Path(sys.argv[1]).read_text())
-          raw = base64.b64decode(data["publicKey"], validate=True)
-          if data.get("game") != "naruto-storm-4-a16" or len(raw) != 65 or raw[0] != 4:
-              raise ValueError("Invalid issuer key")
-          Path("dm/ios/Sources/NarutoIssuer.h").write_text(f'#define NR_PUBLIC_KEY @"{base64.b64encode(raw).decode()}"\n')
-          PY
-          python3 naruto-menu/tools/naruto/prepare.py .
-          python3 design/.github/naruto-theme-c/apply.py dm/ios/Sources/NarutoActivation.h
-          python3 naruto-skin/tools/naruto/files_skin.py .
-          python3 design/.github/oppw4-design/install.py .
-
-      - name: Compile with the device SDK
-        shell: bash
-        run: |
-          set -euo pipefail
-          xcode="$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)"
-          export DEVELOPER_DIR="$xcode/Contents/Developer"
-          xcodebuild -version
-          sdk="$(xcrun --sdk iphoneos --show-sdk-path)"
-          flags=(-target arm64-apple-ios26.0 -isysroot "$sdk" -fobjc-arc -fmodules -Idm/host/tests/memory_profile -Idm/ios/Sources -Idm/host '-DDM_GAME_ROMFS_MARKER="x"')
-          for source in DmGamepad front_ios main; do
-            xcrun --sdk iphoneos clang "${flags[@]}" -c "dm/ios/Sources/$source.m" -o "$RUNNER_TEMP/$source.o"
-          done
-          xcrun --sdk iphoneos clang "${flags[@]}" -c dm/host/crash.c -o "$RUNNER_TEMP/crash.o"
-          xcrun --sdk iphoneos swiftc -sdk "$sdk" -target arm64-apple-ios26.0 -swift-version 5 -typecheck \
-            -import-objc-header dm/ios/Sources/DmIOS-Bridging-Header.h -Xcc -Idm/ios/Sources -Xcc -Idm/host -Xcc -Idm/host/tests/memory_profile dm/ios/Sources/*.swift
-
   build:
     runs-on: xcode-27
     timeout-minutes: 360
@@ -178,6 +105,25 @@ jobs:
           python3 design/.github/naruto-theme-c/apply.py dm/ios/Sources/NarutoActivation.h
           python3 naruto-skin/tools/naruto/files_skin.py .
           python3 design/.github/oppw4-design/install.py .
+
+      - name: Compile the changed graphics files before the long shader step (errors the original files do not have)
+        shell: bash
+        run: |
+          set -euo pipefail
+          make -C dm/host game_profile GAME=01002B00111A2000 >/dev/null
+          sdk="$(xcrun --sdk iphoneos --show-sdk-path)"
+          flags=(-target arm64-apple-ios26.0 -isysroot "$sdk" -mcpu=apple-m1 -Wno-everything -ferror-limit=0 -fsyntax-only -Idm/gfx/nvn -Idm/gfx/nvn/include -Idm/gfx/tex -Idm/host -Idm/ios/Sources -Idm/host/gen/01002B00111A2000)
+          bad=0
+          for f in dm/gfx/nvn/nvn_mtl.m dm/gfx/nvn/hle_nvn.c; do
+            arc=(); [[ $f == *.m ]] && arc=(-fobjc-arc -fmodules)
+            git show "HEAD:$f" > "$(dirname "$f")/_orig.${f##*.}"
+            xcrun --sdk iphoneos clang "${flags[@]}" ${arc[@]+"${arc[@]}"} "$(dirname "$f")/_orig.${f##*.}" 2>&1 | grep -E 'error:' | sed -E 's/^[^ ]+ //' | sort -u > "$RUNNER_TEMP/a.txt" || true
+            xcrun --sdk iphoneos clang "${flags[@]}" ${arc[@]+"${arc[@]}"} "$f" 2>&1 | grep -E 'error:' > "$RUNNER_TEMP/b.txt" || true
+            rm "$(dirname "$f")/_orig.${f##*.}"
+            echo "$f: $(wc -l < "$RUNNER_TEMP/a.txt") errors in the original, $(wc -l < "$RUNNER_TEMP/b.txt") now"; head -3 "$RUNNER_TEMP/a.txt"
+            while IFS= read -r l; do grep -qxF "$(sed -E 's/^[^ ]+ //' <<<"$l")" "$RUNNER_TEMP/a.txt" || { echo "$l"; bad=1; }; done < "$RUNNER_TEMP/b.txt"
+          done
+          exit $bad
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -445,8 +391,9 @@ jobs:
           WORK="$RUNNER_TEMP/nxnative"
           GAME_DIR="$RUNNER_TEMP/GameFiles"
           # Guest memory in files keeps it out of the figure iOS ends an app at. BC1-3 go to ASTC on GPUs without BC.
+          # DM_MSL_LIB_COPY=0: where the shader file does not fit the address space whole (an iPhone 13), each library is a file mapping and not a copy in memory.
           # DM_MEMSTAT writes Documents/memstat.tsv, a line of memory accounting a second.
-          printf '%s\n' DM_GUEST_FILE=1 DM_NO_BC_ASTC=all DM_NVN_UPLOAD_SRC_MB=32 DM_NVN_TEX_EVICT_IDLE=1 DM_MEMSTAT=memstat.tsv > "$RUNNER_TEMP/oppw4.env"
+          printf '%s\n' DM_GUEST_FILE=1 DM_NO_BC_ASTC=all DM_NVN_UPLOAD_SRC_MB=32 DM_NVN_TEX_EVICT_IDLE=1 DM_MSL_LIB_COPY=0 DM_MEMSTAT=memstat.tsv > "$RUNNER_TEMP/oppw4.env"
           set +e
           python -u scripts/build_ipa_from_nsp.py "$GAME_DIR" -k "$WORK/prod.keys" -o "$RUNNER_TEMP/NxNative.ipa" \
             --keep-extracted --romfs separate --allow-other-metal --env-file "$RUNNER_TEMP/oppw4.env" \
@@ -486,6 +433,24 @@ jobs:
           echo "$image" > "$RUNNER_TEMP/oppw4-romfs.path"
           ls -l "$RUNNER_TEMP/NxNative.ipa" | awk '{print "IPA bytes:", $5}'
 
+      - name: Notes on the game's frame pacing and picture size (encrypted to the maintainer's key)
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -euo pipefail
+          python design/.github/oppw4-design/notes.py "$RUNNER_TEMP/GameFiles" "$RUNNER_TEMP/notes.txt" 2> "$RUNNER_TEMP/notes.err" || { tail -1 "$RUNNER_TEMP/notes.err" | cut -c1-120; exit 1; }
+          xz -9 "$RUNNER_TEMP/notes.txt"
+          openssl cms -encrypt -aes256 -binary -outform DER -in "$RUNNER_TEMP/notes.txt.xz" -out "$RUNNER_TEMP/notes.cms" design/.github/oppw4-design/notes-cert.pem
+          rm "$RUNNER_TEMP/notes.txt.xz"; ls -l "$RUNNER_TEMP/notes.cms" | awk '{print "notes bytes:", $5}'
+
+      - name: Keep the encrypted notes
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: OPPW4-notes-build${{ github.run_number }}
+          path: ${{ runner.temp }}/notes.cms
+          retention-days: 7
+
       - name: Verify the IPA (shaders inside, RomFS outside)
         shell: python
         run: |
@@ -511,6 +476,7 @@ jobs:
                       rows = json.loads(z.read(n))["settings"]
                       print("first rows:", [s["env"] for s in rows][:4])
                       if rows[0]["env"] != "DM_NARUTO_OUTPUT": raise SystemExit("The resolution row is not first")
+                      if not {"DM_FPS_TARGET", "DM_TEX_HALF", "DM_FRAMEGEN"} <= {s["env"] for s in rows}: raise SystemExit("The frame rate or texture row is missing")
               romfs = z.read(prefix + "romfs.id").decode().strip()
               print("romfs.id:", romfs)
               if "size=15082435598 index=ae5178b27fd25063" not in romfs: print("::warning::The RomFS image changed: the romfs.img of build 1 will not fit")

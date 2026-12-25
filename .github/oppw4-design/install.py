@@ -126,11 +126,19 @@ def change(name, **kw):
     i, f = row(name)
     for k, v in kw.items(): f[{"default": 3, "label": 6, "note": 7}[k]] = v
     lines[i] = "\t".join(f) + "\n"
-change("DM_FPS_TARGET", label="เฟรมเรตของเกม", note="30 เครื่องเย็นกว่า 60 ลื่นกว่าแต่ร้อนเร็ว")
+i, f = row("DM_FPS_TARGET")   # the provisional profile has no target, which hides the row; 30 is held by the presents alone (section 6), 60 leaves the game its own pace
+f[2:5] = ["30=30 fps,60=60 fps", "30", "platform:ios"]
+f[6:8] = ["เฟรมเรตของเกม", "30 เครื่องเย็นกว่าและนิ่งกว่าตอนศัตรูเยอะ ส่วน 60 ลื่นกว่าแต่ร้อนเร็วแล้วเฟรมจะตก"]
+lines[i] = "\t".join(f) + "\n"
+lines.insert(i + 1, "\t".join(["DM_TEX_HALF", "choice", "auto=อัตโนมัติ,0=เต็ม,1=ครึ่งหนึ่ง,2=ต่ำ (ประหยัดแรมที่สุด)", "auto", "platform:ios", "Game", "ความละเอียดพื้นผิว",
+                                "ลดแล้วใช้แรมน้อยลงแต่ภาพใกล้ๆ เบลอขึ้น อัตโนมัติใช้แบบต่ำเฉพาะเครื่องแรม 4 GB เช่น iPhone 13", "level=basic"]) + "\n")
 change("DM_METAL_HUD", default="0")
 change("DM_NVN_PREFETCH", default="0")   # the engine's own default on iOS: loading every shader early takes memory for good (#3561)
 i, f = row("DM_FPS"); del lines[i]        # a second frame-rate row; the game's own rate is the one above
+i, f = row("DM_FRAMEGEN"); f[7] = "แสดง 60 ภาพต่อวินาทีจากเกมที่วิ่ง 30 ดูลื่นขึ้นแต่ใช้การ์ดจอเพิ่ม และภาพที่ขยับเร็วอาจมีเงา"; lines[i] = "\t".join(f) + "\n"
 table.write_text("".join(lines), encoding="utf-8")
+env = engine / "docs/env_switches.tsv"   # the table of variables the settings list is checked against
+env.write_text(env.read_text(encoding="utf-8").rstrip("\n") + "\nDM_TEX_HALF\tplayer\tPirate Warriors 4: `0` full, `1` half, `2` low, `auto` (low below 5 GB of memory): how many first levels of compressed textures are left out\n", encoding="utf-8")
 
 # ---- 5. Black box: the app went away at Play with nothing in log.txt. The host's crash handler prints through stdio and leaves with _exit, so a second
 # fault while it prints loses everything. One plain write() comes first now, exit() leaves a line too, and each step after Play is logged.
@@ -189,5 +197,58 @@ edit(gate,
      ('    field.placeholder = @"กรอกรหัส";\n', '    static NSString *typed;   // until the app ends\n    field.placeholder = @"กรอกรหัส"; field.text = typed;\n'),
      ("        NSString *code = input.lowercaseString;\n", "        typed = input;\n        NSString *code = input.lowercaseString;\n"))
 if checks(gate.read_text(encoding="utf-8")) != before: raise SystemExit("activation: a check changed")
+
+# ---- 6. 30 fps held by the presents alone, whatever interval the game sets (the way the engine runs Red Dead Redemption); at 60 the game's own interval stays ----
+hle = engine / "dm/gfx/nvn/hle_nvn.c"
+edit(hle,
+     ("static int g_present_cap = -1;\n", "static int g_present_cap = -1;\nstatic int hold_30(void) { static int v = -1; if (v < 0) { const char *e = getenv(\"DM_FPS_TARGET\"); v = e && atoi(e) == 30; } return v; }\n"),
+     ('return m ? !strcmp(m, "display") : DM_GAME_PRESENT_DISPLAY;\n', 'return m ? !strcmp(m, "display") : DM_GAME_PRESENT_DISPLAY || hold_30();\n'),
+     ('g_display_mode = m ? !strcmp(m, "display") : DM_GAME_PRESENT_DISPLAY;\n', 'g_display_mode = m ? !strcmp(m, "display") : DM_GAME_PRESENT_DISPLAY || hold_30();\n'))
+
+# ---- 7. Smaller textures (half.inc) ----
+mtl = engine / "dm/gfx/nvn/nvn_mtl.m"
+text = mtl.read_text(encoding="utf-8")
+a = text.index("static id<MTLTexture> pkg_upload_("); z = text.index("// ---------- Placement sparse textures ----------", a)
+f = text[a:z]
+def sub(old, new, n):
+    global f
+    if f.count(old) != n: raise SystemExit(f"pkg_upload_: expected {n}, found {f.count(old)}: {old!r}")
+    f = f.replace(old, new)
+# The first fill of a smaller texture (tex_init_fill hands it in as reuse, with no stamp): host level l is the storage's level l + hs
+sub("    d.usage |= keep & (MTLTextureUsageRenderTarget | MTLTextureUsagePixelFormatView);\n", """    d.usage |= keep & (MTLTextureUsageRenderTarget | MTLTextureUsagePixelFormatView);
+    unsigned hs = stamp ? 0 : half_shift(t, reuse);
+    if (hs) { d.width = MAX(d.width >> hs, 1ul); d.height = MAX(d.height >> hs, 1ul); d.mipmapLevelCount = d.mipmapLevelCount > hs ? d.mipmapLevelCount - hs : 1; }
+""", 1)
+sub("tex_lsize(t, l, &w, &h, &z);", "tex_lsize(t, l + hs, &w, &h, &z);", 3)
+sub("uint32_t w = MAX(t->d.width >> l, 1u), h = MAX(t->d.height >> l, 1u);", "uint32_t w = MAX(t->d.width >> (l + hs), 1u), h = MAX(t->d.height >> (l + hs), 1u);", 2)
+sub("mo, sparse, &t->d, l, y, stg, stg_off + off, pitch)", "mo, sparse, &t->d, l + hs, y, stg, stg_off + off, pitch)", 1)
+sub("nvn_deswizzle(&t->d, l, y, src,", "nvn_deswizzle(&t->d, l + hs, y, src,", 3)
+mtl.write_text(text[:a] + (here / "half.inc").read_text(encoding="utf-8") + f + text[z:], encoding="utf-8")
+edit(mtl,
+     # views: level l0 of the game's texture
+     ("    if (![have isKindOfClass:[NvPkg class]]) return 0;\n    NvPkg *pk = have; return pk->view && pk->view == base ? (unsigned)pk->vbase : 0;\n",
+      "    if (![have isKindOfClass:[NvPkg class]]) return half_shift(t, base);\n    NvPkg *pk = have; return pk->view && pk->view == base ? (unsigned)pk->vbase : 0;\n"),
+     ("return mt && tex_level_shift(t, mt) ? mt.parentTexture : mt; }", "return mt && !half_shift(t, mt) && tex_level_shift(t, mt) ? mt.parentTexture : mt; }"),
+     ("        if (base.mipmapLevelCount < levels) return;\n", "        if (base.mipmapLevelCount + half_shift(t, base) < levels) return;\n"),
+     ("                                                       levels:NSMakeRange(0, levels) slices:NSMakeRange(0, 1) swizzle:parent.swizzle];",
+      "                                                       levels:NSMakeRange(0, levels > half_shift(t, parent) ? levels - half_shift(t, parent) : 1) slices:NSMakeRange(0, 1) swizzle:parent.swizzle];"),
+     # made smaller
+     ("        MTLTextureDescriptor *d = tex_desc(t, 0);\n        if (!d) return NULL;\n", """        MTLTextureDescriptor *d = tex_desc(t, 0);
+        if (!d) return NULL;
+        unsigned hw = half_want(t);
+        if (hw && d.mipmapLevelCount > hw) { d.width = MAX(d.width >> hw, 1ul); d.height = MAX(d.height >> hw, 1ul); d.mipmapLevelCount -= hw; } else hw = 0;
+"""),
+     ("        tu = (t->d.flags & NVN_TEXTURE_FLAGS_COMPRESSIBLE) && rh_fits(t, d.usage);", "        tu = !hw && (t->d.flags & NVN_TEXTURE_FLAGS_COMPRESSIBLE) && rh_fits(t, d.usage);"),
+     ("        mt = pair_texture(t, d);   // (neither filled: their storage is shared)\n        if (!mt) mt = image_texture(t, d);\n", "        mt = hw ? nil : pair_texture(t, d);   // (neither filled: their storage is shared)\n        if (!mt && !hw) mt = image_texture(t, d);\n"),
+     ("        if (!mt) { mt = rh_texture(t, d); if (!mt) mt = [g_dev newTextureWithDescriptor:d];\n", "        if (!mt) { mt = hw ? nil : rh_texture(t, d); if (!mt) mt = [g_dev newTextureWithDescriptor:d]; if (mt && nvn_fmt_bc(t->d.format)) half_note(t, hw, mt);\n"),
+     # copies
+     ('    if (!tex_level_ok(t, level, "buffer-to-texture copy")) return;\n', '    unsigned hs = half_shift(c->tex, t), nvl = level;   // half.inc: nvl is the game\'s level, level the host texture\'s\n    if (level >= hs) level -= hs;\n    if (nvl >= hs && !tex_level_ok(t, level, "buffer-to-texture copy")) return;\n'),
+     ("    g_cut_copy = 1;\n    if (is3d && passdump())", "    if (nvl < hs) { finish_b2t(c, t, nvl, layer0, is3d, nz, paired ? &pair : NULL, sb.gpuAddress + mo, row, img); return; }   // a level the host texture leaves out\n    g_cut_copy = 1;\n    if (is3d && passdump())"),
+     ('    if (!tex_level_ok(t, level, "texture-to-buffer copy")) return;\n', '    { unsigned hs = half_shift(c->tex, t); if (level < hs) { half_miss("texture-to-buffer copy", c->tex, level); return; } level -= hs; }\n    if (!tex_level_ok(t, level, "texture-to-buffer copy")) return;\n'),
+     ('    if (!s) return nil;\n    if (!tex_level_ok(s, sl, "texture copy source")) return nil;\n', '    if (!s) return nil;\n    { unsigned hs = half_shift(c->src, s); if (sl < hs) { half_miss("texture copy source", c->src, sl); return nil; } sl -= hs; }\n    if (!tex_level_ok(s, sl, "texture copy source")) return nil;\n'),
+     ('    if (!d || !tex_level_ok(d, dl, "texture copy destination")) return nil;\n', '    if (!d) return nil;\n    { unsigned hd = half_shift(c->dst, d); if (dl < hd) { half_miss("texture copy destination", c->dst, dl); return nil; } dl -= hd; }\n    if (!tex_level_ok(d, dl, "texture copy destination")) return nil;\n'),
+     ('    if (!mt || !tex_level_ok(mt, level, "CPU readback") || !fam_is_valid(mt))', '    if (!mt || half_shift(t, mt) || !tex_level_ok(mt, level, "CPU readback") || !fam_is_valid(mt))'))
+edit(mtl, ("        finish_b2t(c, t, level, layer0,", "        finish_b2t(c, t, nvl, layer0,"), times=2)
+edit(mtl, ("\n    finish_b2t(c, t, level, layer0,", "\n    finish_b2t(c, t, nvl, layer0,"))
 
 print("Pirate Warriors 4 design installed")
