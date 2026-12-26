@@ -102,8 +102,8 @@ jobs:
           set -uo pipefail
           cd engine/dm/tools/nx_extract
           dotnet build -c Release -p:PublishAot=false -o "$RUNNER_TEMP/nx" > "$RUNNER_TEMP/dotnet.log" 2>&1 || { tail -5 "$RUNNER_TEMP/dotnet.log" | cut -c1-300; exit 1; }
-          dotnet "$RUNNER_TEMP/nx/nx_extract.dll" "$RUNNER_TEMP/nxnative/prod.keys" "$RUNNER_TEMP/nxnative/update.nsp" - "$RUNNER_TEMP/x" --manifest > "$RUNNER_TEMP/x.log" 2>&1
-          echo "exit $?"; sed -E 's/[0-9A-Fa-f]{32,}/<hex>/g' "$RUNNER_TEMP/x.log" | tail -5 | cut -c1-300
+          dotnet "$RUNNER_TEMP/nx/nx_extract.dll" "$RUNNER_TEMP/nxnative/prod.keys" "$RUNNER_TEMP/nxnative/update.nsp" - "$RUNNER_TEMP/x" --manifest > "$RUNNER_TEMP/x.log" 2>&1 || echo "exit $?"   # the update alone has no whole RomFS, so it stops there, after the program
+          sed -E 's/[0-9A-Fa-f]{32,}/<hex>/g' "$RUNNER_TEMP/x.log" | head -12 | cut -c1-300; find "$RUNNER_TEMP/x"* -maxdepth 2 | grep -v log | head
           m="$(find "$RUNNER_TEMP/x" -name main -type f 2>/dev/null | head -1)"; test -n "$m" || { echo "::error::The program was not read"; exit 1; }
           cp "$m" "$RUNNER_TEMP/main"
       - name: Look (encrypted)
