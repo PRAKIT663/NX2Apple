@@ -1,0 +1,144 @@
+# Reads the owner's own copy of Pirate Warriors 4 (the update alone) and answers the questions of .github/oppw4-look/look.txt about its code.
+# The answers are printed encrypted to the maintainer's key; no game file is kept.
+name: Pirate Warriors 4 - look
+on:
+  push:
+    branches: [oppw4-probe]
+    paths: ['.github/workflows/look-oppw4.yml', '.github/oppw4-look/look.txt', '.github/oppw4-look/look.py']
+permissions:
+  contents: read
+concurrency:
+  group: oppw4-look
+  cancel-in-progress: true
+jobs:
+  look:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: design
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: mianmuhammadse/nxnative-nobc
+          ref: 9d12f4ef33edf96728ecefaee80c9db26f5c1e16
+          path: engine
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+      - name: Install
+        run: python -m pip install -q lz4 'capstone>=5,<6' gdown
+      - name: Download the update and the keys
+        env:
+          UPDATE_URL: ${{ secrets.OPPW4_UPDATE_URL }}
+          KEYS_URL: ${{ secrets.Keys_URL }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          WORK="$RUNNER_TEMP/nxnative"; mkdir -p "$WORK"
+          download_file() {
+            local url="$1"
+            local output="$2"
+            local file_id
+
+            if [[ -z "${url:-}" ]]; then
+              echo "::error::A required download URL is empty."
+              exit 1
+            fi
+
+            if [[ "$url" == *"gofile.io"* ]]; then
+              echo "Downloading $(basename "$output") from Gofile..."
+              curl -sL --proto "=https" --fail --retry 3 -A "Mozilla/5.0" -o "$output" "$url"
+            else
+              file_id="$(python - "$url" <<'PY'
+          import re
+          import sys
+          from urllib.parse import parse_qs, urlparse
+
+          url = sys.argv[1].strip()
+          parsed = urlparse(url)
+          query = parse_qs(parsed.query)
+          file_id = None
+
+          if parsed.netloc.lower() in ("drive.google.com", "www.drive.google.com"):
+              match = re.search(r"/file/d/([^/]+)", parsed.path)
+              if match:
+                  file_id = match.group(1)
+              elif query.get("id"):
+                  file_id = query["id"][0]
+
+          if not file_id and re.fullmatch(r"[-A-Za-z0-9_]{20,}", url):
+              file_id = url
+
+          if not file_id:
+              raise SystemExit("Could not extract a Google Drive file ID.")
+
+          print(file_id)
+          PY
+              )"
+              echo "Downloading $(basename "$output")..."
+              gdown "$file_id" -O "$output" >/dev/null 2>&1 || { echo "::error::Google Drive did not give $(basename "$output"): check that the file is shared with anyone who has the link, and its daily download quota."; exit 1; }
+            fi
+
+            if [[ ! -s "$output" ]]; then
+              echo "::error::Downloaded file is empty."
+              exit 1
+            fi
+
+            file "$output"
+          }
+
+          download_file "$KEYS_URL" "$WORK/prod.keys"
+          download_file "$UPDATE_URL" "$WORK/update.nsp"
+          chmod 600 "$WORK/prod.keys"
+      - name: Read the program out of the update
+        shell: bash
+        run: |
+          set -uo pipefail
+          cd engine/dm/tools/nx_extract
+          dotnet build -c Release -p:PublishAot=false -o "$RUNNER_TEMP/nx" > "$RUNNER_TEMP/dotnet.log" 2>&1 || { tail -5 "$RUNNER_TEMP/dotnet.log" | cut -c1-300; exit 1; }
+          dotnet "$RUNNER_TEMP/nx/nx_extract.dll" "$RUNNER_TEMP/nxnative/prod.keys" "$RUNNER_TEMP/nxnative/update.nsp" - "$RUNNER_TEMP/x" --manifest > "$RUNNER_TEMP/x.log" 2>&1
+          echo "exit $?"; sed -E 's/[0-9A-Fa-f]{32,}/<hex>/g' "$RUNNER_TEMP/x.log" | tail -5 | cut -c1-300
+          m="$(find "$RUNNER_TEMP/x" -name main -type f 2>/dev/null | head -1)"; test -n "$m" || { echo "::error::The program was not read"; exit 1; }
+          cp "$m" "$RUNNER_TEMP/main"
+      - name: Look (encrypted)
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/cert.pem" <<'PEM'
+          -----BEGIN CERTIFICATE-----
+          MIIECTCCAnGgAwIBAgIUf5tgqWhoDVm0FFSX1JuFijl3bsEwDQYJKoZIhvcNAQEL
+          BQAwFDESMBAGA1UEAwwJZm5yNC1sb29rMB4XDTI2MTIyMzAwMDQ1NloXDTI3MDIy
+          MTAwMDQ1NlowFDESMBAGA1UEAwwJZm5yNC1sb29rMIIBojANBgkqhkiG9w0BAQEF
+          AAOCAY8AMIIBigKCAYEAmV/DdaqEzphvUgQGU8bHmLBmhAQEgMylP/UKulrOzlJK
+          oEDY2TZAXjNyqKN2jiqIjCRI5+xM0924GTX0BXvQy7bMqur7vd9htcDpvg3zQ34Y
+          yKCWLY9vvRVrCtDGgwltn+8J8Y4v14U+h0/yuP+H9ZX3b055Nw2mYpdt4X5eYpxb
+          carThHHMPu4NVQkaQSRlV+aTdWxtgvlciLF3D7K3KuaBymy1uB5bfvoCAyJNJE2S
+          J14prv+7S8Sc7O04L+MgFpLRngoleW1aBFeb82KKcHDmkved91CZG0A91rI0zFw5
+          TW0b+HEvIn/AaZDwnxtRrMS4tAKE/rRiRaBYNNj/rznqdptNUR0lEiQ/Yf4JCpj4
+          IVIcntRz480qleuONTeVB6YJwv/sPYCPSaaDBQRhdixRGTVMwDSVXDLgGlWN9vrO
+          2xH+Gthlw66CUHIRblBvapyhKBe/NSB6xsU0HfDh77pJAJKAQM6DAMl9Zsdg72sk
+          TpA4EvaWK1NKAABBGppbAgMBAAGjUzBRMB0GA1UdDgQWBBRx4TIRA6umelaJZmVN
+          HPR1na+XGzAfBgNVHSMEGDAWgBRx4TIRA6umelaJZmVNHPR1na+XGzAPBgNVHRMB
+          Af8EBTADAQH/MA0GCSqGSIb3DQEBCwUAA4IBgQB3CPr2KOtkns6gTapTG2ZSPu0K
+          OIVnnqflL4Gfl2jHCqbzBwrs4Rd/0QRd6cQfaQc5YadleRgkeZ7WpjxGfexJ42ja
+          yK9QDcrdJNTF2MeHET77eeFUJo9y+Iupox5RM+3zzBN3fDybJj+MaH+yFxI1uvA6
+          BqxgwTdOufrwcd4qfbxDLa8KF5HmqUejY70DOEAUNLB8OT8yh29VTYwux/Dct02B
+          OFZ9FfpqpZ32n2zK8rCtnJDjyv7QUFhWrgYWHUrZB6OuWmh4SpoD2xIfFN0xaW8z
+          nqU3ajo2Hqs8Q/j/WvITQl+6xvIzloU7twuRWv4gQAhioyPBB/kdW9mFMWLYGwtL
+          56+KL9oG+FkaAKBLYmTcWa8mDfOQs7qVCnx8NSpFpFRkdRCy5nHi/z/sRzv3daYV
+          NUWwwdU6yZTfdrY/fMhgHiM1e25z5C7UZBT6sr6qLMR3cSHD2rb2F92lYTcnELU0
+          qIUnmrJlJlX5YXKTXQRKFEEjNUmwWnxWcVNDw7E=
+          -----END CERTIFICATE-----
+          PEM
+          python design/.github/oppw4-look/look.py "$RUNNER_TEMP/main" design/.github/oppw4-look/look.txt "$RUNNER_TEMP/out.txt" 2> "$RUNNER_TEMP/err" || { tail -2 "$RUNNER_TEMP/err" | cut -c1-200; exit 1; }
+          xz -9 "$RUNNER_TEMP/out.txt"
+          openssl cms -encrypt -aes256 -binary -outform DER -in "$RUNNER_TEMP/out.txt.xz" -out "$RUNNER_TEMP/out.cms" "$RUNNER_TEMP/cert.pem"
+          echo "NOTES BEGIN"; base64 -w 4000 "$RUNNER_TEMP/out.cms"; echo; echo "NOTES END"
+      - if: always()
+        run: rm -rf "$RUNNER_TEMP/nxnative" "$RUNNER_TEMP/x" "$RUNNER_TEMP/main" "$RUNNER_TEMP"/out.*
