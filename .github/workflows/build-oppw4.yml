@@ -9,7 +9,7 @@ name: NxNative - Pirate Warriors 4 (experimental)
 on:
   push:
     branches: [oppw4-probe]
-    paths: ['.github/workflows/build-oppw4.yml', '.github/oppw4-design/**']
+    paths: ['.github/workflows/build-oppw4.yml']   # a build takes two hours: only when this file changes, or by hand
   workflow_dispatch:
     inputs:
       with_romfs:
@@ -114,7 +114,7 @@ jobs:
           sdk="$(xcrun --sdk iphoneos --show-sdk-path)"
           flags=(-target arm64-apple-ios26.0 -isysroot "$sdk" -mcpu=apple-m1 -Wno-everything -ferror-limit=0 -fsyntax-only -Idm/gfx/nvn -Idm/gfx/nvn/include -Idm/gfx/tex -Idm/host -Idm/ios/Sources -Idm/host/gen/01002B00111A2000)
           bad=0
-          for f in dm/gfx/nvn/nvn_mtl.m dm/gfx/nvn/hle_nvn.c; do
+          for f in dm/gfx/nvn/nvn_mtl.m dm/gfx/nvn/hle_nvn.c dm/host/loader.c; do
             arc=(); [[ $f == *.m ]] && arc=(-fobjc-arc -fmodules)
             git show "HEAD:$f" > "$(dirname "$f")/_orig.${f##*.}"
             xcrun --sdk iphoneos clang "${flags[@]}" ${arc[@]+"${arc[@]}"} "$(dirname "$f")/_orig.${f##*.}" 2>&1 | grep -E 'error:' | sed -E 's/^[^ ]+ //' | sort -u > "$RUNNER_TEMP/a.txt" || true
@@ -433,24 +433,6 @@ jobs:
           echo "$image" > "$RUNNER_TEMP/oppw4-romfs.path"
           ls -l "$RUNNER_TEMP/NxNative.ipa" | awk '{print "IPA bytes:", $5}'
 
-      - name: Notes on the game's frame pacing and picture size (encrypted to the maintainer's key)
-        continue-on-error: true
-        shell: bash
-        run: |
-          set -euo pipefail
-          python design/.github/oppw4-design/notes.py "$RUNNER_TEMP/GameFiles" "$RUNNER_TEMP/notes.txt" 2> "$RUNNER_TEMP/notes.err" || { tail -1 "$RUNNER_TEMP/notes.err" | cut -c1-120; exit 1; }
-          xz -9 "$RUNNER_TEMP/notes.txt"
-          openssl cms -encrypt -aes256 -binary -outform DER -in "$RUNNER_TEMP/notes.txt.xz" -out "$RUNNER_TEMP/notes.cms" design/.github/oppw4-design/notes-cert.pem
-          rm "$RUNNER_TEMP/notes.txt.xz"; ls -l "$RUNNER_TEMP/notes.cms" | awk '{print "notes bytes:", $5}'
-
-      - name: Keep the encrypted notes
-        continue-on-error: true
-        uses: actions/upload-artifact@v4
-        with:
-          name: OPPW4-notes-build${{ github.run_number }}
-          path: ${{ runner.temp }}/notes.cms
-          retention-days: 7
-
       - name: Verify the IPA (shaders inside, RomFS outside)
         shell: python
         run: |
@@ -476,7 +458,7 @@ jobs:
                       rows = json.loads(z.read(n))["settings"]
                       print("first rows:", [s["env"] for s in rows][:4])
                       if rows[0]["env"] != "DM_NARUTO_OUTPUT": raise SystemExit("The resolution row is not first")
-                      if not {"DM_FPS_TARGET", "DM_TEX_HALF", "DM_FRAMEGEN"} <= {s["env"] for s in rows}: raise SystemExit("The frame rate or texture row is missing")
+                      if not {"DM_PW_RES", "DM_FPS_TARGET", "DM_TEX_HALF", "DM_FRAMEGEN"} <= {s["env"] for s in rows}: raise SystemExit("The frame rate or texture row is missing")
               romfs = z.read(prefix + "romfs.id").decode().strip()
               print("romfs.id:", romfs)
               if "size=15082435598 index=ae5178b27fd25063" not in romfs: print("::warning::The RomFS image changed: the romfs.img of build 1 will not fit")

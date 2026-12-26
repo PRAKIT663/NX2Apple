@@ -118,7 +118,7 @@ def row(name):
 i, f = row("DM_NARUTO_OUTPUT")
 if [o.split("=")[0] for o in f[2].split(",")] != ["0", "480", "540", "720", "-1"]: raise SystemExit("settings: resolution choices changed")
 f[2] = "0=อัตโนมัติ,360=360p,432=432p,480=480p,540=540p,720=720p,1080=1080p,-1=ตามหน้าจอ"
-f[6] = "ความละเอียดภาพ"
+f[6] = "ขนาดภาพส่งออกจอ"
 f[7] = "ยิ่งต่ำยิ่งเย็นและลื่นขึ้น ยิ่งสูงยิ่งคม อัตโนมัติใช้ 540p และลดเป็น 480p เมื่อเครื่องร้อนหรือเปิดโหมดประหยัดพลังงาน"
 del lines[i]
 at, _ = row("DM_FPS_TARGET"); lines.insert(at, "\t".join(f) + "\n")
@@ -130,7 +130,9 @@ i, f = row("DM_FPS_TARGET")   # the provisional profile has no target, which hid
 f[2:5] = ["30=30 fps,60=60 fps", "30", "platform:ios"]
 f[6:8] = ["เฟรมเรตของเกม", "30 เครื่องเย็นกว่าและนิ่งกว่าตอนศัตรูเยอะ ส่วน 60 ลื่นกว่าแต่ร้อนเร็วแล้วเฟรมจะตก"]
 lines[i] = "\t".join(f) + "\n"
-lines.insert(i + 1, "\t".join(["DM_TEX_HALF", "choice", "auto=อัตโนมัติ,0=เต็ม,1=ครึ่งหนึ่ง,2=ต่ำ (ประหยัดแรมที่สุด)", "auto", "platform:ios", "Game", "ความละเอียดพื้นผิว",
+lines.insert(i + 1, "\t".join(["DM_PW_RES", "choice", "360=360p,405=405p,450=450p,510=510p (ค่าเดิมของเกม),600=600p,720=720p,900=900p (คมสุด)", "510", "platform:ios", "Game", "ความละเอียดในเกม",
+                                "ขนาดที่เกมวาดฉากต่อสู้จริง ยิ่งต่ำการ์ดจอยิ่งเบาและเครื่องร้อนช้าลง ตัวหนังสือกับเมนูคมเท่าเดิม", "level=basic"]) + "\n")
+lines.insert(i + 2, "\t".join(["DM_TEX_HALF", "choice", "auto=อัตโนมัติ,0=เต็ม,1=ครึ่งหนึ่ง,2=ต่ำ (ประหยัดแรมที่สุด)", "auto", "platform:ios", "Game", "ความละเอียดพื้นผิว",
                                 "ลดแล้วใช้แรมน้อยลงแต่ภาพใกล้ๆ เบลอขึ้น อัตโนมัติใช้แบบต่ำเฉพาะเครื่องแรม 4 GB เช่น iPhone 13", "level=basic"]) + "\n")
 change("DM_METAL_HUD", default="0")
 change("DM_NVN_PREFETCH", default="0")   # the engine's own default on iOS: loading every shader early takes memory for good (#3561)
@@ -138,7 +140,8 @@ i, f = row("DM_FPS"); del lines[i]        # a second frame-rate row; the game's 
 i, f = row("DM_FRAMEGEN"); f[7] = "แสดง 60 ภาพต่อวินาทีจากเกมที่วิ่ง 30 ดูลื่นขึ้นแต่ใช้การ์ดจอเพิ่ม และภาพที่ขยับเร็วอาจมีเงา"; lines[i] = "\t".join(f) + "\n"
 table.write_text("".join(lines), encoding="utf-8")
 env = engine / "docs/env_switches.tsv"   # the table of variables the settings list is checked against
-env.write_text(env.read_text(encoding="utf-8").rstrip("\n") + "\nDM_TEX_HALF\tplayer\tPirate Warriors 4: `0` full, `1` half, `2` low, `auto` (low below 5 GB of memory): how many first levels of compressed textures are left out\n", encoding="utf-8")
+env.write_text(env.read_text(encoding="utf-8").rstrip("\n") + "\nDM_TEX_HALF\tplayer\tPirate Warriors 4: `0` full, `1` half, `2` low, `auto` (low below 5 GB of memory): how many first levels of compressed textures are left out\n"
+               "DM_PW_RES\tplayer\tPirate Warriors 4: the height the scene is drawn at in the handheld mode, 360 to 900 (510 = the game's own)\n", encoding="utf-8")
 
 # ---- 5. Black box: the app went away at Play with nothing in log.txt. The host's crash handler prints through stdio and leaves with _exit, so a second
 # fault while it prints loses everything. One plain write() comes first now, exit() leaves a line too, and each step after Play is logged.
@@ -250,5 +253,28 @@ edit(mtl,
      ('    if (!mt || !tex_level_ok(mt, level, "CPU readback") || !fam_is_valid(mt))', '    if (!mt || half_shift(t, mt) || !tex_level_ok(mt, level, "CPU readback") || !fam_is_valid(mt))'))
 edit(mtl, ("        finish_b2t(c, t, level, layer0,", "        finish_b2t(c, t, nvl, layer0,"), times=2)
 edit(mtl, ("\n    finish_b2t(c, t, level, layer0,", "\n    finish_b2t(c, t, nvl, layer0,"))
+
+# ---- 8. The height the scene is drawn at. In handheld mode the game draws into a part of its 1600x900 pictures: 17/30 of them (907x510), and 2/3 in a few scenes (left as they are,
+# that number is shared with other code). Two numbers of update 1.8.7's main say so, next to its code and used by nothing else: the scale, and 1.2 times it for the same picture seen from
+# the 1920x1080 screen. They are changed when the game starts, only where the numbers are the expected ones.
+edit(engine / "dm/host/loader.c",
+     ("void dm_fps_state_apply(void) {\n", """#include <mach/mach.h>
+static void pw_resolution(void) {
+    const char *e = getenv("DM_PW_RES"); int h = e ? atoi(e) : 0; if (!h || h == 510) return;
+    if (h < 360 || h > 900) { LOG("[RED] DM_PW_RES=%s: 360 to 900; keeping the game's size", e); return; }
+    for (int i = 0; i < g_nmod; i++) {
+        module_t *m = &g_mod[i]; if (strcmp(m->name, "main") || m->size < 0x15ef03c) continue;
+        uint32_t a, b; memcpy(&a, m->base + 0x15eebc4, 4); memcpy(&b, m->base + 0x15ef038, 4);
+        if (a != 0x3f111111 || b != 0x3f2e147b) { LOG("[RED] DM_PW_RES: another version of the game (%#x %#x); keeping its size", a, b); return; }
+        float s = h == 900 ? 1.0f : (h + 0.01f) / 900.0f, t = s * 1.2f > 1.0f ? 1.0f : s * 1.2f;
+        kern_return_t k = vm_write(mach_task_self(), (vm_address_t)(m->base + 0x15eebc4), (vm_offset_t)&s, 4);
+        if (k == KERN_SUCCESS) k = vm_write(mach_task_self(), (vm_address_t)(m->base + 0x15ef038), (vm_offset_t)&t, 4);
+        if (k == KERN_SUCCESS) LOG("main: the scene is drawn %d lines high (DM_PW_RES; the game's own is 510)", h);
+        else LOG("[RED] DM_PW_RES=%d: the size could not be changed (%d)", h, (int)k);
+    }
+}
+void dm_fps_state_apply(void) {
+    pw_resolution();
+"""))
 
 print("Pirate Warriors 4 design installed")
