@@ -64,7 +64,7 @@ env:
 
 jobs:
   mk1:
-    runs-on: xcode-27
+    runs-on: ${{ inputs.mode == 'build' && 'xcode-27' || 'macos-latest' }}   # only the build needs Xcode 27, whose runners are often all taken
     timeout-minutes: 360
     steps:
       - name: Check the settings before anything is downloaded
