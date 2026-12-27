@@ -1,0 +1,676 @@
+diff --git a/dm/host/hle_fs.c b/dm/host/hle_fs.c
+index eb257a48..271e610b 100644
+--- a/dm/host/hle_fs.c
++++ b/dm/host/hle_fs.c
+@@ -694,13 +694,21 @@ static const char *aoc_overlay_env(int index) {
+     char key[40]; snprintf(key, sizeof key, "DM_AOC_OVERLAY_%d", index);
+     return getenv(key);
+ }
++// DM_AOC_MOUNTED=<file> (iOS main.m, DLC import): the index of each add-on content the game mounted in this run, one a line, for the count on the settings screen
++static void aoc_mounted(int index) {
++    static _Atomic unsigned char done[2001]; const char *path = getenv("DM_AOC_MOUNTED");
++    if (!path || !*path || index < 1 || index > 2000 || atomic_exchange(&done[index], 1)) return;
++    FILE *f = fopen(path, "a"); if (f) { fprintf(f, "%d\n", index); fclose(f); }
++}
+ HLE_FORCE("_ZN2nn2fs17MountAddOnContentEPKciPvm", "fsp-srv; add-on content → DM_AOC_DIR/<index> (read-only), with DM_AOC_OVERLAY_<index> first when set", Result, h_fs_MountAoc, const char *name, int index, void *cache, size_t sz) {
+     (void)cache; (void)sz; char dir[1024];
+     if (!aoc_dir(dir, sizeof dir, index)) {
+         LOG("fs mount add-on content %s: index %d does not exist (DM_AOC_DIR=%s)", name, index, getenv("DM_AOC_DIR") ? getenv("DM_AOC_DIR") : "unset");
+         return RES_TARGET_NOT_FOUND;
+     }
+-    return mount_impl(name, dir, 1, 0, 1, 1, aoc_overlay_env(index), -1);
++    Result rc = mount_impl(name, dir, 1, 0, 1, 1, aoc_overlay_env(index), -1);
++    if (rc == RES_OK) aoc_mounted(index);
++    return rc;
+ }
+ // System data archives are firmware content, which the host does not ship. A player can supply their own console's: <DM_SYSTEM_DIR>/sysdata/<id as 16 hex digits>/ holds an archive's
+ // RomFS files, mounted read-only. Without it, the two Mii model archives are the host's stand-in, one directory of files in their shared layout with every part blank (hle_mii.c
+diff --git a/dm/host/hle_misc.c b/dm/host/hle_misc.c
+index 12578fd3..144a2608 100644
+--- a/dm/host/hle_misc.c
++++ b/dm/host/hle_misc.c
+@@ -28,6 +28,7 @@ static void aoc_load(void) {
+         if (d) closedir(d);
+         for (int i = 1; i <= 2000; i++) if (seen[i]) g_aoc[g_naoc++] = i;
+     }
++    const char *seen_file = getenv("DM_AOC_MOUNTED"); FILE *sf = seen_file && *seen_file ? fopen(seen_file, "w") : NULL; if (sf) fclose(sf);   // a new run: nothing mounted yet (hle_fs.c aoc_mounted)
+     static char list[2000 * 5 + 1]; list[0] = 0; for (int i = 0; i < g_naoc; i++) snprintf(list + strlen(list), sizeof list - strlen(list), "%s%d", i ? "," : "", g_aoc[i]);
+     LOG("aoc: reporting %d add-on contents {%s} (%s)", g_naoc, list, why);
+ }
+diff --git a/dm/ios/Sources/DmIOS-Bridging-Header.h b/dm/ios/Sources/DmIOS-Bridging-Header.h
+index c63e36f5..23d66b16 100644
+--- a/dm/ios/Sources/DmIOS-Bridging-Header.h
++++ b/dm/ios/Sources/DmIOS-Bridging-Header.h
+@@ -3,4 +3,7 @@
+ #import "DmGameMenu.h"
+ #import "DmRotation.h"
+ #include "save_sync.h"
++const char *dm_dlc_summary(void);   // main.m, dlc_import.h: NULL when this app has no DLC import
++const char *dm_dlc_details(void);
++void dm_dlc_refresh(void);
+ int front_screen_max_fps(void);   // front.h, front_ios.m: the Frame rate row offers 40 and 120 only on a 120 Hz screen (LauncherSettings.swift offeredOptions)
+diff --git a/dm/ios/Sources/Launcher.swift b/dm/ios/Sources/Launcher.swift
+index 513914b3..f63290c9 100644
+--- a/dm/ios/Sources/Launcher.swift
++++ b/dm/ios/Sources/Launcher.swift
+@@ -63,6 +63,8 @@ private struct LauncherView: View {
+     @State private var pickingCloudFolder = false
+     @State private var cloudFolder = ""
+     @State private var cloudNote = ""
++    @State private var dlcSummary: String?   // nil: no DLC import in this app (main.m dm_dlc_summary)
++    @State private var dlcDetails = ""
+     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+ 
+     private static let publisher: String? = LauncherPublisher.read()
+@@ -140,13 +142,24 @@ private struct LauncherView: View {
+         // Rotation turns the screen as soon as it is picked, before Play (front_ios.m dm_rotation_set); the saved pick at once when the screen shows
+         .onAppear {
+             refreshCloudSaves()
++            readDLC()   // main.m checked the folder at the start
+             LanPlay.follow(m)
+             if let v = m.values["DM_ROTATION"] { dm_rotation_set(v) }
+         }
++        // Back from the Files app: what was added or removed there counts at Play
++        .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in
++            guard dlcSummary != nil else { return }
++            dm_dlc_refresh(); readDLC()
++        }
+         .onChange(of: m.values["DM_NETWORK"] ?? "") { _, _ in LanPlay.follow(m) }
+         .onChange(of: m.values["DM_ROTATION"]) { _, v in if let v { dm_rotation_set(v) } }
+     }
+ 
++    private func readDLC() {
++        dlcSummary = dm_dlc_summary().map { String(cString: $0) }
++        dlcDetails = String(cString: dm_dlc_details())
++    }
++
+     private func refreshCloudSaves() {
+         var stale: ObjCBool = false
+         cloudFolder = dm_cloud_saves_path(&stale) ?? ""
+@@ -193,6 +206,18 @@ private struct LauncherView: View {
+                         clear: { dm_clear_cloud_saves(); refreshCloudSaves(); cloudNote = "" }
+                     )
+                 }
++                if let dlcSummary {
++                    Box {
++                        HStack(spacing: 12) {
++                            RowLabel(icon: "puzzlepiece.extension") {
++                                Text("DLC")
++                                Text(dlcSummary).font(.callout).foregroundStyle(.secondary)
++                            }
++                            Spacer(minLength: 8)
++                            InfoButton(title: "DLC", text: dlcDetails)
++                        }
++                    }
++                }
+                 if PrewarmManifestUpdate.available || PrewarmUpload.available {
+                     Box {
+                         if PrewarmManifestUpdate.available { PrewarmManifestRow() }
+diff --git a/dm/ios/Sources/dlc_import.h b/dm/ios/Sources/dlc_import.h
+new file mode 100644
+index 00000000..1c705458
+--- /dev/null
++++ b/dm/ios/Sources/dlc_import.h
+@@ -0,0 +1,152 @@
++// DLC a player adds in the Files app: Documents/DLC/<any name>.nxdlc, made from their own DLC by make_nxdlc.py. No IPA rebuild.
++// A .nxdlc is the RomFS image the host already mounts (DMROMFS1, romfs_image.h) with a label between its data and its index, where the host never looks: one file, never copied or changed here.
++//   label = text "key=value" lines, zero padding, then a footer of 32 bytes that ends where the index starts: "NXDLCF1\0", u32 text length, u32 label size, u64 hash of the text, u64 0
++// Each start (and each refresh before Play) checks every file and fills a folder of links, <index>.img, with what passed: DM_AOC_DIR, which the host lists and mounts as before.
++// What does not pass is left out with the reason. It has to be: the host stops the game at an image it cannot read.
++// This checks that a file is whole and belongs to this game. It does not, and cannot, tell whether a DLC was bought; it makes no licence and lists nothing that has no content of its own.
++#pragma once
++#include <ctype.h>
++#include <dirent.h>
++#include <stdarg.h>
++#include "romfs_image.h"
++#include "romfs_identity.h"
++
++#define DLC_STATUS_FILE "DLC-status.txt"
++enum { DLC_MAX_INDEX = 2000, DLC_WINDOWS = 8, DLC_WINDOW = 256 << 10 };
++typedef struct { char file[256], name[128], why[256]; uint64_t title; int index; uint32_t version; int ok; } dlc_item;
++typedef struct {
++    uint64_t app; uint32_t version;   // the game in this app and its version (65536 steps: 1.29.0 is 1900544); 0 = not known
++    const char *shader_list;          // file: one DLC index a line whose shaders this app has; NULL or missing = none
++} dlc_app;
++typedef struct { dlc_item *item; int n, cap, ok, skipped, bundled; } dlc_report;
++
++static void dlc_why(dlc_item *it, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
++static void dlc_why(dlc_item *it, const char *fmt, ...) { va_list a; va_start(a, fmt); vsnprintf(it->why, sizeof it->why, fmt, a); va_end(a); it->ok = 0; }
++static uint64_t dlc_hash(uint64_t h, uint8_t *p, size_t n) { size_t z = (n + 7) & ~(size_t)7; memset(p + n, 0, z - n); return romfs_id_mix(h, p, z); }
++
++// Parts of the data spread over the file: a copy cut off, mixed up or full of zeros shows without reading gigabytes at each start
++static int dlc_sample(int fd, uint64_t from, uint64_t to, uint64_t *out) {
++    uint64_t len = to - from, h = 0xcbf29ce484222325ull; uint8_t *b = malloc(DLC_WINDOW + 8); int ok = b != NULL;
++    if (len <= (uint64_t)DLC_WINDOWS * DLC_WINDOW)
++        for (uint64_t at = 0; ok && at < len;) { size_t n = len - at < DLC_WINDOW ? (size_t)(len - at) : DLC_WINDOW; if ((ok = romfs_image_read(fd, b, n, (off_t)(from + at)))) h = dlc_hash(h, b, n); at += n; }
++    else
++        for (int i = 0; ok && i < DLC_WINDOWS; i++) { uint64_t at = (len - DLC_WINDOW) / (DLC_WINDOWS - 1) * (uint64_t)i; if ((ok = romfs_image_read(fd, b, DLC_WINDOW, (off_t)(from + at)))) h = dlc_hash(h, b, DLC_WINDOW); }
++    free(b); *out = h; return ok;
++}
++static const char *dlc_value(const char *text, const char *key, char *out, size_t cap) {   // "" when the label has no such line
++    size_t k = strlen(key); out[0] = 0;
++    for (const char *p = text; p && *p; p = strchr(p, '\n') ? strchr(p, '\n') + 1 : NULL)
++        if (!strncmp(p, key, k) && p[k] == '=') { size_t n = strcspn(p + k + 1, "\r\n"); if (n >= cap) { n = cap - 1; while (n && ((unsigned char)p[k + 1 + n] & 0xc0) == 0x80) n--; } memcpy(out, p + k + 1, n); out[n] = 0; break; }
++    return out;
++}
++static int dlc_number(const char *s, int base, uint64_t *out) { char *e; if (!isxdigit((unsigned char)*s)) return 0; errno = 0; *out = strtoull(s, &e, base); return !*e && !errno; }
++static const char *dlc_version_text(uint32_t v, char *b, size_t n) { if (v % 65536) snprintf(b, n, "v%u", v); else snprintf(b, n, "1.%u.0", v / 65536); return b; }
++static int dlc_listed(const char *path, int index) {
++    FILE *f = path ? fopen(path, "r") : NULL; int v, hit = 0; char line[64];
++    while (f && fgets(line, sizeof line, f)) if (sscanf(line, "%d", &v) == 1 && v == index) hit = 1;
++    if (f) fclose(f);
++    return hit;
++}
++static int dlc_ends(const char *s, const char *end) { size_t a = strlen(s), b = strlen(end); return a >= b && !strcasecmp(s + a - b, end); }
++
++static void dlc_check(const char *path, const dlc_app *app, dlc_item *it) {
++    static const char *const packages[] = {".nsp", ".nsz", ".xci", ".xcz", ".7z", ".zip", ".rar", ".nup"};
++    for (size_t i = 0; i < sizeof packages / sizeof *packages; i++) if (dlc_ends(it->file, packages[i])) { dlc_why(it, "ต้องแปลงเป็น .nxdlc ด้วย make_nxdlc.py ก่อน"); return; }
++    if (dlc_ends(it->file, ".img")) { dlc_why(it, "ไฟล์ .img ไม่มีข้อมูลว่าเป็น DLC ของเกมไหน ให้แปลงเป็น .nxdlc ก่อน"); return; }
++    if (!dlc_ends(it->file, ".nxdlc")) { dlc_why(it, "ไม่ใช่ไฟล์ .nxdlc"); return; }
++    struct stat st; uint8_t head[32], foot[32]; uint64_t ioff, magic_hash, v; uint32_t len, block; char *text = NULL, val[160];
++    if (lstat(path, &st) || !S_ISREG(st.st_mode)) { dlc_why(it, "เปิดไฟล์ไม่ได้"); return; }
++    romfs_img *m = romfs_image_open(path);
++    if (!m) { dlc_why(it, errno == EINVAL ? "ไฟล์ไม่ครบหรือเสีย ให้คัดลอกใหม่" : "อ่านไฟล์ไม่ได้ (errno %d)", errno); return; }
++    uint64_t files = 0; for (uint64_t i = 0; i < m->n; i++) files += m->e[i].type && m->e[i].b;
++    if (!romfs_image_read(m->fd, head, 32, 0)) { dlc_why(it, "อ่านไฟล์ไม่ได้"); goto end; }
++    memcpy(&ioff, head + 8, 8);
++    if (ioff < 96 || !romfs_image_read(m->fd, foot, 32, (off_t)(ioff - 32)) || memcmp(foot, "NXDLCF1", 8)) { dlc_why(it, "ไม่มีป้ายข้อมูล DLC ให้สร้างไฟล์ใหม่ด้วย make_nxdlc.py"); goto end; }
++    memcpy(&len, foot + 8, 4); memcpy(&block, foot + 12, 4); memcpy(&magic_hash, foot + 16, 8);
++    if (block < 64 || block > 65536 || block % 8 || block > ioff - 32 || !len || len > block - 32 || !(text = calloc(1, len + 16)) || !romfs_image_read(m->fd, text, len, (off_t)(ioff - block))
++        || memchr(text, 0, len) || dlc_hash(0xcbf29ce484222325ull, (uint8_t *)text, len) != magic_hash) { dlc_why(it, "ป้ายข้อมูล DLC เสีย"); goto end; }
++    dlc_value(text, "name", it->name, sizeof it->name);
++    if (strcmp(dlc_value(text, "format", val, sizeof val), "1")) { dlc_why(it, "สร้างด้วยเครื่องมือรุ่นใหม่กว่าแอปนี้"); goto end; }
++    if (!dlc_number(dlc_value(text, "title", val, sizeof val), 16, &it->title)) { dlc_why(it, "ป้ายข้อมูล DLC ไม่มี Title ID"); goto end; }
++    if (dlc_number(dlc_value(text, "version", val, sizeof val), 10, &v) && v <= UINT32_MAX) it->version = (uint32_t)v;
++    if (!app->app) { dlc_why(it, "แอปนี้ไม่บอก Title ID ของเกม จึงตรวจ DLC ไม่ได้"); goto end; }
++    if (it->title <= app->app + 0x1000 || it->title > app->app + 0x1000 + DLC_MAX_INDEX) { dlc_why(it, "เป็น DLC ของเกมอื่น (%016llX)", (unsigned long long)it->title); goto end; }
++    it->index = (int)(it->title - app->app - 0x1000);
++    if (!files) { dlc_why(it, "ไม่มีข้อมูลเกมอยู่ข้างใน มีแต่สิทธิ์ ซึ่งแอปตรวจไม่ได้ว่าเป็นของจริง"); goto end; }
++    if (dlc_number(dlc_value(text, "requires", val, sizeof val), 10, &v) && v && app->version && v > app->version) {
++        char a[32], b[32]; dlc_why(it, "ต้องใช้อัปเดต %s ขึ้นไป แต่แอปนี้เป็น %s", dlc_version_text((uint32_t)v, a, sizeof a), dlc_version_text(app->version, b, sizeof b)); goto end;
++    }
++    if (!dlc_number(dlc_value(text, "data", val, sizeof val), 16, &v)) { dlc_why(it, "ป้ายข้อมูล DLC ไม่มีค่าตรวจไฟล์"); goto end; }
++    uint64_t got; romfs_id id;
++    if (!dlc_sample(m->fd, 32, ioff - block, &got) || got != v || !dlc_number(dlc_value(text, "index", val, sizeof val), 16, &v) || !romfs_id_of_image(path, &id) || id.index != v) { dlc_why(it, "ข้อมูลในไฟล์ไม่ตรงกับตอนสร้าง ให้คัดลอกใหม่"); goto end; }
++    dlc_value(text, "shaders", val, sizeof val);
++    if (!strcmp(val, "yes") && !dlc_listed(app->shader_list, it->index)) { dlc_why(it, "มี Shader ของตัวเองที่แอปนี้ยังไม่มี ต้องบิลด์ IPA ที่รวม DLC นี้ก่อน"); goto end; }
++    it->ok = 1; it->why[0] = 0;
++    if (strcmp(val, "yes") && strcmp(val, "no")) snprintf(it->why, sizeof it->why, "ใช้ได้ แต่ไม่ทราบว่ามี Shader ของตัวเองไหม ถ้าภาพหายให้ลบออก");
++end:
++    free(text); romfs_image_close(m);
++}
++
++static int dlc_order(const void *a, const void *b) { const dlc_item *x = a, *y = b; return strcasecmp(x->file, y->file) ? strcasecmp(x->file, y->file) : strcmp(x->file, y->file); }
++static void dlc_free(dlc_report *r) { free(r->item); memset(r, 0, sizeof *r); }
++
++// Checks dir (the player's), then makes ready the folder of links for DM_AOC_DIR: what the app was packed with (bundled, may be NULL), and over it what the player added. Number of DLC the game will see, -1 when ready cannot be made
++static int dlc_scan(const char *dir, const char *bundled, const char *ready, const dlc_app *app, dlc_report *r) {
++    memset(r, 0, sizeof *r); struct dirent *e; DIR *d = opendir(dir); char p[1400], q[1400]; static uint8_t have[DLC_MAX_INDEX + 1]; memset(have, 0, sizeof have); int links = 0;
++    while (d && (e = readdir(d))) {
++        struct stat st;
++        if (e->d_name[0] == '.' || !strcmp(e->d_name, DLC_STATUS_FILE) || strlen(e->d_name) >= sizeof r->item->file) continue;
++        if (snprintf(p, sizeof p, "%s/%s", dir, e->d_name) >= (int)sizeof p || lstat(p, &st) || S_ISDIR(st.st_mode)) continue;
++        if (r->n == r->cap) { int c = r->cap ? r->cap * 2 : 16; dlc_item *g = realloc(r->item, (size_t)c * sizeof *g); if (!g) break; r->item = g; r->cap = c; }
++        memset(&r->item[r->n], 0, sizeof *r->item); snprintf(r->item[r->n++].file, sizeof r->item->file, "%s", e->d_name);
++    }
++    if (d) closedir(d);
++    if (r->n) qsort(r->item, (size_t)r->n, sizeof *r->item, dlc_order);
++    for (int i = 0; i < r->n; i++) { snprintf(p, sizeof p, "%s/%s", dir, r->item[i].file); dlc_check(p, app, &r->item[i]); }
++    for (int i = 0; i < r->n; i++) for (int k = 0; k < i; k++) {   // the same DLC twice: the newer version, the first of equal ones
++        dlc_item *a = &r->item[k], *b = &r->item[i]; if (!a->ok || !b->ok || a->index != b->index) continue;
++        dlc_item *lose = b->version > a->version ? a : b; dlc_why(lose, "ซ้ำกับ %.180s", (lose == a ? b : a)->file);
++    }
++    if (mkdir(ready, 0755) && errno != EEXIST) return -1;
++    if (!(d = opendir(ready))) return -1;
++    while ((e = readdir(d))) if (strcmp(e->d_name, ".") && strcmp(e->d_name, "..") && snprintf(q, sizeof q, "%s/%s", ready, e->d_name) < (int)sizeof q) unlink(q);   // links only: what they name stays
++    closedir(d);
++    for (int i = 0; i < r->n; i++) {
++        dlc_item *it = &r->item[i]; if (!it->ok) { r->skipped++; continue; }
++        snprintf(p, sizeof p, "%s/%s", dir, it->file); snprintf(q, sizeof q, "%s/%d.img", ready, it->index);
++        if (symlink(p, q)) { dlc_why(it, "เตรียมไฟล์ให้เกมไม่ได้ (errno %d)", errno); r->skipped++; } else { have[it->index] = 1; r->ok++; links++; }
++    }
++    if (bundled && (d = opendir(bundled))) {
++        while ((e = readdir(d))) {
++            char *end; long i = strtol(e->d_name, &end, 10);
++            if (!isdigit((unsigned char)e->d_name[0]) || (*end && strcmp(end, ".img")) || i < 1 || i > DLC_MAX_INDEX || have[i]) continue;
++            snprintf(p, sizeof p, "%s/%s", bundled, e->d_name); snprintf(q, sizeof q, "%s/%s", ready, e->d_name);
++            if (!symlink(p, q)) { have[i] = 1; r->bundled++; links++; }
++        }
++        closedir(d);
++    }
++    return links;
++}
++static void dlc_summary(const dlc_report *r, char *out, size_t n) {
++    int k = snprintf(out, n, "พบ %d รายการ · ใช้ได้ %d", r->n + r->bundled, r->ok + r->bundled);
++    if (r->skipped && k > 0 && (size_t)k < n) snprintf(out + k, n - (size_t)k, " · ข้าม %d", r->skipped);
++}
++// The report the player can open in the Files app. opened: how many the game mounted in its last run, -1 when there was none
++static int dlc_write_status(const char *dir, const dlc_report *r, const dlc_app *app, int opened) {
++    char p[1400], t[1400], s[160], v[32]; snprintf(p, sizeof p, "%s/%s", dir, DLC_STATUS_FILE); snprintf(t, sizeof t, "%s/.%s.new", dir, DLC_STATUS_FILE);
++    FILE *f = fopen(t, "w"); if (!f) return 0;
++    dlc_summary(r, s, sizeof s);
++    fprintf(f, "DLC: %s\nเกม: %016llX", s, (unsigned long long)app->app); if (app->version) fprintf(f, " เวอร์ชัน %s", dlc_version_text(app->version, v, sizeof v));
++    if (opened >= 0) fprintf(f, "\nรอบล่าสุดเกมเปิดอ่าน %d รายการ", opened);
++    fprintf(f, "\n\n"); if (r->bundled) fprintf(f, "[ใช้ได้] มากับแอป %d รายการ\n", r->bundled);
++    for (int i = 0; i < r->n; i++) {
++        const dlc_item *it = &r->item[i];
++        fprintf(f, "[%s] %s", it->ok ? "ใช้ได้" : "ข้าม", it->file); if (it->name[0]) fprintf(f, " - %s", it->name);
++        if (it->index) fprintf(f, " (ลำดับ %d, v%u)", it->index, it->version);
++        fprintf(f, "%s%s\n", it->why[0] ? "\n    " : "", it->why);
++    }
++    fprintf(f, "\nวางไฟล์ .nxdlc ในโฟลเดอร์นี้เพื่อเพิ่ม ลบไฟล์เพื่อเอาออก แล้วเปิดแอปใหม่\n");
++    int bad = ferror(f); if (fclose(f) || bad || rename(t, p)) { unlink(t); return 0; }
++    return 1;
++}
++static int dlc_opened(const char *log) { FILE *f = log ? fopen(log, "r") : NULL; int n = 0, v; if (!f) return -1; while (fscanf(f, "%d", &v) == 1) n++; fclose(f); return n; }
+diff --git a/dm/ios/Sources/main.m b/dm/ios/Sources/main.m
+index 9f36b20b..8062264a 100644
+--- a/dm/ios/Sources/main.m
++++ b/dm/ios/Sources/main.m
+@@ -13,6 +13,7 @@
+ #include "front.h"
+ #include "romfs_image.h"
+ #include "romfs_identity.h"
++#include "dlc_import.h"
+ #include "player_env.h"
+ #include "session_events.h"
+ #ifndef DM_PLAYER_BUILD
+@@ -86,6 +87,58 @@ static NSString *romfs_locate(NSString *prog) {   // prog: a game of several pro
+     return nil;
+ }
+ 
++// DLC import (dlc_import.h): only in an app with <App>/dm/dlc.txt (build_ipa.sh DM_DLC_IMPORT=1): "title=", "version=", then the index of each DLC whose shaders the app was built with, one a line.
++// Every other app keeps the lookup below as it is. A Documents/aoc with something in it, or a DM_AOC_DIR set from outside, still wins over it.
++static char g_dlc_dir[1024], g_dlc_ready[1024], g_dlc_bundled[1024], g_dlc_config[1024], g_dlc_mounted[1024], g_dlc_summary[256], *g_dlc_details;
++static dlc_app g_dlc_app; static int g_dlc_last = -1;
++
++static NSString *dlc_text(const char *s) { return [NSString stringWithUTF8String:s] ?: @"?"; }   // a file name iOS cannot read as UTF-8 must not end the app
++const char *dm_dlc_summary(void) { return g_dlc_dir[0] ? g_dlc_summary : NULL; }   // NULL: no DLC import in this app, and no row
++const char *dm_dlc_details(void) { return g_dlc_details ?: ""; }
++// At the start, and again whenever the launcher comes back to the front: the game reads the list only after Play, so a file added meanwhile counts without closing the app
++void dm_dlc_refresh(void) {
++    if (!g_dlc_dir[0]) return;
++    dlc_report r; int n = dlc_scan(g_dlc_dir, g_dlc_bundled[0] ? g_dlc_bundled : NULL, g_dlc_ready, &g_dlc_app, &r);
++    if (n < 0) { snprintf(g_dlc_summary, sizeof g_dlc_summary, "เตรียมโฟลเดอร์ DLC ไม่ได้"); fprintf(stderr, "[RED] dlc: %s cannot be made (errno=%d); the game sees no DLC\n", g_dlc_ready, errno); dlc_free(&r); return; }
++    dlc_summary(&r, g_dlc_summary, sizeof g_dlc_summary);
++    NSMutableString *t = [NSMutableString string];
++    if (g_dlc_last >= 0) [t appendFormat:@"รอบล่าสุดเกมเปิดอ่าน %d รายการ\n", g_dlc_last];
++    if (r.bundled) [t appendFormat:@"มากับแอป %d รายการ\n", r.bundled];
++    fprintf(stderr, "dlc: found %d in Documents/DLC, %d usable, %d skipped, %d from the app; the game sees %d\n", r.n, r.ok, r.skipped, r.bundled, n);
++    for (int i = 0; i < r.n; i++) {
++        const dlc_item *it = &r.item[i];
++        fprintf(stderr, "dlc: %s %s index %d v%u%s%s\n", it->ok ? "ok" : "skipped", it->file, it->index, it->version, it->why[0] ? ": " : "", it->why);
++        [t appendFormat:@"%@ %@%@%@\n", it->ok ? @"✓" : @"✗", dlc_text(it->name[0] ? it->name : it->file), it->why[0] ? @"\n    " : @"", dlc_text(it->why)];
++    }
++    if (!r.n) [t appendString:@"วางไฟล์ .nxdlc ใน On My iPhone > เกมนี้ > DLC ผ่านแอปไฟล์\n"];
++    if (!dlc_write_status(g_dlc_dir, &r, &g_dlc_app, g_dlc_last)) fprintf(stderr, "dlc: %s could not be written (errno=%d)\n", DLC_STATUS_FILE, errno);
++    free(g_dlc_details); g_dlc_details = strdup(t.UTF8String ?: ""); dlc_free(&r);
++}
++static void dlc_import_locate(void) {   // before aoc_locate, which leaves a DM_AOC_DIR that is set alone
++    NSFileManager *fm = NSFileManager.defaultManager; NSString *res = NSBundle.mainBundle.resourcePath, *config = [res stringByAppendingPathComponent:@"dm/dlc.txt"]; char v[64]; uint64_t n;
++    NSString *text = [NSString stringWithContentsOfFile:config encoding:NSUTF8StringEncoding error:nil];
++    if (!text) return;
++    NSString *doc = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES)[0], *dir = [doc stringByAppendingPathComponent:@"DLC"];
++    NSString *support = [NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES)[0] stringByAppendingPathComponent:@"dlc"];
++    [fm createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
++    [fm createDirectoryAtPath:support withIntermediateDirectories:YES attributes:nil error:nil];
++    [[NSURL fileURLWithPath:dir] setResourceValue:@YES forKey:NSURLIsExcludedFromBackupKey error:nil];   // many GB the player has elsewhere
++    // push_romfs.sh leaves an empty Documents/aoc behind: that one chooses nothing
++    if (getenv("DM_AOC_DIR") || [fm contentsOfDirectoryAtPath:[doc stringByAppendingPathComponent:@"aoc"] error:nil].count) { fprintf(stderr, "dlc: Documents/DLC is not used: DM_AOC_DIR or Documents/aoc chooses the DLC\n"); return; }
++    if (dlc_number(dlc_value(text.UTF8String, "title", v, sizeof v), 16, &n)) g_dlc_app.app = n;
++    if (dlc_number(dlc_value(text.UTF8String, "version", v, sizeof v), 10, &n) && n <= UINT32_MAX) g_dlc_app.version = (uint32_t)n;
++    NSString *title = [NSBundle.mainBundle objectForInfoDictionaryKey:@"DMTitleID"];   // the app's own title ID has to agree
++    if (![title isKindOfClass:NSString.class] || !dlc_number(title.UTF8String, 16, &n) || n != g_dlc_app.app) { fprintf(stderr, "[RED] dlc: dm/dlc.txt is for %016llX, the app is %s: no DLC import\n", (unsigned long long)g_dlc_app.app, title.description.UTF8String ?: "unnamed"); return; }
++    snprintf(g_dlc_config, sizeof g_dlc_config, "%s", config.fileSystemRepresentation); g_dlc_app.shader_list = g_dlc_config;
++    snprintf(g_dlc_dir, sizeof g_dlc_dir, "%s", dir.fileSystemRepresentation);
++    snprintf(g_dlc_ready, sizeof g_dlc_ready, "%s", [support stringByAppendingPathComponent:@"ready"].fileSystemRepresentation);
++    snprintf(g_dlc_mounted, sizeof g_dlc_mounted, "%s", [support stringByAppendingPathComponent:@"mounted.txt"].fileSystemRepresentation);
++    NSString *bundled = [res stringByAppendingPathComponent:@"aoc"]; if ([fm fileExistsAtPath:bundled]) snprintf(g_dlc_bundled, sizeof g_dlc_bundled, "%s", bundled.fileSystemRepresentation);
++    g_dlc_last = dlc_opened(g_dlc_mounted);
++    setenv("DM_AOC_DIR", g_dlc_ready, 1); setenv("DM_AOC_MOUNTED", g_dlc_mounted, 1);
++    dm_dlc_refresh();
++}
++
+ // Add-on content (DLC): each DLC's RomFS image at <dir>/<index>.img (or a legacy <index>/ folder). Like the game files, Documents/aoc comes before <App>/aoc.
+ // A DM_AOC_DIR that is already set (env.txt, the launch environment) wins. The host mounts and counts the DLC from DM_AOC_DIR (hle_fs.c, hle_misc.c)
+ static void aoc_locate(void) {
+@@ -224,6 +277,7 @@ static int boot_env(void) {
+     setenv("DM_SYSTEM_DIR", [doc stringByAppendingPathComponent:@"system"].fileSystemRepresentation, 0);
+     setenv("DM_GUEST_FILE_DIR", NSTemporaryDirectory().fileSystemRepresentation, 0);   // DM_GUEST_FILE (hle_svc.c) keeps the guest's memory in files there
+     setenv("DM_FONT_DIR", [[res stringByAppendingPathComponent:@"dm"] stringByAppendingPathComponent:@"font"].fileSystemRepresentation, 0);   // Shared-font stand-ins (standard.ttf / nintendo_ext.ttf): iOS lacks the macOS font path
++    dlc_import_locate();   // Documents/DLC, in an app built for it
+     aoc_locate();   // add-on content: Documents/aoc, else <App>/aoc; an empty Documents/aoc explicitly selects no DLC
+     NSString *pso = [res stringByAppendingPathComponent:@"pso"];   // the pipeline archive made offline (build_ipa.sh, dm/gfx/tools/pso_offline.py): the shader pairs' bases, which the device then does not build
+     if ([fm fileExistsAtPath:pso]) setenv("DM_PSO_BUNDLE", pso.fileSystemRepresentation, 0);
+diff --git a/dm/ios/tools/build_ipa.sh b/dm/ios/tools/build_ipa.sh
+index 75bd23c0..a5b8b7a6 100755
+--- a/dm/ios/tools/build_ipa.sh
++++ b/dm/ios/tools/build_ipa.sh
+@@ -196,6 +196,13 @@ else [ "$GFXAPI" != nvn ] || t "no pipeline archive ($([ -n "${DM_PSO_GPUS+set}"
+ # The packed language (DMLanguage) is the Game language row's default, which settings.py makes the game's first language when it lacks DM_LANG: the screen and DM_LAUNCHER=0 then agree
+ LD=$("${DM_PYTHON:-python3}" -c 'import json, sys; print(next((s["default"] for s in json.load(open(sys.argv[1]))["settings"] if s["env"] == "DM_LANG"), ""))' $LJ) || die "launcher settings ($LJ)"
+ if [ -n "$LD" ] && [ "$LD" != "$DM_LANG" ]; then t "game language: the game has no $DM_LANG; packing $LD, its first"; export DM_LANG=$LD; fi
++# DLC import: DM_DLC_IMPORT=1 → dm/dlc.txt in the bundle, which turns on Documents/DLC (main.m, dlc_import.h). The indices are the DLC whose shaders this build translated: the packed ones (AOC),
++# and those in DM_DLC_SHADERS ("1 2 3") that were given to the shader split without being packed
++if [ "${DM_DLC_IMPORT:-0}" = 1 ]; then
++  mkdir -p Gen/dm; { echo "title=$TITLE_ID"; echo "version=${PKG#v}"
++    { if [ -n "$AOC" ] && [ -d "$AOC" ]; then ls "$AOC" | sed -n 's/^\([1-9][0-9]*\)\(\.img\)\{0,1\}$/\1/p'; fi; for i in ${DM_DLC_SHADERS:-}; do echo "$i"; done; } | sort -nu; } > Gen/dm/dlc.txt || die "dm/dlc.txt"
++  t "DLC import: $(tr '\n' ' ' < Gen/dm/dlc.txt)"
++fi
+ # Diagnostic build: DM_ENV_FILE=file → dm/env.txt in the bundle (main.m sets one environment variable per line at boot)
+ if [ -n "${DM_ENV_FILE:-}" ]; then cp "$DM_ENV_FILE" Gen/dm/env.txt || die "copy DM_ENV_FILE"; t "env: $(grep -v '^#' "$DM_ENV_FILE" | tr '\n' ' ')"; fi
+ if [ -n "${DM_IOS_VARIANT:-}" ]; then
+diff --git a/dm/tools/make_nxdlc.py b/dm/tools/make_nxdlc.py
+new file mode 100644
+index 00000000..62a95466
+--- /dev/null
++++ b/dm/tools/make_nxdlc.py
+@@ -0,0 +1,108 @@
++#!/usr/bin/env python3
++"""DLC images of the player's own DLC (<id>_build/aoc/<index>.img, which build_ipa_from_nsp.py extracts) → <title ID>.nxdlc files for the app's Documents/DLC folder (dm/ios/Sources/dlc_import.h).
++
++  make_nxdlc.py --app 01006560184E6000 --out DLC <id>_build/aoc            every image in the folder
++  make_nxdlc.py --app 01006560184E6000 --out DLC --list dlc.tsv <folder>   with versions and names
++dlc.tsv, one DLC a line, tab between: index, DLC version, game version it needs (0 = not known), name.   e.g.  3<tab>1835008<tab>1900544<tab>Pack 3
++
++The image's file data is copied as it is; only a label is added. A DLC without any data of its own (only a licence) is left out: the app could not tell where it came from. The images are read, never changed."""
++import argparse, os, re, struct, sys
++from pathlib import Path
++
++sys.path.insert(0, str(Path(__file__).resolve().parent)); sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'gfx/tools'))
++import romfs_image as ri
++
++WINDOWS, WINDOW, FOOT, MAX_INDEX = 8, 256 << 10, struct.Struct('<8sIIQQ'), 2000
++
++
++def fnv(data, h=ri._FNV_OFFSET):   # dlc_import.h dlc_hash: 64-bit words, the last one zero-padded
++    data = bytes(data) + b'\0' * (-len(data) % 8)
++    for (w,) in struct.iter_unpack('<Q', data): h = ((h ^ w) * ri._FNV_PRIME) & ri._MASK
++    return h
++
++
++def sample(f, start, end):   # dlc_import.h dlc_sample
++    size, h = end - start, ri._FNV_OFFSET
++    if size <= WINDOWS * WINDOW: spans = [(at, min(WINDOW, size - at)) for at in range(0, size, WINDOW)]
++    else: spans = [((size - WINDOW) // (WINDOWS - 1) * i, WINDOW) for i in range(WINDOWS)]
++    for at, n in spans:
++        f.seek(start + at); data = f.read(n)
++        if len(data) != n: raise ValueError('the image ends early')
++        h = fnv(data, h)
++    return h
++
++
++def shaders(img, mains=()):
++    """'yes': an Unreal pak in the DLC carries shaders of its own, which only a build can translate; 'no': its paks carry none; '': cannot be told (no Unreal pak, or an encrypted or unknown one)"""
++    import romfs, uepak
++    with romfs.reuse_descriptors([str(img)]):
++        paks = uepak.paks(str(img)); keys = uepak.Keys(mains); known = bool(paks)
++        for p in paks:
++            try:
++                key = keys(p) if mains else None
++                with uepak.open(p, 'rb') as f: encrypted = uepak.footer(f)[0]
++                if encrypted and not key: known = False; continue
++                if any(uepak.pak_shader_sources(p, key)): return 'yes'
++            except (OSError, ValueError, struct.error, IndexError): known = False
++    return 'no' if known else ''
++
++
++def make(img, dst, app, index, version=0, requires=0, name='', shader=''):
++    if not 1 <= index <= MAX_INDEX: raise ValueError(f'DLC index {index} is outside 1..{MAX_INDEX}')
++    if not any(not d and size for d, _, size in ri.read_index(img).values()): raise ValueError('no data inside, only a licence')
++    ri.identity(img)   # raises for a cut off image
++    name = re.sub(r'[\x00-\x1f]+', ' ', name).strip().encode()[:120].decode(errors='ignore')
++    with open(img, 'rb') as src:
++        magic, ioff, isz, count = ri.HEAD.unpack(src.read(ri.HEAD.size))
++        part = str(dst) + '.part'
++        def label(data, idx):
++            t = ['format=1', f'title={app + 0x1000 + index:016X}', f'version={version}', f'requires={requires}', f'name={name}', f'shaders={shader or "unknown"}', f'data={data:016x}', f'index={idx:016x}', '']
++            return '\n'.join(t).encode()
++        pad = -ioff % 8; text = label(0, 0); block = (len(text) + 7 & ~7) + FOOT.size; end = ioff + pad + block
++        try:
++            with open(part, 'w+b') as out:
++                out.write(ri.HEAD.pack(magic, end, isz, count)); left = ioff - ri.HEAD.size
++                while left:
++                    b = src.read(min(left, 8 << 20))
++                    if not b: raise ValueError('the image ends early')
++                    out.write(b); left -= len(b)
++                out.write(b'\0' * (pad + block)); index_bytes = src.read(isz); out.write(index_bytes); out.flush()
++                idx = fnv(index_bytes, fnv(ri.HEAD.pack(magic, end, isz, count)))
++                text = label(sample(out, ri.HEAD.size, end - block), idx)
++                out.seek(end - block); out.write(text)
++                out.seek(end - FOOT.size); out.write(FOOT.pack(b'NXDLCF1\0', len(text), block, fnv(text), 0))
++            os.replace(part, dst)
++        finally: Path(part).unlink(missing_ok=True)
++
++
++def read_list(path):
++    out = {}
++    for n, line in enumerate(Path(path).read_text(encoding='utf-8-sig').splitlines(), 1):
++        if not line.strip() or line.startswith('#'): continue
++        c = (line.split('\t') + ['', '', ''])[:4]
++        try: out[int(c[0])] = (int(c[1].lstrip('v') or 0), int(c[2].lstrip('v') or 0), c[3].strip())
++        except ValueError: raise SystemExit(f'{path}: line {n}: index, version, game version, name with tabs between')
++    return out
++
++
++def main():
++    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
++    ap.add_argument('folder', help='the folder of <index>.img'); ap.add_argument('--app', required=True, help="the game's title ID"); ap.add_argument('--out', required=True)
++    ap.add_argument('--list'); ap.add_argument('--main', help="the game's ExeFS/main, for a DLC whose Unreal paks are encrypted")
++    a = ap.parse_args()
++    if not re.fullmatch(r'[0-9A-Fa-f]{16}', a.app): ap.error('--app is 16 hex digits')
++    app, info, bad = int(a.app, 16), read_list(a.list) if a.list else {}, 0
++    imgs = sorted((int(p.stem), p) for p in Path(a.folder).glob('*.img') if re.fullmatch(r'[1-9]\d*', p.stem))
++    if not imgs: raise SystemExit(f'{a.folder}: no <index>.img')
++    Path(a.out).mkdir(parents=True, exist_ok=True)
++    for index, p in imgs:
++        version, requires, name = info.get(index, (0, 0, ''))
++        dst = Path(a.out) / f'{app + 0x1000 + index:016X}.nxdlc'
++        try:
++            s = shaders(p, [a.main] if a.main else ()); make(p, dst, app, index, version, requires, name, s)
++            print(f'{dst.name}: index {index}, v{version}, {dst.stat().st_size:,} bytes; ' + {'yes': 'has its own shaders: works only in an app built with this DLC', 'no': 'no shaders of its own', '': 'shaders: cannot be told'}[s])
++        except (OSError, ValueError, struct.error) as e: bad += 1; print(f'{p.name}: left out: {e}')
++    raise SystemExit(1 if bad == len(imgs) else 0)
++
++
++if __name__ == '__main__': main()
+diff --git a/dm/tools/tests/test_dlc_import.py b/dm/tools/tests/test_dlc_import.py
+new file mode 100644
+index 00000000..0b571806
+--- /dev/null
++++ b/dm/tools/tests/test_dlc_import.py
+@@ -0,0 +1,172 @@
++"""Documents/DLC (dm/ios/Sources/dlc_import.h) and make_nxdlc.py with made-up DLC only: no game data, no device."""
++from pathlib import Path
++import hashlib, os, re, shutil, struct, subprocess, sys, tempfile, unittest
++
++REPO = Path(__file__).resolve().parents[3]
++sys.path.insert(0, str(REPO / 'dm/tools'))
++import make_nxdlc as mk, romfs_image as ri
++
++APP, V129, V128 = 0x01006560184E6000, 1900544, 1835008
++HARNESS = r'''
++#define _GNU_SOURCE
++#include <stdarg.h>
++#include <pthread.h>
++#include <stdatomic.h>
++#include <strings.h>
++#include "dlc_import.h"
++#define LOG(f, ...) printf(f "\n", __VA_ARGS__)
++#define HLE_FORCE(guest, why, ret, name, ...) static ret name(__VA_ARGS__)   // the host's own bodies of the nn::aoc and nn::fs functions a game calls (hle_misc.c, hle_fs.c), as plain functions
++#define RES_OK 0u
++typedef uint32_t Result;
++static romfs_img *g_mounted;
++static romfs_img *img_open(const char *p) { return romfs_image_open(p); }
++static int guest_name(const char *d, const char *n, char *o, size_t c) { (void)d; snprintf(o, c, "%s", n); return 1; }
++static Result mount_impl(const char *name, const char *dir, int ro, int txn, int a, int b, const char *overlay, int user) {   // stands in for the mount table: an image it cannot open ends the game there
++    (void)name; (void)txn; (void)a; (void)b; (void)overlay; (void)user; romfs_image_close(g_mounted); if (!ro || !(g_mounted = romfs_image_open(dir))) exit(4); return RES_OK;
++}
++/*HOST*/
++int main(int c, char **v) {   // DLC folder, bundled or -, ready, title, version, config or -, mounted file
++    dlc_app a = {strtoull(v[4], 0, 16), (uint32_t)atoi(v[5]), strcmp(v[6], "-") ? v[6] : NULL}; dlc_report r; char s[256]; (void)c;
++    int n = dlc_scan(v[1], strcmp(v[2], "-") ? v[2] : NULL, v[3], &a, &r); dlc_summary(&r, s, sizeof s);
++    printf("links %d\nsummary %s\n", n, s);
++    for (int i = 0; i < r.n; i++) printf("item\t%s\t%d\t%d\t%s\t%s\n", r.item[i].file, r.item[i].ok, r.item[i].index, r.item[i].name, r.item[i].why);
++    if (!dlc_write_status(v[1], &r, &a, dlc_opened(v[7]))) return 3;
++    dlc_free(&r); setenv("DM_AOC_DIR", v[3], 1); setenv("DM_AOC_MOUNTED", v[7], 1);
++    int list[2001], got = h_aoc_List(list, 0, 2001); if (got != h_aoc_Count() || got != n) return 6;
++    for (int i = 0; i < got; i++) {   // what a game does: count, list, ask for the cache size, mount, read
++        size_t cache = 0; if (h_fs_QueryAocCache(&cache, list[i]) || !cache || h_fs_MountAoc("aoc", list[i], NULL, cache) || h_fs_MountAoc("aoc", list[i], NULL, cache)) return 7;
++        romfs_img *m = g_mounted;
++        for (uint64_t k = 0; k < m->n; k++) if (m->e[k].type) { char *b = calloc(1, m->e[k].b + 1); if (!romfs_image_read(m->fd, b, m->e[k].b, (off_t)m->e[k].a)) return 5; if (m->e[k].b < 100) printf("read %d %s\n", list[i], b); free(b); }
++    }
++    if (h_fs_MountAoc("aoc", 1999, NULL, 0) != RES_TARGET_NOT_FOUND) return 8;   // one it was not told of: an answer, not a crash
++    romfs_image_close(g_mounted);
++    return 0; }
++'''
++
++
++def pak(*names):   # an empty Unreal pak, version 11, whose directory lists names
++    d = b''.join(struct.pack('<i', len(n) + 1) + n.encode() + b'\0' for n in names)
++    def index(doff): return struct.pack('<i', 1) + b'\0' + struct.pack('<iQ', len(names), 0) + struct.pack('<i', 0) + struct.pack('<iQQ', 1, doff, len(d)) + b'\0' * 20 + struct.pack('<ii', 0, 0)
++    ix = index(len(index(0)))
++    foot = b'\0' * 17 + struct.pack('<IIQQ', 0x5A6F12E1, 11, 0, len(ix)) + hashlib.sha1(ix).digest() + b'\0' * 160
++    return ix + d + foot
++
++
++class Dlc(unittest.TestCase):
++    @classmethod
++    def setUpClass(cls):
++        t = tempfile.TemporaryDirectory(); cls.addClassCleanup(t.cleanup); cls.tools = Path(t.name)
++        misc, fs = (REPO / 'dm/host/hle_misc.c').read_text(), (REPO / 'dm/host/hle_fs.c').read_text()
++        host = (misc[misc.index('static int g_aoc[2000]'):misc.index('HLE_FORCE("_ZN2nn3aoc31GetAddOnContentListChangedEvent')]
++                + fs[fs.index('#define RES_TARGET_NOT_FOUND'):fs.index('// System data archives are firmware content')])
++        (cls.tools / 'h.c').write_text(HARNESS.replace('/*HOST*/', host)); cls.exe = cls.tools / 'h'
++        subprocess.run([os.environ.get('CC', 'cc'), '-std=gnu11', '-Wall', '-Wextra', '-Werror', '-Wno-unused-function', '-Wno-unused-parameter', '-fsanitize=address,undefined', '-g', f'-I{REPO / "dm/ios/Sources"}', f'-I{REPO / "dm/host"}', str(cls.tools / 'h.c'), '-lpthread', '-o', str(cls.exe)], check=True)
++
++    def setUp(self):
++        t = tempfile.TemporaryDirectory(); self.addCleanup(t.cleanup); self.t = Path(t.name); self.dlc = self.t / 'DLC'; self.dlc.mkdir(); self.n = 0
++
++    def image(self, files, dst=None):
++        self.n += 1; src = self.t / f'src{self.n}'
++        for name, data in files.items(): (src / name).parent.mkdir(parents=True, exist_ok=True); (src / name).write_bytes(data)
++        src.mkdir(exist_ok=True); dst = dst or self.t / f'{self.n}.img'; ri.pack(str(src), str(dst)); return dst
++
++    def dlc_file(self, index, *, file=None, files=None, version=V128, requires=0, name='', shader='no', app=APP):
++        dst = self.dlc / (file or f'{app + 0x1000 + index:016X}.nxdlc')
++        mk.make(self.image(files or {'a.txt': b'dlc %d' % index}), dst, app, index, version, requires, name, shader); return dst
++
++    def scan(self, version=V129, bundled='-', config='-', app=APP):
++        r = subprocess.run([str(self.exe), str(self.dlc), str(bundled), str(self.t / 'ready'), f'{app:016X}', str(version), str(config), str(self.t / 'mounted.txt')], capture_output=True, text=True)
++        self.assertEqual(r.returncode, 0, r.stdout + r.stderr); self.out = r.stdout
++        self.items = {c[1]: c[2:] for c in (l.split('\t') for l in r.stdout.splitlines()) if c[0] == 'item'}
++        return sorted(int(re.sub(r'\.img$', '', p.name)) for p in (self.t / 'ready').iterdir())
++
++    def skipped(self, file, words):
++        ok, _, _, why = self.items[Path(file).name]; self.assertEqual(ok, '0'); self.assertIn(words, why)
++
++    def test_several_dlc_reach_the_game_unchanged(self):
++        made = [self.dlc_file(i, name=f'ชุดที่ {i}') for i in (1, 2, 17, 2000)]; before = [p.read_bytes() for p in made]
++        self.assertEqual(self.scan(), [1, 2, 17, 2000]); self.assertIn('พบ 4 รายการ · ใช้ได้ 4', self.out)
++        self.assertIn('aoc: reporting 4 add-on contents {1,2,17,2000}', self.out); self.assertIn('read 17 dlc 17', self.out)
++        self.assertEqual((self.t / 'mounted.txt').read_text().split(), ['1', '2', '17', '2000'])
++        self.assertEqual([p.read_bytes() for p in made], before); self.scan()
++        text = (self.dlc / 'DLC-status.txt').read_text(); self.assertIn('รอบล่าสุดเกมเปิดอ่าน 4 รายการ', text); self.assertIn('ชุดที่ 17', text)
++
++    def test_add_and_remove(self):
++        self.assertEqual(self.scan(), []); a = self.dlc_file(1); self.assertEqual(self.scan(), [1]); self.dlc_file(2); self.assertEqual(self.scan(), [1, 2])
++        a.unlink(); self.assertEqual(self.scan(), [2])
++
++    def test_missing_folder(self):
++        self.dlc.rmdir()
++        r = subprocess.run([str(self.exe), str(self.dlc), '-', str(self.t / 'ready'), f'{APP:016X}', '0', '-', str(self.t / 'm')], capture_output=True, text=True)
++        self.assertEqual(r.returncode, 3); self.assertIn('links 0', r.stdout)
++
++    def test_other_game_and_version(self):
++        other = self.dlc_file(1, app=0x0100000000010000); new = self.dlc_file(2, requires=V129 + 65536); fits = self.dlc_file(3, requires=V129); self.dlc_file(4, requires=0)
++        self.assertEqual(self.scan(), [3, 4]); self.skipped(other, 'เกมอื่น'); self.skipped(new, 'ต้องใช้อัปเดต 1.30.0 ขึ้นไป แต่แอปนี้เป็น 1.29.0'); self.assertEqual(self.items[fits.name][0], '1')
++        self.assertEqual(self.scan(app=0), [])
++
++    def test_damage_is_skipped_and_the_rest_works(self):
++        big = {f'{i}.bin': os.urandom(1 << 20) for i in range(5)}; good = self.dlc_file(9)
++        cut = self.dlc_file(1, files=big); cut.write_bytes(cut.read_bytes()[:-1000])
++        half = self.dlc_file(2, files=big); half.write_bytes(half.read_bytes()[:2 << 20])
++        flip = self.dlc_file(3, files=big); b = bytearray(flip.read_bytes()); b[100] ^= 1; flip.write_bytes(b)
++        holes = self.dlc_file(4, files=big); b = bytearray(holes.read_bytes()); b[3 << 20:4 << 20] = bytes(1 << 20); holes.write_bytes(b)
++        label = self.dlc_file(5); label.write_bytes(label.read_bytes().replace(b'version=1835008', b'version=1835009'))
++        empty = self.dlc / 'empty.nxdlc'; empty.write_bytes(b''); junk = self.dlc / 'junk.nxdlc'; junk.write_bytes(os.urandom(5000))
++        plain = self.dlc / 'plain.nxdlc'; self.image({'a': b'x' * 200}, plain)
++        self.assertEqual(self.scan(), [9]); self.assertEqual(self.items[good.name][0], '1')
++        for f, w in ((cut, 'ไม่ครบ'), (half, 'ไม่ครบ'), (flip, 'ไม่ตรง'), (holes, 'ไม่ตรง'), (label, 'ป้ายข้อมูล DLC เสีย'), (empty, 'ไม่ครบ'), (junk, 'ไม่ครบ'), (plain, 'ไม่มีป้าย')): self.skipped(f, w)
++
++    def test_every_damaged_byte_of_the_label_and_index(self):
++        f = self.dlc_file(1); good = f.read_bytes(); end = struct.unpack_from('<Q', good, 8)[0]; block = struct.unpack_from('<I', good, end - 20)[0]
++        for at in [*range(0, 32), *range(end - 32, end - 8), *range(end - block, end - block + 40, 7), *range(end, len(good), 5)]:
++            b = bytearray(good); b[at] ^= 0x41; f.write_bytes(b); self.assertEqual(self.scan(), [], f'byte {at}')
++
++    def test_licence_only(self):
++        for files in ({}, {'marker': b''}):
++            with self.assertRaisesRegex(ValueError, 'only a licence'): mk.make(self.image(files), self.dlc / 'x.nxdlc', APP, 1)
++        # one made around the tool: the app says no too
++        read = ri.read_index; self.addCleanup(setattr, ri, 'read_index', read); ri.read_index = lambda p: {'a': (False, 32, 1)}
++        mk.make(self.image({'marker': b''}), self.dlc / 'x.nxdlc', APP, 1); ri.read_index = read
++        self.assertEqual(self.scan(), []); self.skipped('x.nxdlc', 'มีแต่สิทธิ์')
++
++    def test_duplicates(self):
++        self.dlc_file(5, file='a.nxdlc', version=65536); self.dlc_file(5, file='b.nxdlc', version=3 * 65536); self.dlc_file(5, file='c.nxdlc', version=3 * 65536); self.dlc_file(5, file='d.nxdlc', version=2 * 65536)
++        self.assertEqual(self.scan(), [5]); self.assertEqual([k for k, v in self.items.items() if v[0] == '1'], ['b.nxdlc'])
++        for f in 'acd': self.skipped(f'{f}.nxdlc', 'ซ้ำกับ b.nxdlc')
++
++    def test_shaders(self):
++        a, b, c = self.dlc_file(1, shader='yes'), self.dlc_file(2, shader='yes'), self.dlc_file(3, shader='')
++        config = self.t / 'dlc.txt'; config.write_text(f'title={APP:016X}\nversion={V129}\n2\n')
++        self.assertEqual(self.scan(config=config), [2, 3]); self.skipped(a, 'Shader'); self.assertIn('ไม่ทราบ', self.items[c.name][3])
++
++    def test_other_files(self):
++        for n in ('game.nsp', 'pack.NSZ', 'x.zip', '3.img', 'note.txt', '.hidden.nxdlc'): (self.dlc / n).write_bytes(b'1')
++        (self.dlc / 'folder.nxdlc').mkdir(); (self.dlc / 'link.nxdlc').symlink_to(self.t / 'nowhere')
++        self.assertEqual(self.scan(), []); self.skipped('game.nsp', 'make_nxdlc'); self.skipped('pack.NSZ', 'make_nxdlc'); self.skipped('3.img', '.img'); self.skipped('note.txt', '.nxdlc'); self.skipped('link.nxdlc', 'เปิด')
++        self.assertEqual(len(self.items), 6)
++
++    def test_bundled_dlc_stay_and_an_added_one_wins(self):
++        app = self.t / 'aoc'; app.mkdir()
++        for i in (1, 2, 3): self.image({'a.txt': b'bundled %d' % i}, app / f'{i}.img')
++        (app / 'readme').write_text('x'); self.dlc_file(2)
++        self.assertEqual(self.scan(bundled=app), [1, 2, 3]); self.assertIn('พบ 3 รายการ · ใช้ได้ 3', self.out)
++        self.assertIn('read 1 bundled 1', self.out); self.assertIn('read 2 dlc 2', self.out)
++        self.assertEqual(sorted(p.name for p in app.glob('*.img')), ['1.img', '2.img', '3.img'])
++
++    def test_many(self):
++        for i in range(1, 251): self.dlc_file(i)
++        self.assertEqual(len(self.scan()), 250)
++
++    def test_command_line_and_shader_detection(self):
++        aoc = self.t / 'aoc'; aoc.mkdir()
++        self.image({'MK12/Content/Paks/a.pak': pak('x.uasset', 'y.ubulk')}, aoc / '1.img'); self.image({'p/b.pak': pak('ShaderArchive-A.ushaderbytecode')}, aoc / '2.img')
++        self.image({'p/c.pak': b'?' * 400}, aoc / '3.img'); self.image({'m': b''}, aoc / '4.img'); before = {p.name: p.read_bytes() for p in aoc.glob('*.img')}
++        tsv = self.t / 'dlc.tsv'; tsv.write_text(f'1\t{V128}\t{V129}\tตัวละครชุดที่หนึ่ง\n', encoding='utf-8')
++        r = subprocess.run([sys.executable, str(REPO / 'dm/tools/make_nxdlc.py'), '--app', f'{APP:016X}', '--out', str(self.dlc), '--list', str(tsv), str(aoc)], capture_output=True, text=True)
++        self.assertEqual(r.returncode, 0, r.stdout + r.stderr); lines = r.stdout.splitlines()
++        self.assertIn('no shaders of its own', lines[0]); self.assertIn('works only in an app built', lines[1]); self.assertIn('cannot be told', lines[2]); self.assertIn('4.img: left out', lines[3])
++        self.assertEqual(self.scan(), [1, 3]); self.assertEqual(self.items['01006560184E7001.nxdlc'][2], 'ตัวละครชุดที่หนึ่ง'); self.assertEqual({p.name: p.read_bytes() for p in aoc.glob('*.img')}, before)
++
++
++if __name__ == '__main__': unittest.main()
+diff --git a/docs/env_switches.tsv b/docs/env_switches.tsv
+index dac4161e..18c38438 100644
+--- a/docs/env_switches.tsv
++++ b/docs/env_switches.tsv
+@@ -6,6 +6,7 @@ DM_ALIAS_WINDOWS	diagnostic	`=<MB>` logs every 30 s how much of each window of t
+ DM_ALLOW_OTHER_METAL	switch	`1` lets `own_compilers.py` build the shader libraries with a Metal compiler other than the one in `dmsh_chain.lock` (it stops otherwise, GitHub issue #242); the NSP script sets it for `--allow-other-metal`
+ DM_AMIIBO	path	An amiibo dump (a raw `.bin`) placed on the virtual NFC reader from the start: the game's first tag detection finds it (the Mac window's Amiibo menu and `DM_CTL` scan one while the game runs)
+ DM_AOC_DIR	path	Folder of add-on content: one numbered subfolder per DLC index holding that DLC's RomFS, reported by `aoc` and mounted read-only; the app, the Mac launcher and the NSP script set it when the build has DLC
++DM_AOC_MOUNTED	path	File that gets the index of each add-on content the game mounted in this run, one a line; the iOS app sets it for the DLC count of a build with `DM_DLC_IMPORT=1`
+ DM_AOC_OVERLAY_<n>	path	`=<dir>[:<dir>…]`: mod folders for add-on content index `<n>`, searched in order before `DM_AOC_DIR/<n>` as `DM_ROMFS_OVERLAY` is before `DM_ROMFS`; with either set, ARH1 indexes and archives (`.arh` / `.ard`) pack matching mod files as members (`hle_fs.c`, Mod folders for add-on content / Archive members of mod folders)
+ DM_AOC_OWNED	switch	`0` reports no add-on content even when `DM_AOC_DIR` has some, for runs without the DLC
+ DM_APP_DM	path	Set by the iOS app of a game of several programs: the running program's `dm/p<N>` folder, where the settings screen finds its `launcher.json`
+@@ -43,6 +44,8 @@ DM_DISCORD_APP_ID	path	Fork only: build-time environment of `build_ipa.sh`, the
+ DM_DISCORD_SDK	path	Fork only: build-time environment of `build_ipa.sh`, the folder of the unpacked Discord Social SDK (`include/`, `lib/release/discord_partner_sdk.xcframework`), kept outside the repository (`fork_discord.sh`, [Discord activity](fork-discord.md#setup-once))
+ DM_DISPLAY_NAME	switch	Overrides the iOS app's name in `build_ipa.sh` (default the game name in the base NSP's control data)
+ DM_DISPLAY_RES	player	The docked TV resolution tier reported to Switch 2 games (`vi::QueryDisplayBufferMaxResolution` and Switch 2 `vi::ListDisplays`, `hle_vi.c`): `720`, `1080`, `1440` or `2160` (all 16:9); `auto` (default) uses the largest tier the display holds. Handheld stays 1080p. The launcher's TV resolution
++DM_DLC_IMPORT	switch	`1` (`build_ipa.sh`) writes `dm/dlc.txt` into the app, which turns on `Documents/DLC`: `.nxdlc` files (`make_nxdlc.py`) the player adds without a rebuild
++DM_DLC_SHADERS	switch	DLC indices with spaces between, for `DM_DLC_IMPORT=1`: DLC whose shaders the build translated without packing the DLC
+ DM_DYNAMIC_RESOLUTION	player	`1` lets the game's own dynamic resolution run, `0` (default) keeps full resolution; only on the builds that declare the DYNAMIC_RESOLUTION capability: NieR:Automata 1.0.3 (its patches.py; scales between 70 and 100 %, `hle_fpslock.c` `k_nier_dr`) and Ocarina of Time (its frame step stub of the level function, state page +0x40: on, it steps one level at a time on the measured load, as the game's own extrapolation from pixel count kept it at its lowest level on Apple GPUs). The launcher's Dynamic resolution
+ DM_EMBED_TAG	path	Set by the iOS app of a game of several programs: the tag of the running program's embedded sections (`p<N>`, `gen_embed.py --tag`)
+ DM_ENTITLEMENTS	path	`=<plist>` gives a prepared Xcode project another entitlements file instead of the Increased Memory Limit one, and the ad-hoc signature of the unsigned IPA's executable carries them; relative paths start at the caller's directory; empty means no entitlements

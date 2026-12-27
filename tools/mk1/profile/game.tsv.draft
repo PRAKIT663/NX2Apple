@@ -1,0 +1,31 @@
+# Game profile DRAFT of Mortal Kombat 1 (Switch). Not a profile yet: the workflow refuses it.
+# TODO = only the game's own files can tell. A "check" run reads them and gives a filled game.tsv (artifact MK1-Check). Review that file, then save it here as game.tsv.
+# Nothing marked TODO is guessed, and no value is taken from Mortal Kombat 11.
+
+# ---- Identity ----
+title_id	01006560184E6000
+program_id	01006560184E6000
+
+# ---- App ----
+name	Mortal Kombat 1
+ipa	MortalKombat1.ipa
+app_category	public.app-category.games
+
+# ---- Versions ----
+# 1.29.0 is package v1900544 (29 x 65536). The build IDs come from the ExeFS modules of that update.
+build	v1900544	1.29.0	main=TODO	subsdk0=TODO	sdk=TODO
+package	v1900544
+shader_versions	v1900544
+
+# ---- Files ----
+modules	TODO
+romfs_marker	TODO
+zip_store	TODO
+
+# ---- Memory ----
+# from main.npdm; the heap is then measured by the packer's heap check on the Mac
+mem_reserve	TODO
+
+# ---- Shader split ----
+shader_groups	TODO
+shader_note	Mortal Kombat 1 shaders
