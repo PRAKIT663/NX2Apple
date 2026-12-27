@@ -109,15 +109,6 @@ jobs:
           sparse-checkout: tools
           persist-credentials: false
 
-      - name: Check the form of the links
-        env:
-          GAME_URL: ${{ secrets.MK1_GAME_URL }}
-          UPDATE_URL: ${{ secrets.MK1_UPDATE_URL }}
-          DLC_URL: ${{ (inputs.mode != 'build' || inputs.include_dlc) && secrets.MK1_DLC_URL || '' }}
-          KEYS_URL: ${{ secrets.Keys_URL }}
-          MODE: ${{ inputs.mode }}
-        run: python3 nx2apple/tools/mk1/mk1.py links
-
       - name: Thai menu, resolution and FPS patches (pinned)
         if: inputs.mode == 'build'
         uses: actions/checkout@v4
@@ -130,6 +121,15 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13'
+
+      - name: Check the form of the links
+        env:
+          GAME_URL: ${{ secrets.MK1_GAME_URL }}
+          UPDATE_URL: ${{ secrets.MK1_UPDATE_URL }}
+          DLC_URL: ${{ (inputs.mode != 'build' || inputs.include_dlc) && secrets.MK1_DLC_URL || '' }}
+          KEYS_URL: ${{ secrets.Keys_URL }}
+          MODE: ${{ inputs.mode }}
+        run: python nx2apple/tools/mk1/mk1.py links
 
       - name: Free unused tools on a GitHub-hosted runner
         if: runner.environment == 'github-hosted'
