@@ -1,0 +1,331 @@
+# ============================================================
+# Mortal Kombat 1 (Switch, 01006560184E6000) for iPhone. DRAFT: never run.
+# Started by hand only. "check" is the default and builds nothing.
+#   check  read the game, the update and the DLC together: title IDs, versions, build IDs, the update each DLC needs, the DLC
+#          functions the game calls; and make game.tsv for review
+#   dlc    turn your own DLC dumps into .nxdlc files for the app's DLC folder (no IPA build)
+#   build  the IPA. Needs the reviewed tools/mk1/profile/game.tsv
+#          include_dlc (on by default) packs the DLC that pass; one that does not fit is left out and the game is built all the same
+# Base: the engine, menu patches and packing of build-connections.yml. No other workflow or game is touched.
+# Secrets: MK1_GAME_URL, MK1_UPDATE_URL, MK1_DLC_URL (optional): Google Drive links to dumps of your own game, set in the
+#          repository's settings, never written here. Each may be a package, or a .zip / .7z / .rar with one or many.
+#          Keys_URL, ARTIFACT_PASSWORD: as in the other workflows.
+# ============================================================
+name: NxNative - Mortal Kombat 1 (draft)
+run-name: Mortal Kombat 1 - ${{ inputs.mode }}
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "check = read the files only; dlc = make .nxdlc files; build = make the IPA"
+        type: choice
+        options: ['check', 'dlc', 'build']
+        default: 'check'
+      include_dlc:
+        description: "Enable DLC: pack every DLC of MK1_DLC_URL that passes the checks. Without DLC the game is built as usual"
+        type: boolean
+        default: true
+      include_romfs:
+        description: "build: also upload romfs.img (needed once per game version; very large)"
+        type: boolean
+        default: false
+      resolution:
+        description: Output resolution the launcher starts with (can be changed in the app)
+        type: choice
+        options: ['480', '540', '720', '1080', 'native']
+        default: '480'
+      fps_cap:
+        description: "FPS cap the launcher starts with. Test game speed at 30 before making it the default"
+        type: choice
+        options: ['auto', '30', '60']
+        default: 'auto'
+      low_memory_mode:
+        description: Smaller upload buffer for phones with little memory
+        type: boolean
+        default: true
+      show_fps:
+        description: Show the FPS counter
+        type: boolean
+        default: true
+      perf_kit:
+        description: "Add NxPerf (from Dragon Ball) after the build. First build: leave off"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mortal-kombat-1
+  cancel-in-progress: false
+
+env:
+  TITLE_ID: 01006560184E6000
+
+jobs:
+  mk1:
+    runs-on: xcode-27
+    timeout-minutes: 360
+    steps:
+      - name: Check the settings before anything is downloaded
+        env:
+          MODE: ${{ inputs.mode }}
+          INCLUDE_DLC: ${{ inputs.include_dlc }}
+          HAS_GAME: ${{ secrets.MK1_GAME_URL != '' }}
+          HAS_UPDATE: ${{ secrets.MK1_UPDATE_URL != '' }}
+          HAS_DLC: ${{ secrets.MK1_DLC_URL != '' }}
+          HAS_KEYS: ${{ secrets.Keys_URL != '' }}
+          ARTIFACT_PASSWORD: ${{ secrets.ARTIFACT_PASSWORD }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          stop() { echo "::error::$1"; exit 1; }
+          [[ "$HAS_GAME" == true && "$HAS_KEYS" == true ]] || stop "Set MK1_GAME_URL and Keys_URL."
+          if [[ "$MODE" == build ]]; then [[ "$HAS_UPDATE" == true ]] || stop "Set MK1_UPDATE_URL: the profile is for the update."; fi
+          if [[ "$MODE" == dlc ]]; then [[ "$HAS_DLC" == true ]] || stop "Set MK1_DLC_URL."; fi
+          dlc=false; if [[ "$HAS_DLC" == true && ( "$MODE" != build || "$INCLUDE_DLC" == true ) ]]; then dlc=true; fi
+          if [[ "$MODE" == check ]]; then
+            [[ "$HAS_UPDATE" == true ]] || echo "::warning::MK1_UPDATE_URL is empty: the update is not checked."
+            [[ "$HAS_DLC" == true ]] || echo "::warning::MK1_DLC_URL is empty: DLC are not checked."
+          fi
+          if [[ "$MODE" == build && "$INCLUDE_DLC" == true && "$HAS_DLC" != true ]]; then echo "::warning::include_dlc is on, but MK1_DLC_URL is empty: the game is built without DLC."; fi
+          echo "MK1_DLC=$dlc" >> "$GITHUB_ENV"
+          if [[ "$MODE" != check ]]; then (( ${#ARTIFACT_PASSWORD} >= 16 )) || stop "ARTIFACT_PASSWORD needs 16 characters or more."; fi
+          mkdir -p "$RUNNER_TEMP/mk1"
+          echo "MK1_WORK=$RUNNER_TEMP/mk1" >> "$GITHUB_ENV"
+
+      - name: Engine (the version Storm Connections builds with)
+        uses: actions/checkout@v4
+        with:
+          repository: mianmuhammadse/nxnative-nobc
+          ref: 9d12f4ef33edf96728ecefaee80c9db26f5c1e16
+          persist-credentials: false
+
+      - name: This repository's Mortal Kombat 1 files
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          path: nx2apple
+          sparse-checkout: tools
+          persist-credentials: false
+
+      - name: Thai menu, resolution and FPS patches (pinned)
+        if: inputs.mode == 'build'
+        uses: actions/checkout@v4
+        with:
+          ref: 3490002fa2bde11a8121f53eafa873c1ddfe89e3
+          sparse-checkout: tools/naruto
+          path: menu
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+
+      - name: Free unused tools on a GitHub-hosted runner
+        if: runner.environment == 'github-hosted'
+        shell: bash
+        run: |
+          set -euo pipefail
+          enough() { (( $(df -Pk "$RUNNER_TEMP" | awk 'END {print $4}') >= 130 * 1024 * 1024 )); }
+          df -h "$RUNNER_TEMP"
+          if enough; then exit 0; fi
+          selected="$(cd "$(xcode-select -p)" && pwd -P)"
+          [[ "$selected" == /Applications/Xcode*.app/Contents/Developer ]] || { echo "Unexpected Xcode path; nothing removed."; exit 0; }
+          sudo xcode-select --switch "$selected"
+          shopt -s nullglob
+          for app in /Applications/Xcode*.app; do
+            [[ ! -L "$app" && -d "$app/Contents/Developer" ]] || continue
+            [[ "$(cd "$app/Contents/Developer" && pwd -P)" != "$selected" ]] || continue
+            sudo rm -rf -- "$app"
+            if enough; then break; fi
+          done
+          if ! enough; then xcrun simctl runtime delete all || true; sudo rm -rf -- "$HOME/Library/Android/sdk"; fi
+          df -h "$RUNNER_TEMP"
+
+      - name: Free space needed
+        env:
+          MODE: ${{ inputs.mode }}
+        shell: bash
+        run: |
+          case "$MODE" in build) need=80;; *) need=40;; esac
+          python nx2apple/tools/mk1/mk1.py space "$need"
+
+      - name: Install tools
+        env:
+          MODE: ${{ inputs.mode }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          brew install zstd unar
+          if [[ "$MODE" == build ]]; then brew install xcodegen spirv-cross glslang; fi
+          python -m pip install lz4 'capstone>=5,<6' fonttools backports.zstd zbic gdown -r nx2apple/tools/requirements-ipa.txt
+
+      - name: Add the DLC folder, menu and launcher defaults to the engine
+        env:
+          MODE: ${{ inputs.mode }}
+          RESOLUTION: ${{ inputs.resolution }}
+          FPS_CAP: ${{ inputs.fps_cap }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$MODE" == build ]]; then python nx2apple/tools/mk1/menu.py menu/tools/naruto/prepare.py "$RESOLUTION" "$FPS_CAP"; fi
+          git apply nx2apple/tools/mk1/patches/dlc.patch
+          python dm/tools/tests/test_dlc_import.py
+
+      - name: Download from your Google Drive
+        env:
+          GAME_URL: ${{ secrets.MK1_GAME_URL }}
+          UPDATE_URL: ${{ secrets.MK1_UPDATE_URL }}
+          DLC_URL: ${{ (inputs.mode != 'build' || inputs.include_dlc) && secrets.MK1_DLC_URL || '' }}
+          KEYS_URL: ${{ secrets.Keys_URL }}
+          MODE: ${{ inputs.mode }}
+        shell: python
+        run: |
+          import os, re, subprocess
+          from pathlib import Path
+          from urllib.parse import parse_qs, urlparse
+          work = Path(os.environ['MK1_WORK'])
+          for name, target in (('KEYS_URL', 'prod.keys'), ('GAME_URL', 'base.download'), ('UPDATE_URL', 'update.download'), ('DLC_URL', 'dlc.download')):
+              url = os.environ[name].strip()
+              if not url: print(f'{target}: not set, left out'); continue
+              u = urlparse(url); m = re.search(r'/file/d/([-\w]+)', u.path)
+              ident = m[1] if m else parse_qs(u.query).get('id', [''])[0]
+              if u.hostname not in ('drive.google.com', 'drive.usercontent.google.com') or not re.fullmatch(r'[-\w]{20,}', ident):
+                  raise SystemExit(f'::error::{name}: not a Google Drive file link.')
+              # the tool's output can hold the address, so it is not shown
+              r = subprocess.run(['gdown', ident, '-O', str(work / target)], capture_output=True)
+              if r.returncode or not (work / target).is_file() or not (work / target).stat().st_size:
+                  if target.startswith('dlc') and os.environ['MODE'] == 'build':
+                      print('::warning::MK1_DLC_URL: the download failed; the game is built without DLC.'); (work / target).unlink(missing_ok=True); continue
+                  raise SystemExit(f'::error::{name}: the download failed (sharing off, quota used up, or the disk is full).')
+              print(f'{target}: {(work / target).stat().st_size:,} bytes')
+          (work / 'prod.keys').chmod(0o600)
+
+      - name: Unpack and identify the packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          python nx2apple/tools/mk1/mk1.py unpack
+          python nx2apple/tools/mk1/mk1.py packages
+
+      - name: Read the build IDs and file list
+        shell: bash
+        run: python nx2apple/tools/mk1/mk1.py survey > "$MK1_WORK/survey.log" 2>&1 || { code=$?; python nx2apple/tools/mk1/mk1.py mask "$MK1_WORK/survey.log" "$MK1_WORK/error.log"; tail -n 40 "$MK1_WORK/error.log"; exit "$code"; }
+
+      - uses: actions/setup-dotnet@v4
+        if: env.MK1_DLC == 'true'
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Prepare the reader of the update each DLC needs
+        if: env.MK1_DLC == 'true'
+        shell: bash
+        run: python nx2apple/tools/mk1/dlc_requires.py . "$MK1_WORK/requires" || echo "::warning::The reader could not be built, so DLC cannot be compared with the update and will be left out."
+
+      - name: Check every DLC against the game and the update
+        run: python nx2apple/tools/mk1/mk1.py dlc
+
+      - name: Upload the check result
+        if: inputs.mode == 'check'
+        uses: actions/upload-artifact@v4
+        with:
+          name: MK1-Check
+          path: ${{ runner.temp }}/mk1/check
+          retention-days: 7
+          if-no-files-found: error
+
+      - name: Make the .nxdlc files
+        if: inputs.mode == 'dlc'
+        run: python nx2apple/tools/mk1/mk1.py nxdlc
+
+      - name: Compare the reviewed profile with these files
+        if: inputs.mode == 'build'
+        run: python nx2apple/tools/mk1/mk1.py profile nx2apple/tools/mk1/profile/game.tsv
+
+      - name: Build the IPA (romfs.img stays outside)
+        if: inputs.mode == 'build'
+        env:
+          DM_DLC_IMPORT: '1'
+          LOW_MEMORY: ${{ inputs.low_memory_mode }}
+          SHOW_FPS: ${{ inputs.show_fps }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          tool="$PWD/nx2apple/tools/mk1/mk1.py"
+          python "$tool" space 50
+          : > "$MK1_WORK/mk1.env"
+          if [[ "$LOW_MEMORY" == true ]]; then echo DM_NVN_UPLOAD_SRC_MB=32 >> "$MK1_WORK/mk1.env"; fi
+          fps=--no-show-fps; if [[ "$SHOW_FPS" == true ]]; then fps=--show-fps; fi
+          code=0
+          python -u "$tool" build "$MK1_WORK/games" -k "$MK1_WORK/prod.keys" -o "$MK1_WORK/MortalKombat1.ipa" \
+            --title-id "$TITLE_ID" --provisional --profile-out "$MK1_WORK/profile" --romfs separate --keep-extracted \
+            --allow-other-metal --env-file "$MK1_WORK/mk1.env" --progress lines "$fps" > "$MK1_WORK/packer.log" 2>&1 || code=$?
+          python "$tool" mask "$MK1_WORK/packer.log" "$MK1_WORK/error.log"
+          if (( code )); then tail -n 60 "$MK1_WORK/error.log" | cut -c1-240; echo "::error::The build stopped (exit $code). The masked log is in MK1-Error-Log."; exit "$code"; fi
+          image="$(sed -n 's/.*image stays at //p' "$MK1_WORK/packer.log" | tr -d '\r' | tail -1)"
+          test -f "$image" || { echo "::error::romfs.img was not found."; exit 1; }
+          echo "$image" > "$MK1_WORK/romfs.path"
+
+      - name: Add NxPerf
+        if: inputs.mode == 'build' && inputs.perf_kit
+        shell: bash
+        run: |
+          set -euo pipefail
+          python nx2apple/tools/mk1/nxperf/port.py "$MK1_WORK/MortalKombat1.ipa" "$MK1_WORK/smooth.ipa"
+          mv "$MK1_WORK/smooth.ipa" "$MK1_WORK/MortalKombat1.ipa"
+
+      - name: Verify the IPA
+        if: inputs.mode == 'build'
+        run: python nx2apple/tools/mk1/mk1.py verify "$MK1_WORK/MortalKombat1.ipa"
+
+      - name: Encrypt the results
+        if: inputs.mode != 'check'
+        working-directory: nx2apple
+        env:
+          ARTIFACT_PASSWORD: ${{ secrets.ARTIFACT_PASSWORD }}
+          MODE: ${{ inputs.mode }}
+          INCLUDE_ROMFS: ${{ inputs.include_romfs }}
+        shell: python
+        run: |
+          import os, shutil, sys
+          from pathlib import Path
+          sys.path.insert(0, os.getcwd())
+          from tools.build_private_game_ipa import read_artifact_password, write_encrypted_zip
+          work, password = Path(os.environ['MK1_WORK']), read_artifact_password()
+          out = work / 'upload'; out.mkdir()
+          def pack(name, files):
+              folder = work / f'pack-{name}'; folder.mkdir()
+              for source, target in files: os.link(source, folder / target)
+              write_encrypted_zip(folder, out / f'{name}.zip', password); shutil.rmtree(folder)
+          if os.environ['MODE'] == 'dlc':
+              pack('MK1-DLC', [(p, p.name) for p in sorted((work / 'out-dlc').glob('*.nxdlc'))])
+          else:
+              pack('MK1-IPA', [(work / 'MortalKombat1.ipa', 'MortalKombat1.ipa')])
+              if os.environ['INCLUDE_ROMFS'] == 'true':
+                  for p in (work / 'games').glob('*.ns[pz]'): p.unlink()   # room for the encrypted copy
+                  pack('MK1-RomFS', [(Path((work / 'romfs.path').read_text().strip()), 'romfs.img')])
+
+      - name: Upload the results
+        if: inputs.mode != 'check'
+        uses: actions/upload-artifact@v4
+        with:
+          name: MK1-${{ inputs.mode }}
+          path: ${{ runner.temp }}/mk1/upload/*.zip
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: error
+
+      - name: Upload the masked error log
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: MK1-Error-Log
+          path: ${{ runner.temp }}/mk1/error.log
+          retention-days: 7
+          if-no-files-found: ignore
+
+      - name: Remove the game files and keys
+        if: always()
+        shell: bash
+        run: rm -rf -- "$RUNNER_TEMP/mk1"
