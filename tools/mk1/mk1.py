@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Steps of .github/workflows/build-mortal-kombat-1.yml. Run from the engine checkout (nxnative-nobc), with the work folder in $MK1_WORK.
 
+  links             the form of every link in the secrets, all at once, before anything is installed or downloaded
+  download          the links -> <label>.download and prod.keys
   space <GB>        stop when less than this is free
   unpack            the downloads (<label>.download: NSP, NSZ, XCI, XCZ, or a RAR / 7z / ZIP with them) -> games/
   packages          what each package really holds, by its content metas; stops on anything that is not this game
@@ -13,6 +15,7 @@
   verify <ipa>      the finished IPA: no game files or packages inside, the DLC folder switched on, exactly the DLC of dlc.json"""
 import importlib.util, json, os, plistlib, re, shutil, struct, subprocess, sys, zipfile, zlib
 from pathlib import Path
+from urllib.parse import parse_qs, urlparse
 
 APP = 0x01006560184E6000
 UPDATE, AOC = APP + 0x800, APP + 0x1000
@@ -33,6 +36,57 @@ def summary(text):
 
 
 def version_text(v): return f'1.{v // 65536}.0 (v{v})' if v % 65536 == 0 else f'v{v}'
+
+
+# ---- links ----
+LINKS = (('KEYS_URL', 'Keys_URL', 'prod.keys'), ('GAME_URL', 'MK1_GAME_URL', 'base.download'), ('UPDATE_URL', 'MK1_UPDATE_URL', 'update.download'), ('DLC_URL', 'MK1_DLC_URL', 'dlc.download'))
+
+
+def link(url, keys=False):
+    """('drive', file ID), ('direct', address), or (None, what is wrong) without the address. Keys_URL is shared with the other workflows, so it may have every form they take: a Drive link, a bare
+    Drive file ID, or a direct Gofile address"""
+    url = url.strip()
+    if re.fullmatch(r'[-\w]{20,}', url): return 'drive', url
+    try: u = urlparse(url); host = u.hostname or ''
+    except ValueError: return None, 'not a link'
+    if host in ('drive.google.com', 'www.drive.google.com', 'drive.usercontent.google.com', 'docs.google.com'):
+        if '/folders/' in u.path: return None, 'a Google Drive folder; the link of one file is needed'
+        m = re.search(r'/d/([-\w]{20,})', u.path); ident = m[1] if m else parse_qs(u.query).get('id', [''])[0]
+        return ('drive', ident) if re.fullmatch(r'[-\w]{20,}', ident) else (None, 'a Google Drive link without a file ID')
+    if keys and u.scheme == 'https' and (host == 'gofile.io' or host.endswith('.gofile.io')): return 'direct', url
+    return None, 'not a Google Drive file link' if host else 'not a link'
+
+
+def links():
+    rows, bad = [], []
+    for env, name, _ in LINKS:
+        url = os.environ.get(env, '')
+        kind, why = link(url, env == 'KEYS_URL') if url.strip() else (None, 'empty')
+        needed = env in ('KEYS_URL', 'GAME_URL') or bool(url.strip())
+        rows.append(f'| {name} | {"ok" if kind else why} |')
+        if not kind and needed: bad.append(f'{name}: {why}')
+    summary('### Links\n\n| secret | form |\n|---|---|\n' + '\n'.join(rows))
+    if bad: fail('; '.join(bad))
+
+
+def download():
+    for env, name, target in LINKS:
+        url, out = os.environ.get(env, '').strip(), work() / target
+        if not url: print(f'{name}: not set, left out'); continue
+        kind, where = link(url, env == 'KEYS_URL')
+        if not kind: fail(f'{name}: {where}')
+        # the tools' output can hold the address, so it is not shown
+        r = subprocess.run(['gdown', where, '-O', str(out)] if kind == 'drive' else ['curl', '-sSL', '--proto', '=https', '--fail', '--retry', '3', '-A', 'Mozilla/5.0', '-o', str(out), where], capture_output=True, text=True, errors='replace')
+        if r.returncode or not out.is_file() or not out.stat().st_size:
+            text = r.stdout + r.stderr
+            why = 'too many downloads of this file lately (Drive quota)' if re.search(r'quota|too many users', text, re.I) else 'sharing is off or the file is gone' if re.search(r'permission|public link|not found|404|403', text, re.I) else 'the download did not finish'
+            out.unlink(missing_ok=True)
+            if env == 'DLC_URL' and os.environ.get('MODE') == 'build': print(f'::warning::{name}: {why}; the game is built without DLC.'); continue
+            fail(f'{name}: {why}.')
+        with open(out, 'rb') as f: page = f.read(512).lstrip()[:15].lower()
+        if page.startswith((b'<!doctype html', b'<html')): fail(f'{name}: a web page came instead of the file (sharing off or Drive quota).')
+        print(f'{name}: {out.stat().st_size:,} bytes')
+    keys().chmod(0o600)
 
 
 # ---- files ----
@@ -341,6 +395,8 @@ if __name__ == '__main__':
     a = sys.argv[1:] or ['']
     try:
         match a:
+            case ['links']: links()
+            case ['download']: download()
             case ['space', gb]: space(float(gb))
             case ['unpack']: unpack()
             case ['packages']: packages()

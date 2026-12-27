@@ -109,6 +109,15 @@ jobs:
           sparse-checkout: tools
           persist-credentials: false
 
+      - name: Check the form of the links
+        env:
+          GAME_URL: ${{ secrets.MK1_GAME_URL }}
+          UPDATE_URL: ${{ secrets.MK1_UPDATE_URL }}
+          DLC_URL: ${{ (inputs.mode != 'build' || inputs.include_dlc) && secrets.MK1_DLC_URL || '' }}
+          KEYS_URL: ${{ secrets.Keys_URL }}
+          MODE: ${{ inputs.mode }}
+        run: python3 nx2apple/tools/mk1/mk1.py links
+
       - name: Thai menu, resolution and FPS patches (pinned)
         if: inputs.mode == 'build'
         uses: actions/checkout@v4
@@ -173,34 +182,14 @@ jobs:
           git apply nx2apple/tools/mk1/patches/dlc.patch
           python dm/tools/tests/test_dlc_import.py
 
-      - name: Download from your Google Drive
+      - name: Download the files of the secrets
         env:
           GAME_URL: ${{ secrets.MK1_GAME_URL }}
           UPDATE_URL: ${{ secrets.MK1_UPDATE_URL }}
           DLC_URL: ${{ (inputs.mode != 'build' || inputs.include_dlc) && secrets.MK1_DLC_URL || '' }}
           KEYS_URL: ${{ secrets.Keys_URL }}
           MODE: ${{ inputs.mode }}
-        shell: python
-        run: |
-          import os, re, subprocess
-          from pathlib import Path
-          from urllib.parse import parse_qs, urlparse
-          work = Path(os.environ['MK1_WORK'])
-          for name, target in (('KEYS_URL', 'prod.keys'), ('GAME_URL', 'base.download'), ('UPDATE_URL', 'update.download'), ('DLC_URL', 'dlc.download')):
-              url = os.environ[name].strip()
-              if not url: print(f'{target}: not set, left out'); continue
-              u = urlparse(url); m = re.search(r'/file/d/([-\w]+)', u.path)
-              ident = m[1] if m else parse_qs(u.query).get('id', [''])[0]
-              if u.hostname not in ('drive.google.com', 'drive.usercontent.google.com') or not re.fullmatch(r'[-\w]{20,}', ident):
-                  raise SystemExit(f'::error::{name}: not a Google Drive file link.')
-              # the tool's output can hold the address, so it is not shown
-              r = subprocess.run(['gdown', ident, '-O', str(work / target)], capture_output=True)
-              if r.returncode or not (work / target).is_file() or not (work / target).stat().st_size:
-                  if target.startswith('dlc') and os.environ['MODE'] == 'build':
-                      print('::warning::MK1_DLC_URL: the download failed; the game is built without DLC.'); (work / target).unlink(missing_ok=True); continue
-                  raise SystemExit(f'::error::{name}: the download failed (sharing off, quota used up, or the disk is full).')
-              print(f'{target}: {(work / target).stat().st_size:,} bytes')
-          (work / 'prod.keys').chmod(0o600)
+        run: python nx2apple/tools/mk1/mk1.py download
 
       - name: Unpack and identify the packages
         shell: bash

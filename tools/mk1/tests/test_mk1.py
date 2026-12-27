@@ -21,6 +21,22 @@ class Mk1(unittest.TestCase):
 
     def tik(self, i): return f'{mk1.AOC + i:016x}{"0" * 16}.tik'
 
+    ID = '1' + 'aB_-' * 8
+
+    def test_links(self):
+        for u in (self.ID, f' {self.ID}\n', f'https://drive.google.com/file/d/{self.ID}/view?usp=drivesdk', f'https://drive.google.com/open?id={self.ID}', f'https://drive.google.com/uc?export=download&id={self.ID}', f'https://drive.usercontent.google.com/download?id={self.ID}&export=download'):
+            self.assertEqual(mk1.link(u), ('drive', self.ID), u)
+        self.assertEqual(mk1.link('https://store1.gofile.io/x/prod.keys', True)[0], 'direct')
+        for u, keys in (('https://store1.gofile.io/x', False), ('http://gofile.io/x', True), ('https://gofile.io.evil.example/x', True), (f'https://drive.google.com.evil.example/file/d/{self.ID}', True), (f'https://drive.google.com/drive/folders/{self.ID}', True), ('https://drive.google.com/', True), ('hello', True), ('https://[x', True)):
+            kind, why = mk1.link(u, keys); self.assertIsNone(kind, u); self.assertNotIn(u, why)
+
+    def test_all_links_are_named_at_once_without_addresses(self):
+        env = {'KEYS_URL': 'https://a.example/k', 'GAME_URL': '', 'UPDATE_URL': '', 'DLC_URL': 'https://b.example/d'}; os.environ.update(env); self.addCleanup(lambda: [os.environ.pop(k, None) for k in env])
+        with self.assertRaises(SystemExit) as e: mk1.links()
+        for w in ('Keys_URL', 'MK1_GAME_URL: empty', 'MK1_DLC_URL'): self.assertIn(w, str(e.exception))
+        self.assertNotIn('MK1_UPDATE_URL', str(e.exception)); self.assertNotIn('example', str(e.exception) + self.out.getvalue())
+        os.environ.update(KEYS_URL=self.ID, GAME_URL=self.ID, DLC_URL=''); mk1.links()
+
     def test_packages(self):
         a, b = self.file('a.nsp'), self.file('b.nsp')
         out, bad = mk1.sort_contents({a: [('Application', mk1.APP, 0)], b: [('Patch', mk1.UPDATE, 1900544), ('AddOnContent', mk1.AOC + 7, 0)]})
