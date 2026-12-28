@@ -3,6 +3,7 @@
 # Started by hand only. "check" is the default and builds nothing.
 #   check  read the game, the update and the DLC together: title IDs, versions, build IDs, the update each DLC needs, the DLC
 #          functions the game calls; and make game.tsv for review
+#   code   compile the changed app code (menu, buttons, activation, DLC) without any game file
 #   dlc    turn your own DLC dumps into .nxdlc files for the app's DLC folder (no IPA build)
 #   build  the IPA. Needs the reviewed tools/mk1/profile/game.tsv
 #          include_dlc (on by default) packs the DLC that pass; one that does not fit is left out and the game is built all the same
@@ -17,9 +18,9 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "check = read the files only; dlc = make .nxdlc files; build = make the IPA"
+        description: "check = read the files only; code = compile the app's own code, no game files; dlc = make .nxdlc files; build = make the IPA"
         type: choice
-        options: ['check', 'dlc', 'build']
+        options: ['check', 'code', 'dlc', 'build']
         default: 'check'
       include_dlc:
         description: "Enable DLC: pack every DLC of MK1_DLC_URL that passes the checks. Without DLC the game is built as usual"
@@ -30,15 +31,19 @@ on:
         type: boolean
         default: false
       resolution:
-        description: Output resolution the launcher starts with (can be changed in the app)
+        description: "Output resolution the launcher starts with. auto = 480p up to the iPhone 15 Plus, 540p from the iPhone 15 Pro on"
         type: choice
-        options: ['480', '540', '720', '1080', 'native']
-        default: '480'
-      fps_cap:
-        description: "FPS cap the launcher starts with. Test game speed at 30 before making it the default"
-        type: choice
-        options: ['auto', '30', '60']
+        options: ['auto', '480', '540', '720', '1080', 'native']
         default: 'auto'
+      fps:
+        description: "Frame rate the launcher starts with. 30 counts only when the profile has fps_target, so the game keeps its speed"
+        type: choice
+        options: ['30', '60', 'auto']
+        default: '30'
+      activation:
+        description: Ask for a 36-character code at the first start (the Dragon Ball gate and Cloudflare service)
+        type: boolean
+        default: true
       low_memory_mode:
         description: Smaller upload buffer for phones with little memory
         type: boolean
@@ -48,9 +53,9 @@ on:
         type: boolean
         default: true
       perf_kit:
-        description: "Add NxPerf (from Dragon Ball) after the build. First build: leave off"
+        description: "Add NxPerf (from Dragon Ball) after the build: what it finds in this game, the rest is left out"
         type: boolean
-        default: false
+        default: true
 
 permissions:
   contents: read
@@ -64,7 +69,7 @@ env:
 
 jobs:
   mk1:
-    runs-on: ${{ inputs.mode == 'build' && 'xcode-27' || 'ubuntu-latest' }}   # only the build needs a Mac, and those are often all taken
+    runs-on: ${{ (inputs.mode == 'build' || inputs.mode == 'code') && 'xcode-27' || 'ubuntu-latest' }}   # build and code need a Mac with Xcode 27, and those are often all taken
     timeout-minutes: 360
     steps:
       - name: Check the settings before anything is downloaded
@@ -80,6 +85,9 @@ jobs:
         run: |
           set -euo pipefail
           stop() { echo "::error::$1"; exit 1; }
+          mkdir -p "$RUNNER_TEMP/mk1"
+          echo "MK1_WORK=$RUNNER_TEMP/mk1" >> "$GITHUB_ENV"
+          if [[ "$MODE" == code ]]; then exit 0; fi
           [[ "$HAS_GAME" == true && "$HAS_KEYS" == true ]] || stop "Set MK1_GAME_URL and Keys_URL."
           if [[ "$MODE" == build ]]; then [[ "$HAS_UPDATE" == true ]] || stop "Set MK1_UPDATE_URL: the profile is for the update."; fi
           if [[ "$MODE" == dlc ]]; then [[ "$HAS_DLC" == true ]] || stop "Set MK1_DLC_URL."; fi
@@ -91,8 +99,6 @@ jobs:
           if [[ "$MODE" == build && "$INCLUDE_DLC" == true && "$HAS_DLC" != true ]]; then echo "::warning::include_dlc is on, but MK1_DLC_URL is empty: the game is built without DLC."; fi
           echo "MK1_DLC=$dlc" >> "$GITHUB_ENV"
           if [[ "$MODE" != check ]]; then (( ${#ARTIFACT_PASSWORD} >= 16 )) || stop "ARTIFACT_PASSWORD needs 16 characters or more."; fi
-          mkdir -p "$RUNNER_TEMP/mk1"
-          echo "MK1_WORK=$RUNNER_TEMP/mk1" >> "$GITHUB_ENV"
 
       - name: Engine (the version Storm Connections builds with)
         uses: actions/checkout@v4
@@ -109,8 +115,17 @@ jobs:
           sparse-checkout: tools
           persist-credentials: false
 
+      - name: Button artwork from Documents/custom_buttons (pinned)
+        if: inputs.mode == 'build' || inputs.mode == 'code'
+        uses: actions/checkout@v4
+        with:
+          ref: 199bc0e61504668908845485903a33079bd619eb
+          sparse-checkout: tools/naruto
+          path: skin
+          persist-credentials: false
+
       - name: Thai menu, resolution and FPS patches (pinned)
-        if: inputs.mode == 'build'
+        if: inputs.mode == 'build' || inputs.mode == 'code'
         uses: actions/checkout@v4
         with:
           ref: 3490002fa2bde11a8121f53eafa873c1ddfe89e3
@@ -123,6 +138,7 @@ jobs:
           python-version: '3.13'
 
       - name: Check the form of the links
+        if: inputs.mode != 'code'
         env:
           GAME_URL: ${{ secrets.MK1_GAME_URL }}
           UPDATE_URL: ${{ secrets.MK1_UPDATE_URL }}
@@ -167,6 +183,7 @@ jobs:
           df -h "$RUNNER_TEMP"
 
       - name: Free space needed
+        if: inputs.mode != 'code'
         env:
           MODE: ${{ inputs.mode }}
         shell: bash
@@ -175,6 +192,7 @@ jobs:
           python nx2apple/tools/mk1/mk1.py space "$need"
 
       - name: Install tools
+        if: inputs.mode != 'code'
         env:
           MODE: ${{ inputs.mode }}
         shell: bash
@@ -188,20 +206,33 @@ jobs:
         env:
           MODE: ${{ inputs.mode }}
           RESOLUTION: ${{ inputs.resolution }}
-          FPS_CAP: ${{ inputs.fps_cap }}
+          FPS: ${{ inputs.fps }}
+          ACTIVATION: ${{ inputs.activation }}
         shell: bash
         run: |
           set -euo pipefail
-          if [[ "$MODE" == build ]]; then python nx2apple/tools/mk1/menu.py menu/tools/naruto/prepare.py "$RESOLUTION" "$FPS_CAP"; fi
+          if [[ "$MODE" == build || "$MODE" == code ]]; then
+            python nx2apple/tools/mk1/menu.py menu/tools/naruto/prepare.py "$RESOLUTION" "$FPS"
+            python skin/tools/naruto/files_skin.py .
+            gate=; if [[ "$ACTIVATION" == true ]]; then gate=--activation; fi
+            python nx2apple/tools/mk1/app.py . $gate
+          fi
           git apply nx2apple/tools/mk1/patches/dlc.patch
           python dm/tools/tests/test_dlc_import.py
 
+      - name: Compile the changed app code
+        if: inputs.mode == 'build' || inputs.mode == 'code'
+        shell: bash
+        run: bash nx2apple/tools/mk1/compile.sh .
+
       - uses: actions/setup-dotnet@v4
+        if: inputs.mode != 'code'
         with:
           dotnet-version: '10.0.x'
 
       # Before the download: on Linux nothing can be read without it. On a Mac it only adds the update each DLC needs
       - name: Build the package reader from the engine's source
+        if: inputs.mode != 'code'
         shell: bash
         run: |
           python nx2apple/tools/mk1/dlc_requires.py . "$MK1_WORK/requires" && exit 0
@@ -209,6 +240,7 @@ jobs:
           echo "::warning::The reader could not be built, so DLC cannot be compared with the update and will be left out."
 
       - name: Download the files of the secrets
+        if: inputs.mode != 'code'
         env:
           GAME_URL: ${{ secrets.MK1_GAME_URL }}
           UPDATE_URL: ${{ secrets.MK1_UPDATE_URL }}
@@ -218,6 +250,7 @@ jobs:
         run: python nx2apple/tools/mk1/mk1.py download
 
       - name: Unpack and identify the packages
+        if: inputs.mode != 'code'
         shell: bash
         run: |
           set -euo pipefail
@@ -227,10 +260,12 @@ jobs:
           df -h "$MK1_WORK/." | tail -1
 
       - name: Read the build IDs and file list
+        if: inputs.mode != 'code'
         shell: bash
         run: python nx2apple/tools/mk1/mk1.py survey > "$MK1_WORK/survey.log" 2>&1 || { code=$?; python nx2apple/tools/mk1/mk1.py mask "$MK1_WORK/survey.log" "$MK1_WORK/error.log"; tail -n 40 "$MK1_WORK/error.log"; exit "$code"; }
 
       - name: Check every DLC against the game and the update
+        if: inputs.mode != 'code'
         run: python nx2apple/tools/mk1/mk1.py dlc
 
       - name: Upload the check result
@@ -279,15 +314,22 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          python nx2apple/tools/mk1/nxperf/port.py "$MK1_WORK/MortalKombat1.ipa" "$MK1_WORK/smooth.ipa"
-          mv "$MK1_WORK/smooth.ipa" "$MK1_WORK/MortalKombat1.ipa"
+          seeds=(); for f in nx2apple/tools/mk1/seeds/*.tsv; do [[ -f "$f" ]] && seeds+=("$f"); done
+          args=("$MK1_WORK/MortalKombat1.ipa" "$MK1_WORK/smooth.ipa"); if (( ${#seeds[@]} )); then args+=(--seed "${seeds[@]}"); fi
+          # Without it the game still runs, so a build of hours is not lost to it
+          if python nx2apple/tools/mk1/nxperf/port.py "${args[@]}" | tee "$MK1_WORK/nxperf.txt"; then
+            mv "$MK1_WORK/smooth.ipa" "$MK1_WORK/MortalKombat1.ipa"
+          else echo "::warning::NxPerf could not be added; the IPA is the one without it."; rm -f "$MK1_WORK/smooth.ipa"; fi
+          { echo "### NxPerf"; echo; grep -E "can take|left out|written" "$MK1_WORK/nxperf.txt" | sed 's/^ */- /; s#/[^ ]*/##g' || true; } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Verify the IPA
         if: inputs.mode == 'build'
-        run: python nx2apple/tools/mk1/mk1.py verify "$MK1_WORK/MortalKombat1.ipa"
+        env:
+          GATE: ${{ inputs.activation && '--activation' || '' }}
+        run: python nx2apple/tools/mk1/mk1.py verify "$MK1_WORK/MortalKombat1.ipa" $GATE
 
       - name: Encrypt the results
-        if: inputs.mode != 'check'
+        if: inputs.mode == 'dlc' || inputs.mode == 'build'
         working-directory: nx2apple
         env:
           ARTIFACT_PASSWORD: ${{ secrets.ARTIFACT_PASSWORD }}
@@ -314,7 +356,7 @@ jobs:
                   pack('MK1-RomFS', [(Path((work / 'romfs.path').read_text().strip()), 'romfs.img')])
 
       - name: Upload the results
-        if: inputs.mode != 'check'
+        if: inputs.mode == 'dlc' || inputs.mode == 'build'
         uses: actions/upload-artifact@v4
         with:
           name: MK1-${{ inputs.mode }}

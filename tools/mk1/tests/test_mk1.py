@@ -1,9 +1,9 @@
 """tools/mk1 with made-up packages: no game data, no keys."""
 from pathlib import Path
-import io, json, os, plistlib, struct, sys, tempfile, unittest, zipfile
+import io, json, os, plistlib, re, struct, subprocess, sys, types, tempfile, unittest, zipfile
 from contextlib import redirect_stdout
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1])); import mk1, menu
+sys.path.insert(0, str(Path(__file__).resolve().parents[1])); import app, mk1, menu
 
 
 def pfs0(*names):
@@ -120,6 +120,52 @@ class Mk1(unittest.TestCase):
                                    ((1,), {'aoc__1_dot_img': img[:-1]}, 'not whole'), ((), {'dm__dlc_dot_txt': None}, 'DLC folder'), ((), {'msl__a': None}, 'shader')):
             want(*ready)
             with self.assertRaisesRegex(SystemExit, word): mk1.verify(self.ipa(**files))
+
+    def test_verify_activation(self):
+        info = plistlib.dumps({'DMTitleID': '01006560184E6000', 'CFBundleShortVersionString': '1.29.0', 'CFBundleExecutable': 'G'}); good = b'..MK1Activation..mortal-kombat-1..MortalKombat1/activation/v1..'
+        p = self.ipa(**{'Info_dot_plist': info, 'G': good}); mk1.verify(p, True)
+        with self.assertRaisesRegex(SystemExit, 'gate is not in'): mk1.verify(self.ipa(**{'Info_dot_plist': info, 'G': b'x'}), True)
+
+    ROWS = 'DM_FPS_TARGET\tchoice\t30=30 fps,60=60 fps\tDM_GAME_FPS_TARGET\tDM_GAME_FPS_TARGET!=0\tGame\tRate\t\tlevel=basic\nDM_FPS\tchoice\t0=A,30=30,60=60\t0\tplatform:ios&gfxapi:nvn\tGame\tCap\tnote\tlevel=basic\nDM_NARUTO_OUTPUT\tchoice\t0=A,480=480p,540=540p,720=720p,-1=S\t0\tplatform:ios\tGame\tOut\tnote\tlevel=basic\n'
+
+    def test_rows(self):
+        t = self.t / 'settings.tsv'
+        for (res, fps), (out, target) in {('auto', '30'): ('0', '30'), ('1080', '60'): ('1080', '60'), ('native', 'auto'): ('-1', 'DM_GAME_FPS_TARGET')}.items():
+            t.write_text(self.ROWS, encoding='utf-8'); menu.rows(t, res, fps); r = {l.split('\t')[0]: l.split('\t') for l in t.read_text(encoding='utf-8').splitlines()}
+            self.assertEqual((r['DM_NARUTO_OUTPUT'][3], r['DM_FPS_TARGET'][3]), (out, target)); self.assertEqual([o.split('=')[0] for o in r['DM_NARUTO_OUTPUT'][2].split(',')], ['0', '480', '540', '720', '1080', '-1'])
+            self.assertEqual(r['DM_FPS'][3], '0'); self.assertTrue(r['DM_FPS'][4].endswith('&DM_GAME_FPS_TARGET==0'))   # one row a game, and the one that can slow it never starts at 30
+            self.assertTrue(all(len(x) == 9 for x in r.values()))
+        for bad in (('999', '30'), ('auto', '45')):
+            t.write_text(self.ROWS, encoding='utf-8')
+            with self.assertRaises(SystemExit): menu.rows(t, *bad)
+
+    def test_lines_by_phone(self):
+        src = Path(app.__file__).read_text(encoding='utf-8'); f = src[src.index('static int mk1_lines_for'):src.index('static int mk1_lines(void)')]
+        (self.t / 'l.c').write_text('#include <stdio.h>\n' + f + 'int main(int c, char **v) { for (int i = 1; i < c; i++) printf("%d ", mk1_lines_for(v[i])); }')
+        subprocess.run([os.environ.get('CC', 'cc'), str(self.t / 'l.c'), '-o', str(self.t / 'l')], check=True)
+        phones = {'iPhone14,5': 480, 'iPhone14,4': 480, 'iPhone14,2': 480, 'iPhone14,7': 480, 'iPhone15,2': 480, 'iPhone15,4': 480, 'iPhone15,5': 480, 'iPhone16,1': 540, 'iPhone16,2': 540, 'iPhone17,3': 540, 'iPhone18,1': 540, 'iPad13,16': 540}
+        self.assertEqual(subprocess.run([str(self.t / 'l'), *phones], capture_output=True, text=True).stdout.split(), [str(x) for x in phones.values()])
+
+    def test_patches_stop_at_another_source(self):
+        p = self.t / 'x.m'; p.write_text('a a b'); s = app.Source(p); s.swap('b', 'c'); s.swap('a', 'd', 2); s.save(); self.assertEqual(p.read_text(), 'd d c')
+        with self.assertRaisesRegex(SystemExit, 'expected 1 of'): s.swap('zz', '')
+
+    def test_gate_talks_to_the_same_service(self):
+        h = (Path(mk1.__file__).parent / 'MK1Activation.h').read_text(encoding='utf-8')
+        for w in ('https://dragon-ball-activation.fcprakit02443.workers.dev', 'code.length != 36', 'kSecAttrAccessibleWhenUnlockedThisDeviceOnly', '@"redeem" : @"check"'): self.assertIn(w, h)
+        self.assertRegex('mortal-kombat-1', r'^[a-z0-9-]{1,64}$'); self.assertNotRegex(h, r'\b[0-9a-f]{36}\b')   # the service's rule for a game's name; and no code in the source
+
+    def frame_rate(self, found, fixed):
+        seg = [(0, 0)] * 3; mods = {'nso': types.SimpleNamespace(read=lambda p: types.SimpleNamespace(image=b'', text_end=0, segments=seg)), 'ue_cvar': types.SimpleNamespace(find_all=lambda *a: (found, [])), 'ue_fixed_rate': types.SimpleNamespace(find=lambda *a: fixed)}
+        old = {k: sys.modules.get(k) for k in mods}; sys.modules.update(mods)
+        try: return mk1.frame_rate('main')
+        finally:
+            for k, v in old.items(): sys.modules.pop(k) if v is None else sys.modules.__setitem__(k, v)
+
+    def test_frame_rate(self):
+        none = (None, None, None, 'no UEngine::FixedFrameRate')
+        for found, fixed in (({'t.MaxFPS': 0}, none), ({}, (1, 2, 3, 'x'))): self.assertIn('fps_target\t60', self.frame_rate(found, fixed)[0])
+        lines, text = self.frame_rate({}, none); self.assertEqual(lines, []); self.assertIn('Automatic', text)
 
     def test_space(self):
         mk1.space(0)

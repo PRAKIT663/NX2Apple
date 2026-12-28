@@ -238,7 +238,7 @@ def convert():
 # ---- survey and profile ----
 def survey():
     m = packer(); pack = m.survey; check = work() / 'check'; shutil.rmtree(check, ignore_errors=True); check.mkdir()
-    def surveyed(nsp_dir, app, *a, **k):
+    def surveyed(nsp_dir, app, *a, **k):   # what the packer's own survey returns, and from it the profile it would write
         facts = pack(nsp_dir, app, *a, **k)
         report = next(iter(sorted(work().glob('games/*_survey/survey.md'))), None)
         if report: shutil.copyfile(report, check / 'survey.md')
@@ -250,9 +250,26 @@ def survey():
     if not (check / 'game.tsv').is_file(): fail('The survey ended without a profile.')
     if (check / 'survey.md').is_file(): mask(check / 'survey.md', check / 'survey.md', hashes=False)
     exefs = next(iter(work().glob('games/*_survey/extract/ExeFS')), None)
-    if exefs: runtime(m, exefs)
+    if exefs:
+        runtime(m, exefs)
+        try:
+            sys.path.insert(0, str(Path('dm/tools').resolve())); lines, text = frame_rate(exefs / 'main')
+            with open(check / 'game.tsv', 'a', encoding='utf-8') as f: f.write('\n'.join(lines) + ('\n' if lines else ''))
+        except Exception as e: text = f'could not be read ({type(e).__name__}); the launcher starts at Automatic'
+        summary('### Frame rate\n\n' + text)
     rows = read_profile(check / 'game.tsv')
     summary('### Profile read from the files\n\n```\n' + '\n'.join('\t'.join(r) for r in rows if r[0] in ('build', 'modules', 'mem_reserve', 'romfs_marker')) + '\n```')
+
+
+def frame_rate(main):
+    """(the lines for the profile, text for the summary): whether Unreal's own frame rate settings are found in this main, so 30 and 60 change the frames and not the game's speed"""
+    import nso, ue_cvar, ue_fixed_rate
+    m = nso.read(str(main)); img, at = bytes(m.image), (m.text_end, m.segments[1][0], m.segments[2][0])
+    found, _ = ue_cvar.find_all(img, *at); ptr, _, _, why = ue_fixed_rate.find(img, *at)
+    limit, sync = found.get('t.MaxFPS'), found.get('rhi.SyncInterval')
+    text = f't.MaxFPS: {"found" if limit is not None else "not found"}; rhi.SyncInterval: {"found" if sync is not None else "not found"}; fixed frame rate: {"found" if ptr is not None else why}'
+    if limit is None and ptr is None: return [], text + '. 30 fps would only hide frames, and may slow the game: the launcher starts at Automatic'
+    return ['', '# ---- Frame rate ----', f'# {text}', '# The Switch game runs at up to 60. The host writes the rate chosen in the launcher into the engine. Compare the speed at 30 and 60 before release', 'fps_target\t60'], text + '. The launcher offers 30 and 60 at the same game speed'
 
 
 def read_profile(path): return [l.rstrip('\r').split('\t') for l in Path(path).read_text(encoding='utf-8').split('\n') if l.strip() and not l.startswith('#')]
@@ -397,7 +414,7 @@ def masked(text, hashes=True):
 def mask(src, dst, hashes=True): Path(dst).write_text(masked(Path(src).read_text(encoding='utf-8', errors='replace').replace('\r', '\n'), hashes), encoding='utf-8')
 
 
-def verify(path):
+def verify(path, gate=False):
     with zipfile.ZipFile(path) as z:
         names = z.namelist(); infos = [n for n in names if re.fullmatch(r'Payload/[^/]+\.app/Info\.plist', n)]
         if len(infos) != 1 or len(names) != len(set(names)): fail('Not a sound IPA.')
@@ -408,6 +425,8 @@ def verify(path):
         if str(info.get('DMTitleID', '')).upper() != f'{APP:016X}': fail('The IPA is another game.')
         if 'romfs.id' not in inside: fail('The IPA does not name its romfs.img (romfs.id).')
         if 'dm/dlc.txt' not in inside: fail('The DLC folder is not switched on (dm/dlc.txt).')
+        exe = z.read(app + info['CFBundleExecutable']) if gate else b''
+        if gate and not all(x in exe for x in (b'MK1Activation', 'mortal-kombat-1'.encode(), b'MortalKombat1/activation/v1')): fail('The activation gate is not in the app.')
         packed = sorted(int(n[4:-4]) for n in inside if re.fullmatch(r'aoc/\d+\.img', n))
         info_file = work() / 'dlc.json'; want = json.loads(info_file.read_text(encoding='utf-8')) if info_file.is_file() else {'found': 0, 'ready': []}
         if packed != sorted(want['ready']): fail(f'DLC in the IPA {packed}, expected {sorted(want["ready"])}.')
@@ -415,7 +434,7 @@ def verify(path):
             with z.open(f'{app}aoc/{i}.img') as f: magic, start, size, _ = struct.unpack('<8sQQQ', f.read(32))
             if magic != b'DMROMFS1' or start + size != z.getinfo(f'{app}aoc/{i}.img').file_size: fail(f'DLC {i} in the IPA is not whole.')
         if not any(n.startswith('msl/') and not n.endswith('/') for n in inside): fail('No shader library in the IPA.')
-        summary(f'### IPA\n\n{Path(path).stat().st_size:,} bytes, version {info.get("CFBundleShortVersionString")}, DLC found: {want["found"]}, DLC in the IPA: {len(packed)}, DLC folder: on\n\nNeeds this romfs.img: `{z.read(app + "romfs.id").decode().strip()}`')
+        summary(f'### IPA\n\n{Path(path).stat().st_size:,} bytes, version {info.get("CFBundleShortVersionString")}, DLC found: {want["found"]}, DLC in the IPA: {len(packed)}, DLC folder: on, activation: {"on" if gate else "off"}\n\nNeeds this romfs.img: `{z.read(app + "romfs.id").decode().strip()}`')
 
 
 if __name__ == '__main__':
@@ -435,5 +454,6 @@ if __name__ == '__main__':
             case ['build', *args]: build(args)
             case ['mask', src, dst]: mask(src, dst)
             case ['verify', path]: verify(path)
+            case ['verify', path, '--activation']: verify(path, True)
             case _: raise SystemExit(__doc__)
     except BrokenPipeError: pass

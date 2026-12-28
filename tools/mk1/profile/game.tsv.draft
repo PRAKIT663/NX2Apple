@@ -26,6 +26,10 @@ zip_store	TODO
 # from main.npdm; the heap is then measured by the packer's heap check on the Mac
 mem_reserve	TODO
 
+# ---- Frame rate ----
+# 60 when a check run finds Unreal's own frame rate settings in main: then 30 and 60 change the frames, not the game's speed. Otherwise this line is left out
+fps_target	TODO
+
 # ---- Shader split ----
 shader_groups	TODO
 shader_note	Mortal Kombat 1 shaders

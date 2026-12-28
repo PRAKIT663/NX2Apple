@@ -1,0 +1,1 @@
+Shader lists of this game: `pso_user.tsv` from the app's Documents folder after a session, under any name ending in `.tsv`. The app records them while playing (shader capture, always on). The next build prepares these shaders before the game starts. They hold hashes and pipeline states, no game data. A list of another game does nothing.
