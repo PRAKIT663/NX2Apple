@@ -334,7 +334,6 @@ jobs:
         env:
           ARTIFACT_PASSWORD: ${{ secrets.ARTIFACT_PASSWORD }}
           MODE: ${{ inputs.mode }}
-          INCLUDE_ROMFS: ${{ inputs.include_romfs }}
         shell: python
         run: |
           import os, shutil, sys
@@ -351,9 +350,6 @@ jobs:
               pack('MK1-DLC', [(p, p.name) for p in sorted((work / 'out-dlc').glob('*.nxdlc'))])
           else:
               pack('MK1-IPA', [(work / 'MortalKombat1.ipa', 'MortalKombat1.ipa')])
-              if os.environ['INCLUDE_ROMFS'] == 'true':
-                  for p in (work / 'games').glob('*.ns[pz]'): p.unlink()   # room for the encrypted copy
-                  pack('MK1-RomFS', [(Path((work / 'romfs.path').read_text().strip()), 'romfs.img')])
 
       - name: Upload the results
         if: inputs.mode == 'dlc' || inputs.mode == 'build'
@@ -361,6 +357,37 @@ jobs:
         with:
           name: MK1-${{ inputs.mode }}
           path: ${{ runner.temp }}/mk1/upload/*.zip
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: error
+
+      # After the IPA is safe: this one takes long
+      - name: Encrypt romfs.img
+        if: inputs.mode == 'build' && inputs.include_romfs
+        working-directory: nx2apple
+        env:
+          ARTIFACT_PASSWORD: ${{ secrets.ARTIFACT_PASSWORD }}
+        shell: python
+        run: |
+          import os, shutil, sys
+          from pathlib import Path
+          sys.path.insert(0, os.getcwd())
+          from tools.build_private_game_ipa import read_artifact_password, write_encrypted_zip
+          work = Path(os.environ['MK1_WORK']); image = Path((work / 'romfs.path').read_text().strip())
+          for p in (work / 'games').glob('*.ns[pz]'): p.unlink()   # room for the encrypted copy
+          shutil.rmtree(work / 'upload'); (work / 'upload-romfs').mkdir(); folder = work / 'pack-romfs'; folder.mkdir()
+          free = shutil.disk_usage(work).free
+          print(f'{image.stat().st_size / 1e9:.1f} GB to pack, {free / 1e9:.0f} GB free', flush=True)
+          if free < image.stat().st_size + (2 << 30): raise SystemExit('::error::Not enough disk for the encrypted romfs.img. The IPA is uploaded.')
+          os.link(image, folder / 'romfs.img')
+          write_encrypted_zip(folder, work / 'upload-romfs/MK1-RomFS.zip', read_artifact_password())
+
+      - name: Upload romfs.img
+        if: inputs.mode == 'build' && inputs.include_romfs
+        uses: actions/upload-artifact@v4
+        with:
+          name: MK1-romfs
+          path: ${{ runner.temp }}/mk1/upload-romfs/MK1-RomFS.zip
           compression-level: 0
           retention-days: 7
           if-no-files-found: error
