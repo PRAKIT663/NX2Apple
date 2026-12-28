@@ -1,9 +1,9 @@
 """tools/mk1 with made-up packages: no game data, no keys."""
 from pathlib import Path
-import io, json, os, plistlib, re, struct, subprocess, sys, types, tempfile, unittest, zipfile
+import http.server, io, json, os, plistlib, re, struct, subprocess, sys, threading, types, tempfile, unittest, zipfile
 from contextlib import redirect_stdout
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1])); import app, mk1, menu
+sys.path.insert(0, str(Path(__file__).resolve().parents[1])); import app, fetch, mk1, menu
 
 
 def pfs0(*names):
@@ -161,6 +161,30 @@ class Mk1(unittest.TestCase):
         try: return mk1.frame_rate('main')
         finally:
             for k, v in old.items(): sys.modules.pop(k) if v is None else sys.modules.__setitem__(k, v)
+
+    def test_reviewed_profile(self):
+        rows = mk1.read_profile(Path(mk1.__file__).parent / 'profile/game.tsv'); self.assertEqual(mk1.profile_problems(rows, rows), [])
+        other = [[c.replace('main=6', 'main=7') for c in r] for r in rows]; self.assertTrue(any('build ID of main' in b for b in mk1.profile_problems(rows, other)))
+
+    def serve(self, data, ranges=True, cut=0):
+        cuts = [cut]
+        class H(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a): pass
+            def do_GET(self):
+                if not ranges: self.send_response(200); self.send_header('Content-Length', str(len(data))); self.end_headers(); return
+                a, b = map(int, self.headers['Range'][6:].split('-')); part = data[a:b + 1]
+                self.send_response(206); self.send_header('Content-Range', f'bytes {a}-{a + len(part) - 1}/{len(data)}'); self.send_header('Content-Length', str(len(part))); self.end_headers()
+                if cuts[0] and len(part) > 1: cuts[0] -= 1; part = part[:len(part) // 2]   # a connection lost half way
+                self.wfile.write(part)
+        s = http.server.ThreadingHTTPServer(('127.0.0.1', 0), H); threading.Thread(target=s.serve_forever, daemon=True).start(); self.addCleanup(s.server_close); self.addCleanup(s.shutdown)
+        return f'http://127.0.0.1:{s.server_port}/secret-name'
+
+    def test_fetch(self):
+        data = os.urandom(3_000_001); out = self.t / 'f'
+        for cut in (0, 5): self.assertEqual(fetch.fetch(self.serve(data, cut=cut), out, piece=400_000, wait=0), len(data)); self.assertEqual(out.read_bytes(), data)
+        with self.assertRaises(fetch.Whole): fetch.fetch(self.serve(data, ranges=False), out)
+        with self.assertRaises(OSError) as e: fetch.fetch(self.serve(data, cut=10**6), out, piece=400_000, wait=0, tries=0)
+        self.assertNotIn('secret-name', str(e.exception))
 
     def test_frame_rate(self):
         none = (None, None, None, 'no UEngine::FixedFrameRate')

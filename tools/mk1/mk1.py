@@ -71,6 +71,16 @@ def links():
     if bad: fail('; '.join(bad))
 
 
+def direct(url, out):
+    """A direct address: in ranges, else in one piece. The result has the fields of a finished process, and never the address"""
+    import fetch
+    try: fetch.fetch(url, out); return subprocess.CompletedProcess([], 0, '', '')
+    except Exception as e:
+        code = getattr(e, 'code', '')
+        print(f'  in parts: {type(e).__name__} {code}; trying in one piece', flush=True)
+    return subprocess.run(['curl', '-sSL', '--proto', '=https', '--fail', '--retry', '3', '-A', 'Mozilla/5.0', '-o', str(out), url], capture_output=True, text=True, errors='replace')
+
+
 def download():
     for env, name, target in LINKS:
         url, out = os.environ.get(env, '').strip(), work() / target
@@ -78,7 +88,8 @@ def download():
         kind, where = link(url, env == 'KEYS_URL')
         if not kind: fail(f'{name}: {where}')
         # the tools' output can hold the address, so it is not shown
-        r = subprocess.run(['gdown', where, '-O', str(out)] if kind == 'drive' else ['curl', '-sSL', '--proto', '=https', '--fail', '--retry', '3', '-A', 'Mozilla/5.0', '-o', str(out), where], capture_output=True, text=True, errors='replace')
+        print(f'{name}: downloading', flush=True)
+        r = subprocess.run(['gdown', where, '-O', str(out)], capture_output=True, text=True, errors='replace') if kind == 'drive' else direct(where, out)
         if r.returncode or not out.is_file() or not out.stat().st_size:
             text = r.stdout + r.stderr
             why = 'too many downloads of this file lately (Drive quota)' if re.search(r'quota|too many users', text, re.I) else 'sharing is off or the file is gone' if re.search(r'permission|public link|not found|404|403', text, re.I) else 'the download did not finish'
@@ -87,7 +98,7 @@ def download():
             fail(f'{name}: {why}.')
         with open(out, 'rb') as f: page = f.read(512).lstrip()[:15].lower()
         if page.startswith((b'<!doctype html', b'<html')): fail(f'{name}: a web page came instead of the file (sharing off or Drive quota).')
-        print(f'{name}: {out.stat().st_size:,} bytes')
+        print(f'{name}: {out.stat().st_size:,} bytes', flush=True)
     keys().chmod(0o600)
 
 
@@ -270,7 +281,7 @@ def frame_rate(main):
     limit, sync = found.get('t.MaxFPS'), found.get('rhi.SyncInterval')
     text = f't.MaxFPS: {"found" if limit is not None else "not found"}; rhi.SyncInterval: {"found" if sync is not None else "not found"}; fixed frame rate: {"found" if ptr is not None else why}'
     if limit is None and ptr is None: return [], text + '. 30 fps would only hide frames, and may slow the game: the launcher starts at Automatic'
-    return ['', '# ---- Frame rate ----', f'# {text}', '# The Switch game runs at up to 60. The host writes the rate chosen in the launcher into the engine. Compare the speed at 30 and 60 before release', 'fps_target\t60'], text + '. The launcher offers 30 and 60 at the same game speed'
+    return ['', '# ---- Frame rate ----', f'# {text}', '# The Switch game runs at up to 60. The host writes the rate chosen in the launcher into the engine. Compare the speed at 30 and 60 before release', 'fps_target\t60'], text + ('. The host sets the limit, and the engine steps by it' if ptr is not None else '. Only the limit is set: whether the game keeps its speed at 30 must be seen on a phone. If it is slow, use 60')
 
 
 def read_profile(path): return [l.rstrip('\r').split('\t') for l in Path(path).read_text(encoding='utf-8').split('\n') if l.strip() and not l.startswith('#')]
