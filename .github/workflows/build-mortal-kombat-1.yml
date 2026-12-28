@@ -64,7 +64,7 @@ env:
 
 jobs:
   mk1:
-    runs-on: ${{ inputs.mode == 'build' && 'xcode-27' || 'macos-latest' }}   # only the build needs Xcode 27, whose runners are often all taken
+    runs-on: ${{ inputs.mode == 'build' && 'xcode-27' || 'ubuntu-latest' }}   # only the build needs a Mac, and those are often all taken
     timeout-minutes: 360
     steps:
       - name: Check the settings before anything is downloaded
@@ -131,8 +131,22 @@ jobs:
           MODE: ${{ inputs.mode }}
         run: python nx2apple/tools/mk1/mk1.py links
 
-      - name: Free unused tools on a GitHub-hosted runner
-        if: runner.environment == 'github-hosted'
+      - name: Free unused tools and pick the larger disk (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo rm -rf -- /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/share/swift
+          docker image prune -af > /dev/null 2>&1 || true
+          free() { df -Pk "$1" | awk 'END {print $4}'; }
+          if mountpoint -q /mnt && (( $(free /mnt) > $(free "$RUNNER_TEMP") )); then
+            sudo mkdir -p /mnt/mk1; sudo chown "$(id -u):$(id -g)" /mnt/mk1
+            rmdir "$RUNNER_TEMP/mk1"; ln -s /mnt/mk1 "$RUNNER_TEMP/mk1"
+          fi
+          df -h "$RUNNER_TEMP/mk1/."
+
+      - name: Free unused tools (Mac)
+        if: runner.os == 'macOS' && runner.environment == 'github-hosted'
         shell: bash
         run: |
           set -euo pipefail
@@ -166,9 +180,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          brew install zstd unar
+          if [[ "$RUNNER_OS" == Linux ]]; then sudo apt-get update -qq; sudo apt-get install -y -qq zstd unar > /dev/null; else brew install zstd unar; fi
           if [[ "$MODE" == build ]]; then brew install xcodegen spirv-cross glslang; fi
-          python -m pip install lz4 'capstone>=5,<6' fonttools backports.zstd zbic gdown -r nx2apple/tools/requirements-ipa.txt
+          python -m pip install lz4 'capstone>=5,<6' fonttools backports.zstd zbic nsz gdown -r nx2apple/tools/requirements-ipa.txt
 
       - name: Add the DLC folder, menu and launcher defaults to the engine
         env:
@@ -181,6 +195,18 @@ jobs:
           if [[ "$MODE" == build ]]; then python nx2apple/tools/mk1/menu.py menu/tools/naruto/prepare.py "$RESOLUTION" "$FPS_CAP"; fi
           git apply nx2apple/tools/mk1/patches/dlc.patch
           python dm/tools/tests/test_dlc_import.py
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      # Before the download: on Linux nothing can be read without it. On a Mac it only adds the update each DLC needs
+      - name: Build the package reader from the engine's source
+        shell: bash
+        run: |
+          python nx2apple/tools/mk1/dlc_requires.py . "$MK1_WORK/requires" && exit 0
+          if [[ "$RUNNER_OS" == Linux ]]; then echo "::error::The package reader could not be built."; exit 1; fi
+          echo "::warning::The reader could not be built, so DLC cannot be compared with the update and will be left out."
 
       - name: Download the files of the secrets
         env:
@@ -197,20 +223,12 @@ jobs:
           set -euo pipefail
           python nx2apple/tools/mk1/mk1.py unpack
           python nx2apple/tools/mk1/mk1.py packages
+          python nx2apple/tools/mk1/mk1.py convert
+          df -h "$MK1_WORK/." | tail -1
 
       - name: Read the build IDs and file list
         shell: bash
         run: python nx2apple/tools/mk1/mk1.py survey > "$MK1_WORK/survey.log" 2>&1 || { code=$?; python nx2apple/tools/mk1/mk1.py mask "$MK1_WORK/survey.log" "$MK1_WORK/error.log"; tail -n 40 "$MK1_WORK/error.log"; exit "$code"; }
-
-      - uses: actions/setup-dotnet@v4
-        if: env.MK1_DLC == 'true'
-        with:
-          dotnet-version: '10.0.x'
-
-      - name: Prepare the reader of the update each DLC needs
-        if: env.MK1_DLC == 'true'
-        shell: bash
-        run: python nx2apple/tools/mk1/dlc_requires.py . "$MK1_WORK/requires" || echo "::warning::The reader could not be built, so DLC cannot be compared with the update and will be left out."
 
       - name: Check every DLC against the game and the update
         run: python nx2apple/tools/mk1/mk1.py dlc
@@ -317,4 +335,4 @@ jobs:
       - name: Remove the game files and keys
         if: always()
         shell: bash
-        run: rm -rf -- "$RUNNER_TEMP/mk1"
+        run: rm -rf -- "$RUNNER_TEMP/mk1/"* "$RUNNER_TEMP/mk1"

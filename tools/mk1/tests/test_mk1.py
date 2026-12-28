@@ -76,6 +76,20 @@ class Mk1(unittest.TestCase):
         old = os.environ['PATH']; os.environ['PATH'] = f'{tool}:{old}'; self.addCleanup(os.environ.__setitem__, 'PATH', old)
         (self.t / 'dlc.download').write_bytes(b'7z\xbc\xaf\x27\x1c' + bytes(50)); mk1.unpack(); self.assertEqual([p.name for p in (self.t / 'dlc-in').iterdir()], ['dlc-0.nsp'])
 
+    def test_convert(self):
+        class Prog: close = staticmethod(lambda ok: None)
+        class Fake:
+            BuildError, PROG = ValueError, Prog; tool_env = staticmethod(dict)
+            @staticmethod
+            def decompress_nsz(folder, app, fam, keys, env, tmp):
+                if 'bad' in fam['base'].name: raise ValueError(f'nsz exit code 1 in {tmp}')
+                tmp.mkdir(); out = tmp / (fam['base'].stem + '.nsp'); out.write_bytes(b'x' * 9); return {'base': out}
+        old = mk1.packer; mk1.packer = lambda: Fake; self.addCleanup(setattr, mk1, 'packer', old)
+        for n in ('games/base-0.nsz', 'games/update-0.nsp', 'dlc-in/dlc-0.nsz', 'dlc-in/bad.nsz'): (self.t / n).parent.mkdir(exist_ok=True); (self.t / n).write_bytes(b'z')
+        mk1.convert(); self.assertEqual(sorted(p.name for p in self.t.glob('*/*')), ['base-0.nsp', 'dlc-0.nsp', 'update-0.nsp']); self.assertIn('bad.nsz could not be converted', self.out.getvalue()); self.assertNotIn(str(self.t), self.out.getvalue())
+        (self.t / 'games/bad.nsz').write_bytes(b'z')
+        with self.assertRaisesRegex(SystemExit, 'bad.nsz could not be converted'): mk1.convert()
+
     def test_host_functions_a_game_asks_for(self):
         s = [('_ZN2nn3aoc17CountAddOnContentEv', False, 0), ('_ZN2nn3aoc3NewEv', False, 0), ('_ZN2nn2fs8OpenFileEv', False, 0), ('_ZN2nn3aoc4MineEv', True, 0)]
         self.assertEqual(mk1.aoc_functions(s, {'_ZN2nn3aoc17CountAddOnContentEv'}), [('_ZN2nn3aoc17CountAddOnContentEv', True), ('_ZN2nn3aoc3NewEv', False)])

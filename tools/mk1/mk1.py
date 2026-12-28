@@ -6,6 +6,7 @@
   space <GB>        stop when less than this is free
   unpack            the downloads (<label>.download: NSP, NSZ, XCI, XCZ, or a RAR / 7z / ZIP with them) -> games/
   packages          what each package really holds, by its content metas; stops on anything that is not this game
+  convert           NSZ and XCZ -> NSP and XCI, one at a time; each source goes as soon as its result is whole, so the disk never holds both of all of them
   survey            the packer's survey of the code modules and file list -> check/survey.md and check/game.tsv
   profile <file>    the reviewed game.tsv against the survey of these files -> the packer's profile folder
   dlc               the DLC packages, one by one: ticket, game, update needed, data, shaders -> aoc/<index>.img and dlc.json. A DLC that fails is left out with the reason
@@ -167,7 +168,16 @@ def packer():
     path = Path('scripts/build_ipa_from_nsp.py').resolve()
     if str(path.parent) not in sys.path: sys.path.insert(0, str(path.parent))
     spec = importlib.util.spec_from_file_location('build_ipa_from_nsp', path); m = importlib.util.module_from_spec(spec); sys.modules[spec.name] = m; spec.loader.exec_module(m)
+    if sys.platform != 'darwin': m.find_nx_extract = lambda repo, env: portable()   # the engine's nx_extract is a Mac program
     return m
+
+
+def portable():
+    """nx_extract built from the engine's source by dlc_requires.py, as one command"""
+    dll, cmd = work() / 'requires/out/nx_extract.dll', work() / 'requires/nx_extract'
+    if not dll.is_file(): fail('The package reader was not built.')
+    if not cmd.is_file(): cmd.write_text(f'#!/bin/sh\nexec dotnet "{dll}" "$@"\n'); cmd.chmod(0o755)
+    return cmd
 
 
 def keys(): return work() / 'prod.keys'
@@ -206,6 +216,23 @@ def packages(m=None):
     summary('\n'.join(lines))
     if bad: fail('; '.join(bad))
     return out
+
+
+def convert():
+    m = packer(); env = m.tool_env()
+    for folder in ('games', 'dlc-in'):
+        for p in sorted((work() / folder).iterdir()) if (work() / folder).is_dir() else []:
+            if p.suffix.lower() not in ('.nsz', '.xcz'): continue
+            tmp = work() / 'convert'; shutil.rmtree(tmp, ignore_errors=True)
+            try:
+                done = m.decompress_nsz(work() / folder, APP, {'base': p, 'base_version': 0, 'updates': [], 'dlc': []}, keys(), env, tmp)['base']
+                dst = p.with_suffix(done.suffix); shutil.move(done, dst); p.unlink(); print(f'{dst.name}: {dst.stat().st_size:,} bytes')
+            except m.BuildError as e:
+                why = masked(str(e).splitlines()[0])[:200]
+                if folder == 'games': fail(f'{p.name} could not be converted: {why}')
+                p.unlink(); summary(f'**DLC: {p.name} could not be converted and is left out: {why}**')
+            finally: shutil.rmtree(tmp, ignore_errors=True)
+    m.PROG.close(ok=True)
 
 
 # ---- survey and profile ----
@@ -362,7 +389,7 @@ def runtime(m, exefs):
 def masked(text, hashes=True):
     if hashes: text = re.sub(r'\b[0-9A-Fa-f]{32,}\b', '<hex>', text)
     text = re.sub(r'https?://\S+', '<url>', text)
-    for path, name in ((os.environ.get('MK1_WORK'), '<work>'), (os.environ.get('RUNNER_TEMP'), '<tmp>'), (os.path.expanduser('~'), '~')):
+    for path, name in ((os.environ.get('MK1_WORK'), '<work>'), (os.environ.get('MK1_WORK') and os.path.realpath(os.environ['MK1_WORK']), '<work>'), (os.environ.get('RUNNER_TEMP'), '<tmp>'), (os.path.expanduser('~'), '~')):
         if path and path != '/': text = text.replace(path, name)
     return text
 
@@ -400,6 +427,7 @@ if __name__ == '__main__':
             case ['space', gb]: space(float(gb))
             case ['unpack']: unpack()
             case ['packages']: packages()
+            case ['convert']: convert()
             case ['survey']: survey()
             case ['profile', path]: profile(path)
             case ['dlc']: dlc()
