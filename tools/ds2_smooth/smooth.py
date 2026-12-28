@@ -12,7 +12,7 @@ from pathlib import Path
 
 NXPERF = Path(__file__).resolve().parents[1] / 'mk1/nxperf'
 TITLE = '0100AD80208A8000'
-NEED = {'HEAP', 'TEX_POOL', '3D'}   # without these the new IPA would not be worth installing
+NEED = {'HEAP', 'TEX_POOL'}   # without these the new IPA would not be worth installing
 DEFAULTS = {'DM_PF_HEAP': '1', 'DM_PF_TEX_POOL': '160', 'DM_PF_3D': '75', 'DM_PF_GHOST': '0', 'DM_FPS_TARGET': '30'}
 
 
@@ -22,19 +22,27 @@ def load_port():
     assert code.rstrip().endswith('\nmain()')
     space = {'__file__': str(path), '__name__': 'nxperf_port'}
     exec(compile(code.rstrip()[:-len('main()')], str(path), 'exec'), space)
+    seen = space['SCREEN_SEEN'] = []
+
+    def screen(d, f):   # Unreal 5 may register r.ScreenPercentage with 0 (= automatic), which NxPerf reads as 100
+        seen.append((d, f))
+        return f is not None and (abs(f - 100) < 1e-6 or f == 0)
+    space['CVARS']['screen'] = ('r.ScreenPercentage', screen)
     return space
 
 
-def set_defaults(settings):
+def set_defaults(settings, has):
+    wanted = {k: v for k, v in DEFAULTS.items() if k != 'DM_PF_3D' or '3D' in has}
     for row in settings:
-        if row['env'] in DEFAULTS:
-            value = DEFAULTS[row['env']]
+        if row['env'] in wanted:
+            value = wanted[row['env']]
             if value not in [str(o[0]) for o in row['options']]:
                 sys.exit(f"{row['env']} has no choice {value}")
             row['default'] = value
-    missing = set(DEFAULTS) - {r['env'] for r in settings}
+    missing = set(wanted) - {r['env'] for r in settings}
     if missing:
         sys.exit(f'launcher rows not found: {sorted(missing)}')
+    return wanted
 
 
 def replace(ipa, files, order):
@@ -69,6 +77,7 @@ def main(ipa):
     if app.enc or any(n.endswith((b'NxPerf.dylib', b'DBPerf.dylib')) for n in app.names):
         sys.exit('start from the original IPA: this one is encrypted or has NxPerf already')
     places, has, sound, left_out = port['study'](app)
+    print('r.ScreenPercentage defaults seen:', port['SCREEN_SEEN'])
     print('can take:', ', '.join(sorted(has)))
     for what, why in left_out:
         print('left out:', what, '-', why)
@@ -85,14 +94,14 @@ def main(ipa):
     new = port['rows'](has, {r['env'] for r in rows})
     at = next((i + 1 for i, r in enumerate(rows) if r['env'] == 'DM_FPS_TARGET'), 0)
     rows[at:at] = new
-    set_defaults(rows)
+    wanted = set_defaults(rows, has)
     replace(ipa, {
         exe: (bytes(app.b), 0o755),
         menu: (json.dumps(launcher, ensure_ascii=False, indent=1).encode(), 0o644),
         root + 'Frameworks/NxPerf.dylib': (bytes(lib), 0o755),
     }, order)
     print('added:', ', '.join(r['env'] for r in new))
-    print('defaults:', DEFAULTS)
+    print('defaults:', wanted)
 
 
 if __name__ == '__main__':
