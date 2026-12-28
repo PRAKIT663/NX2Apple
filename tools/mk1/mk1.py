@@ -44,8 +44,7 @@ LINKS = (('KEYS_URL', 'Keys_URL', 'prod.keys'), ('GAME_URL', 'MK1_GAME_URL', 'ba
 
 
 def link(url, keys=False):
-    """('drive', file ID), ('direct', address), or (None, what is wrong) without the address. Keys_URL is shared with the other workflows, so it may have every form they take: a Drive link, a bare
-    Drive file ID, or a direct Gofile address"""
+    """('drive', file ID), ('direct', address), or (None, what is wrong) without the address. Game, update and DLC accept HTTPS GoFile direct links as well as Drive."""
     url = url.strip()
     if re.fullmatch(r'[-\w]{20,}', url): return 'drive', url
     try: u = urlparse(url); host = u.hostname or ''
@@ -54,8 +53,10 @@ def link(url, keys=False):
         if '/folders/' in u.path: return None, 'a Google Drive folder; the link of one file is needed'
         m = re.search(r'/d/([-\w]{20,})', u.path); ident = m[1] if m else parse_qs(u.query).get('id', [''])[0]
         return ('drive', ident) if re.fullmatch(r'[-\w]{20,}', ident) else (None, 'a Google Drive link without a file ID')
-    if keys and u.scheme == 'https' and (host == 'gofile.io' or host.endswith('.gofile.io')): return 'direct', url
-    return None, 'not a Google Drive file link' if host else 'not a link'
+    if u.scheme == 'https' and (host == 'gofile.io' or host.endswith('.gofile.io')):
+        if keys or (u.username is None and re.fullmatch(r'/download/direct/[^/]+/.+', u.path)):
+            return 'direct', url
+    return None, 'expected a Google Drive file or HTTPS GoFile direct link' if host else 'not a link'
 
 
 def links():
