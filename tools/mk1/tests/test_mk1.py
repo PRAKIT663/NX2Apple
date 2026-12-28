@@ -166,12 +166,13 @@ class Mk1(unittest.TestCase):
         rows = mk1.read_profile(Path(mk1.__file__).parent / 'profile/game.tsv'); self.assertEqual(mk1.profile_problems(rows, rows), [])
         other = [[c.replace('main=6', 'main=7') for c in r] for r in rows]; self.assertTrue(any('build ID of main' in b for b in mk1.profile_problems(rows, other)))
 
-    def serve(self, data, ranges=True, cut=0):
-        cuts = [cut]
+    def serve(self, data, ranges=True, cut=0, refuse=0):
+        cuts, no = [cut], [refuse]
         class H(http.server.BaseHTTPRequestHandler):
             def log_message(self, *a): pass
             def do_GET(self):
                 if not ranges: self.send_response(200); self.send_header('Content-Length', str(len(data))); self.end_headers(); return
+                if no[0] and self.headers['Range'] != 'bytes=0-0': no[0] -= 1; self.send_response(429); self.send_header('Content-Length', '0'); self.end_headers(); return
                 a, b = map(int, self.headers['Range'][6:].split('-')); part = data[a:b + 1]
                 self.send_response(206); self.send_header('Content-Range', f'bytes {a}-{a + len(part) - 1}/{len(data)}'); self.send_header('Content-Length', str(len(part))); self.end_headers()
                 if cuts[0] and len(part) > 1: cuts[0] -= 1; part = part[:len(part) // 2]   # a connection lost half way
@@ -180,11 +181,21 @@ class Mk1(unittest.TestCase):
         return f'http://127.0.0.1:{s.server_port}/secret-name'
 
     def test_fetch(self):
-        data = os.urandom(3_000_001); out = self.t / 'f'
-        for cut in (0, 5): self.assertEqual(fetch.fetch(self.serve(data, cut=cut), out, piece=400_000, wait=0), len(data)); self.assertEqual(out.read_bytes(), data)
+        data = os.urandom(3_000_001); out = self.t / 'f'; quiet = dict(piece=400_000, wait=0, say=lambda *a, **k: None)
+        for cut in (0, 5): self.assertEqual(fetch.fetch(self.serve(data, cut=cut), out, **quiet), len(data)); self.assertEqual(out.read_bytes(), data)
         with self.assertRaises(fetch.Whole): fetch.fetch(self.serve(data, ranges=False), out)
-        with self.assertRaises(OSError) as e: fetch.fetch(self.serve(data, cut=10**6), out, piece=400_000, wait=0, tries=0)
-        self.assertNotIn('secret-name', str(e.exception))
+
+    def test_fetch_refused(self):
+        data, said = os.urandom(3_000_001), []; out = self.t / 'f'; say = lambda *a, **k: said.append(a[0])
+        fetch.fetch(self.serve(data, refuse=4), out, piece=400_000, wait=0.01, say=say); self.assertEqual(out.read_bytes(), data)   # refused, then served: what arrived is kept
+        self.assertTrue(any('HTTP 429' in x for x in said)); self.assertTrue(any('going on with 2 connection' in x for x in said))
+        with self.assertRaises(OSError) as e: fetch.fetch(self.serve(data, refuse=10**6), out, piece=400_000, wait=0.01, patience=0.1, say=say)
+        self.assertIn('HTTP 429', str(e.exception)); self.assertNotIn('secret-name', str(e.exception) + ''.join(said))
+
+    def test_workflow_values_stay_text(self):
+        text = (Path(mk1.__file__).parents[2] / '.github/workflows/build-mortal-kombat-1.yml').read_text(encoding='utf-8')
+        for k, v in re.findall(r'^ +([A-Z][A-Z0-9_]+): +([^#\n]+?) *(?:#.*)?$', text, re.M):   # GitHub reads 0100...E6000 as a number, and that number is Infinity
+            self.assertFalse(re.fullmatch(r'[-+]?(\d[\d.]*([eE][-+]?\d+)?|0x[0-9a-fA-F]+)', v), f'{k} needs quotes')
 
     def test_frame_rate(self):
         none = (None, None, None, 'no UEngine::FixedFrameRate')

@@ -76,8 +76,7 @@ def direct(url, out):
     import fetch
     try: fetch.fetch(url, out); return subprocess.CompletedProcess([], 0, '', '')
     except Exception as e:
-        code = getattr(e, 'code', '')
-        print(f'  in parts: {type(e).__name__} {code}; trying in one piece', flush=True)
+        print(f'  in parts: {e if type(e) is OSError and not e.errno else fetch.reason(e)}; trying in one piece', flush=True)
     return subprocess.run(['curl', '-sSL', '--proto', '=https', '--fail', '--retry', '3', '-A', 'Mozilla/5.0', '-o', str(out), url], capture_output=True, text=True, errors='replace')
 
 
@@ -384,11 +383,28 @@ def nxdlc():
     if not any(out.glob('*.nxdlc')): fail('No .nxdlc was made; see the tables.')
 
 
-def build(args):
+def build_args():
+    """The packer's arguments, in one place: preflight tests the ones build uses"""
+    w = work()
+    return [str(w / 'games'), '-k', str(keys()), '-o', str(w / 'MortalKombat1.ipa'), '--title-id', f'{APP:016X}', '--provisional', '--profile-out', str(w / 'profile'), '--romfs', 'separate',
+            '--keep-extracted', '--allow-other-metal', '--env-file', str(w / 'mk1.env'), '--progress', 'lines', '--show-fps' if os.environ.get('SHOW_FPS') == 'true' else '--no-show-fps']
+
+
+def preflight():
+    """The build's own arguments, read by the packer before hours of download: nothing is built"""
+    m = packer(); a = m.parse_args(build_args())
+    if not re.fullmatch(r'[0-9A-Fa-f]{16}', a.title_id or '') or int(a.title_id, 16) != APP: fail(f'TITLE_ID is {a.title_id}, not {APP:016X}.')
+    if (a.romfs, a.keep_extracted, a.provisional) != ('separate', True, True) or Path(a.nsp_dir) != work() / 'games' or Path(a.profile_out) != work() / 'profile': fail('The packer reads the build arguments another way.')
+    bad = profile_problems(p := read_profile(Path(__file__).parent / 'profile/game.tsv'), p)
+    if bad: fail('The profile is not ready: ' + '; '.join(bad))
+    print('The packer takes the build arguments.')
+
+
+def build():
     """The packer as it is, except that its DLC are the images dlc() left in aoc/. They go the usual way from there: the shader split, <App>/aoc, DM_AOC_DIR, the host's nn::aoc and nn::fs functions"""
     m = packer(); aoc = work() / 'aoc'; have = aoc.is_dir() and any(aoc.glob('*.img'))
     m.extract_aoc = lambda *a, **k: aoc if have else None
-    raise SystemExit(m.cli(args))
+    raise SystemExit(m.cli(build_args()))
 
 
 # ---- does the game reach the host's DLC code? ----
@@ -463,7 +479,8 @@ if __name__ == '__main__':
             case ['profile', path]: profile(path)
             case ['dlc']: dlc()
             case ['nxdlc']: nxdlc()
-            case ['build', *args]: build(args)
+            case ['preflight']: preflight()
+            case ['build']: build()
             case ['mask', src, dst]: mask(src, dst)
             case ['verify', path]: verify(path)
             case ['verify', path, '--activation']: verify(path, True)

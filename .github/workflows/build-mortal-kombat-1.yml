@@ -65,7 +65,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  TITLE_ID: 01006560184E6000
+  TITLE_ID: '01006560184E6000'   # quoted: GitHub reads it as the number 1006560184e6000 otherwise, which is Infinity
 
 jobs:
   mk1:
@@ -239,6 +239,12 @@ jobs:
           if [[ "$RUNNER_OS" == Linux ]]; then echo "::error::The package reader could not be built."; exit 1; fi
           echo "::warning::The reader could not be built, so DLC cannot be compared with the update and will be left out."
 
+      - name: Test the build's arguments before the long download
+        if: inputs.mode == 'build' || inputs.mode == 'code'
+        env:
+          SHOW_FPS: ${{ inputs.show_fps }}
+        run: python nx2apple/tools/mk1/mk1.py preflight
+
       - name: Download the files of the secrets
         if: inputs.mode != 'code'
         env:
@@ -298,11 +304,8 @@ jobs:
           python "$tool" space 50
           : > "$MK1_WORK/mk1.env"
           if [[ "$LOW_MEMORY" == true ]]; then echo DM_NVN_UPLOAD_SRC_MB=32 >> "$MK1_WORK/mk1.env"; fi
-          fps=--no-show-fps; if [[ "$SHOW_FPS" == true ]]; then fps=--show-fps; fi
           code=0
-          python -u "$tool" build "$MK1_WORK/games" -k "$MK1_WORK/prod.keys" -o "$MK1_WORK/MortalKombat1.ipa" \
-            --title-id "$TITLE_ID" --provisional --profile-out "$MK1_WORK/profile" --romfs separate --keep-extracted \
-            --allow-other-metal --env-file "$MK1_WORK/mk1.env" --progress lines "$fps" > "$MK1_WORK/packer.log" 2>&1 || code=$?
+          python -u "$tool" build > "$MK1_WORK/packer.log" 2>&1 || code=$?
           python "$tool" mask "$MK1_WORK/packer.log" "$MK1_WORK/error.log"
           if (( code )); then tail -n 60 "$MK1_WORK/error.log" | cut -c1-240; echo "::error::The build stopped (exit $code). The masked log is in MK1-Error-Log."; exit "$code"; fi
           image="$(sed -n 's/.*image stays at //p' "$MK1_WORK/packer.log" | tr -d '\r' | tail -1)"
