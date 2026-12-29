@@ -3,7 +3,7 @@ from pathlib import Path
 import http.server, io, json, os, plistlib, re, struct, subprocess, sys, threading, types, tempfile, unittest, zipfile
 from contextlib import redirect_stdout
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1])); import app, fetch, mk1, menu
+sys.path.insert(0, str(Path(__file__).resolve().parents[1])); import app, fetch, watch, mk1, menu
 
 
 def pfs0(*names):
@@ -196,6 +196,20 @@ class Mk1(unittest.TestCase):
         text = (Path(mk1.__file__).parents[2] / '.github/workflows/build-mortal-kombat-1.yml').read_text(encoding='utf-8')
         for k, v in re.findall(r'^ +([A-Z][A-Z0-9_]+): +([^#\n]+?) *(?:#.*)?$', text, re.M):   # GitHub reads 0100...E6000 as a number, and that number is Infinity
             self.assertFalse(re.fullmatch(r'[-+]?(\d[\d.]*([eE][-+]?\d+)?|0x[0-9a-fA-F]+)', v), f'{k} needs quotes')
+
+    def watched(self, code, **now):
+        said = []; s = dict(disk=50, swap=0, level=1, top='x') | now
+        r = watch.run([sys.executable, '-u', '-c', code], self.t / 'log', self.t, say=lambda x, **k: said.append(x), look=lambda f: s, every=0.2, tell=0.2, grace=2, mask=lambda x: x.replace('secret', '<x>'))
+        return r, '\n'.join(said)
+
+    def test_watch(self):
+        (code, why), said = self.watched("import time; print('step secret'); time.sleep(0.6); print('end'); raise SystemExit(3)"); self.assertEqual((code, why), (3, None))
+        self.assertIn('step <x>', said); self.assertNotIn('secret', said); self.assertIn('end', said); self.assertIn('[machine] disk 50 GB', said)
+        for now, word in (({'disk': 1}, 'disk is almost full'), ({'swap': 20}, 'memory ran out')):
+            (code, why), said = self.watched("import subprocess, sys, time; print('shaders'); subprocess.run(['sleep', '60'])", **now)
+            self.assertNotEqual(code, 0); self.assertIn(word, why); self.assertIn('last line: shaders', why)
+        ok = dict(disk=50, swap=1, level=4, top=''); self.assertIsNone(watch.trouble(ok, 60, 100)); self.assertIn('critical', watch.trouble(ok, 200, 100)); self.assertIn('time', watch.trouble(ok, 0, -1))
+        self.assertGreater(watch.sample(self.t)['disk'], 0)
 
     def test_frame_rate(self):
         none = (None, None, None, 'no UEngine::FixedFrameRate')

@@ -86,6 +86,7 @@ jobs:
           set -euo pipefail
           stop() { echo "::error::$1"; exit 1; }
           mkdir -p "$RUNNER_TEMP/mk1"
+          date +%s > "$RUNNER_TEMP/mk1/began"
           echo "MK1_WORK=$RUNNER_TEMP/mk1" >> "$GITHUB_ENV"
           if [[ "$MODE" == code ]]; then exit 0; fi
           [[ "$HAS_GAME" == true && "$HAS_KEYS" == true ]] || stop "Set MK1_GAME_URL and Keys_URL."
@@ -305,9 +306,9 @@ jobs:
           : > "$MK1_WORK/mk1.env"
           if [[ "$LOW_MEMORY" == true ]]; then echo DM_NVN_UPLOAD_SRC_MB=32 >> "$MK1_WORK/mk1.env"; fi
           code=0
-          python -u "$tool" build > "$MK1_WORK/packer.log" 2>&1 || code=$?
+          python -u "$tool" build || code=$?
           python "$tool" mask "$MK1_WORK/packer.log" "$MK1_WORK/error.log"
-          if (( code )); then tail -n 60 "$MK1_WORK/error.log" | cut -c1-240; echo "::error::The build stopped (exit $code). The masked log is in MK1-Error-Log."; exit "$code"; fi
+          if (( code )); then echo "::error::The build stopped (exit $code). The masked log is in MK1-Error-Log."; exit "$code"; fi
           image="$(sed -n 's/.*image stays at //p' "$MK1_WORK/packer.log" | tr -d '\r' | tail -1)"
           test -f "$image" || { echo "::error::romfs.img was not found."; exit 1; }
           echo "$image" > "$MK1_WORK/romfs.path"

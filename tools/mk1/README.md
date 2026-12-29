@@ -6,6 +6,7 @@ The steps behind `.github/workflows/build-mortal-kombat-1.yml`: checks of the pa
 - `app.py`, `MK1Activation.h`: the resolution by phone model, removable touch buttons with `Documents/custom_buttons/layout.json`, and the activation gate (the Dragon Ball one, game name `mortal-kombat-1`)
 - `compile.sh`: compiles the changed app files for the iPhone, without a game file (mode `code`)
 - `seeds/`: shader lists recorded on a phone, for the next build
+- `watch.py`: runs the packer with a watch on memory, swap, disk and time, and stops it with the step named before the machine is lost
 - `fetch.py`: a large direct download in several ranges, with progress and without the address
 - `profile/game.tsv`: the reviewed profile of update 1.29.0. `build` compares it with the files and stops on any difference
 - `profile/game.tsv.draft`: the values only the game's files can give say TODO. `build` needs a reviewed `profile/game.tsv`

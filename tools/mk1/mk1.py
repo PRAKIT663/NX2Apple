@@ -14,7 +14,7 @@
   build <args...>   the packer, with aoc/ as its DLC (none when it is empty)
   mask <in> <out>   a log without keys, hashes, addresses and runner paths
   verify <ipa>      the finished IPA: no game files or packages inside, the DLC folder switched on, exactly the DLC of dlc.json"""
-import importlib.util, json, os, plistlib, re, shutil, struct, subprocess, sys, zipfile, zlib
+import importlib.util, json, os, plistlib, re, shutil, struct, subprocess, sys, time, zipfile, zlib
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
@@ -400,7 +400,7 @@ def preflight():
     print('The packer takes the build arguments.')
 
 
-def build():
+def pack():
     """The packer as it is, except that its DLC are the images dlc() left in aoc/. They go the usual way from there: the shader split, <App>/aoc, DM_AOC_DIR, the host's nn::aoc and nn::fs functions"""
     m = packer(); aoc = work() / 'aoc'; have = aoc.is_dir() and any(aoc.glob('*.img'))
     m.extract_aoc = lambda *a, **k: aoc if have else None
@@ -437,6 +437,18 @@ def masked(text, hashes=True):
     for path, name in ((os.environ.get('MK1_WORK'), '<work>'), (os.environ.get('MK1_WORK') and os.path.realpath(os.environ['MK1_WORK']), '<work>'), (os.environ.get('RUNNER_TEMP'), '<tmp>'), (os.path.expanduser('~'), '~')):
         if path and path != '/': text = text.replace(path, name)
     return text
+
+
+def build():
+    import watch
+    w = work(); env = dict(os.environ)
+    for k in ('J', 'DMSH_PROCS', 'DM_REWRITE_J'): env.setdefault(k, '2')   # workers at a time: the hosted Mac has 3 cores and 7 GB
+    began = float((w / 'began').read_text()) if (w / 'began').is_file() else time.time()
+    code, why = watch.run([sys.executable, '-u', __file__, 'pack'], w / 'packer.log', w, mask=masked, env=env, deadline=began + 5.5 * 3600)
+    if why:
+        with open(w / 'packer.log', 'a', encoding='utf-8') as f: f.write(f'\n[RED] stopped by the watch: {why}\n')
+        fail(f'The packer was stopped: {why}')
+    raise SystemExit(code if code >= 0 else 128 - code)
 
 
 def mask(src, dst, hashes=True): Path(dst).write_text(masked(Path(src).read_text(encoding='utf-8', errors='replace').replace('\r', '\n'), hashes), encoding='utf-8')
@@ -481,6 +493,7 @@ if __name__ == '__main__':
             case ['nxdlc']: nxdlc()
             case ['preflight']: preflight()
             case ['build']: build()
+            case ['pack']: pack()
             case ['mask', src, dst]: mask(src, dst)
             case ['verify', path]: verify(path)
             case ['verify', path, '--activation']: verify(path, True)
