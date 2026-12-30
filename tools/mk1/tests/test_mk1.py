@@ -236,6 +236,15 @@ class Mk1(unittest.TestCase):
         with self.assertRaises(SystemExit) as e: mk1.build()
         self.assertEqual(e.exception.code, 0); self.assertFalse((g / 'update-0.nsp').exists())
 
+    def test_program_list_is_read_before_the_packages_go(self):
+        os.environ['MK1_WORK'] = str(self.t); (self.t / 'games').mkdir(exist_ok=True); pack = self.t / 'games/base-0.nsp'; pack.write_bytes(b'x'); got = []
+        m = types.SimpleNamespace(extract=lambda *a, **k: 'dir', list_nsp_programs=lambda nx, keys, b, u, app, log, env: {1: b.read_bytes()}, discover_sibling_programs=lambda *a: 1 / 0)
+        def cli(args):
+            self.assertEqual(m.extract('nx', 'keys', 'ex', 'v1', pack, None, self.t, 5, 'repo'), 'dir'); pack.unlink(); got.append(m.discover_sibling_programs({}, 5, pack, None, 'nx', 'keys', 'log', {})); return 0
+        m.cli = cli; old = mk1.packer; mk1.packer = lambda: m; self.addCleanup(setattr, mk1, 'packer', old); keys = mk1.keys; mk1.keys = lambda: self.t / 'prod.keys'; self.addCleanup(setattr, mk1, 'keys', keys)
+        with self.assertRaises(SystemExit) as e: mk1.pack()
+        self.assertEqual(e.exception.code, 0); self.assertEqual(got, [{1: b'x'}])
+
     def test_link_with_spaces(self):
         self.assertEqual(mk1.link('https://s1.gofile.io/download/direct/ab/My DLC [1].nsp'), ('direct', 'https://s1.gofile.io/download/direct/ab/My%20DLC%20[1].nsp'))
         self.assertEqual(mk1.link('https://s1.gofile.io/download/direct/ab/a%20b.nsp')[1], 'https://s1.gofile.io/download/direct/ab/a%20b.nsp')

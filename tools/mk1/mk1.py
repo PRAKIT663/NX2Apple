@@ -421,6 +421,13 @@ def pack():
     """The packer as it is, except that its DLC are the images dlc() left in aoc/. They go the usual way from there: the shader split, <App>/aoc, DM_AOC_DIR, the host's nn::aoc and nn::fs functions"""
     m = packer(); aoc = work() / 'aoc'; have = aoc.is_dir() and any(aoc.glob('*.img'))
     m.extract_aoc = lambda *a, **k: aoc if have else None
+    # After the shaders the packer opens the packages once more, for the list of the application's programs. They are gone by then (build), so the list is read right after the extraction
+    listed, extract, discover = {}, m.extract, m.discover_sibling_programs
+    def extract_and_list(nx, keys, ex, ver, b, u, logs, app, repo, *a, **k):
+        out = extract(nx, keys, ex, ver, b, u, logs, app, repo, *a, **k); listed[app, b, u] = m.list_nsp_programs(nx, keys, b, u, app, logs / f'programs_first_{ver}.log', None)
+        print(f'Programs besides the main one: {len(listed[app, b, u])}', flush=True); return out
+    m.extract = extract_and_list
+    m.discover_sibling_programs = lambda fam, app, b, u, *a, **k: listed[app, b, u] if (app, b, u) in listed else discover(fam, app, b, u, *a, **k)
     raise SystemExit(m.cli(build_args()))
 
 
