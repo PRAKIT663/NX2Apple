@@ -211,6 +211,22 @@ class Mk1(unittest.TestCase):
         ok = dict(disk=50, swap=1, level=4, top=''); self.assertIsNone(watch.trouble(ok, 60, 100)); self.assertIn('critical', watch.trouble(ok, 200, 100)); self.assertIn('time', watch.trouble(ok, 0, -1))
         self.assertGreater(watch.sample(self.t)['disk'], 0)
 
+    def test_keep_and_load_shaders(self):
+        import sqlite3
+        sys.path.insert(0, str(Path(mk1.__file__).parents[2]))
+        try: import pyzipper
+        except ImportError: self.skipTest('pyzipper is not installed')
+        os.environ.update(MK1_WORK=str(self.t), ARTIFACT_PASSWORD='a test password 123', GITHUB_OUTPUT=str(self.t / 'out')); (self.t / 'games').mkdir(exist_ok=True); d = mk1.shader_dir(); d.mkdir(parents=True)
+        db = sqlite3.connect(d / 'cas-abc.db'); db.execute('PRAGMA journal_mode=WAL'); db.execute('create table t(x)'); db.execute('insert into t values (?)', (os.urandom(3 << 20),)); db.commit()
+        mk1.keep_shaders(); db.close(); self.assertIn('keep=true', (self.t / 'out').read_text())
+        import shutil; shutil.rmtree(d); os.environ['ARTIFACT_PASSWORD'] = 'a test password 123'; mk1.load_shaders()
+        self.assertEqual(sqlite3.connect(d / 'cas-abc.db').execute('select length(x) from t').fetchone()[0], 3 << 20); self.assertFalse((self.t / 'shader-cache/shaders.zip').exists())
+
+    def test_link_with_spaces(self):
+        self.assertEqual(mk1.link('https://s1.gofile.io/download/direct/ab/My DLC [1].nsp'), ('direct', 'https://s1.gofile.io/download/direct/ab/My%20DLC%20[1].nsp'))
+        self.assertEqual(mk1.link('https://s1.gofile.io/download/direct/ab/a%20b.nsp')[1], 'https://s1.gofile.io/download/direct/ab/a%20b.nsp')
+        for bad in ('https://s1.gofile.io/download/direct/a/b https://s1.gofile.io/download/direct/a/c', 'https://s1.gofile.io/download/direct/a/b\nx'): self.assertIn('more than one', mk1.link(bad)[1])
+
     def test_frame_rate(self):
         none = (None, None, None, 'no UEngine::FixedFrameRate')
         for found, fixed in (({'t.MaxFPS': 0}, none), ({}, (1, 2, 3, 'x'))): self.assertIn('fps_target\t60', self.frame_rate(found, fixed)[0])

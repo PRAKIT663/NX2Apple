@@ -16,7 +16,7 @@
   verify <ipa>      the finished IPA: no game files or packages inside, the DLC folder switched on, exactly the DLC of dlc.json"""
 import importlib.util, json, os, plistlib, re, shutil, struct, subprocess, sys, time, zipfile, zlib
 from pathlib import Path
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, quote, urlparse
 
 APP = 0x01006560184E6000
 UPDATE, AOC = APP + 0x800, APP + 0x1000
@@ -40,12 +40,15 @@ def version_text(v): return f'1.{v // 65536}.0 (v{v})' if v % 65536 == 0 else f'
 
 
 # ---- links ----
-LINKS = (('KEYS_URL', 'Keys_URL', 'prod.keys'), ('GAME_URL', 'MK1_GAME_URL', 'base.download'), ('UPDATE_URL', 'MK1_UPDATE_URL', 'update.download'), ('DLC_URL', 'MK1_DLC_URL', 'dlc.download'))
+# In the order they are downloaded: the small ones first, so a bad link shows before the 45 GB
+LINKS = (('KEYS_URL', 'Keys_URL', 'prod.keys'), ('DLC_URL', 'MK1_DLC_URL', 'dlc.download'), ('GAME_URL', 'MK1_GAME_URL', 'base.download'), ('UPDATE_URL', 'MK1_UPDATE_URL', 'update.download'))
 
 
 def link(url, keys=False):
     """('drive', file ID), ('direct', address), or (None, what is wrong) without the address. Game, update and DLC accept HTTPS GoFile direct links as well as Drive."""
     url = url.strip()
+    if len(url.split()) > 1 and any(re.match(r'https?:', x) for x in url.split()[1:]): return None, 'more than one link; put several DLC in one archive'
+    if re.search(r'[\r\n]', url): return None, 'more than one line'
     if re.fullmatch(r'[-\w]{20,}', url): return 'drive', url
     try: u = urlparse(url); host = u.hostname or ''
     except ValueError: return None, 'not a link'
@@ -55,7 +58,7 @@ def link(url, keys=False):
         return ('drive', ident) if re.fullmatch(r'[-\w]{20,}', ident) else (None, 'a Google Drive link without a file ID')
     if u.scheme == 'https' and (host == 'gofile.io' or host.endswith('.gofile.io')):
         if keys or (u.username is None and re.fullmatch(r'/download/direct/[^/]+/.+', u.path)):
-            return 'direct', url
+            return 'direct', quote(url, safe="%/:=&?~+!$,;@()*[]'")   # a file name copied with spaces or other letters
     return None, 'expected a Google Drive file or HTTPS GoFile direct link' if host else 'not a link'
 
 
@@ -93,8 +96,7 @@ def download():
             text = r.stdout + r.stderr
             why = 'too many downloads of this file lately (Drive quota)' if re.search(r'quota|too many users', text, re.I) else 'sharing is off or the file is gone' if re.search(r'permission|public link|not found|404|403', text, re.I) else 'the download did not finish'
             out.unlink(missing_ok=True)
-            if env == 'DLC_URL' and os.environ.get('MODE') == 'build': print(f'::warning::{name}: {why}; the game is built without DLC.'); continue
-            fail(f'{name}: {why}.')
+            fail(f'{name}: {why}.' + (' To build without DLC, turn include_dlc off.' if env == 'DLC_URL' else ''))
         with open(out, 'rb') as f: page = f.read(512).lstrip()[:15].lower()
         if page.startswith((b'<!doctype html', b'<html')): fail(f'{name}: a web page came instead of the file (sharing off or Drive quota).')
         print(f'{name}: {out.stat().st_size:,} bytes', flush=True)
@@ -442,13 +444,48 @@ def masked(text, hashes=True):
 def build():
     import watch
     w = work(); env = dict(os.environ)
-    for k in ('J', 'DMSH_PROCS', 'DM_REWRITE_J'): env.setdefault(k, '2')   # workers at a time: the hosted Mac has 3 cores and 7 GB
+    for k, n in (('J', '3'), ('DMSH_PROCS', '3'), ('DM_REWRITE_J', '2')): env.setdefault(k, n)   # workers at a time: the hosted Mac has 3 cores and 7 GB
     began = float((w / 'began').read_text()) if (w / 'began').is_file() else time.time()
     code, why = watch.run([sys.executable, '-u', __file__, 'pack'], w / 'packer.log', w, mask=masked, env=env, deadline=began + 5.5 * 3600)
     if why:
         with open(w / 'packer.log', 'a', encoding='utf-8') as f: f.write(f'\n[RED] stopped by the watch: {why}\n')
         fail(f'The packer was stopped: {why}')
     raise SystemExit(code if code >= 0 else 128 - code)
+
+
+def shader_dir(): return work() / f'games/{APP:016X}_build/shader/cache'
+
+
+def keep_shaders():
+    """The shaders translated so far, encrypted, for the next run: more than a hundred thousand may not fit in one job. The packer takes each only when its inputs are the same"""
+    import sqlite3
+    from tools.build_private_game_ipa import read_artifact_password, write_encrypted_zip
+    box, out = work() / 'keep', work() / 'shader-cache'; n = 0
+    for d in (box, out): shutil.rmtree(d, ignore_errors=True); d.mkdir()
+    for p in (work() / 'games').glob('*.ns[pz]'): p.unlink()   # room; the job ends after this
+    for p in sorted(shader_dir().glob('cas-*.db')):
+        try:
+            db = sqlite3.connect(p); db.execute('PRAGMA wal_checkpoint(TRUNCATE)'); ok = db.execute('PRAGMA quick_check').fetchone()[0] == 'ok'; db.close()
+        except sqlite3.Error: ok = False
+        if ok and p.stat().st_size > 1 << 20: os.link(p, box / p.name); n += p.stat().st_size
+    print(f'Translated shaders to keep: {n / 1e9:.2f} GB')
+    if not n or n > 9 * 10**9: return   # GitHub keeps 10 GB for a repository
+    write_encrypted_zip(box, out / 'shaders.zip', read_artifact_password()); shutil.rmtree(box)
+    with open(os.environ['GITHUB_OUTPUT'], 'a') as f: f.write('keep=true\n')
+
+
+def load_shaders():
+    import pyzipper
+    from tools.build_private_game_ipa import read_artifact_password
+    p = work() / 'shader-cache/shaders.zip'
+    if not p.is_file(): print('No translated shaders from an earlier run.'); return
+    try:
+        with pyzipper.AESZipFile(p) as z:
+            z.setpassword(read_artifact_password()); names = [n for n in z.namelist() if re.fullmatch(r'cas-[\w.-]+\.db', n)]; shader_dir().mkdir(parents=True)
+            for n in names: z.extract(n, shader_dir())
+        print(f'Translated shaders of an earlier run: {sum(f.stat().st_size for f in shader_dir().iterdir()) / 1e9:.2f} GB')
+    except Exception as e: shutil.rmtree(shader_dir(), ignore_errors=True); print(f'::warning::The shaders of the earlier run could not be read ({type(e).__name__}); all are translated again.')
+    p.unlink()
 
 
 def mask(src, dst, hashes=True): Path(dst).write_text(masked(Path(src).read_text(encoding='utf-8', errors='replace').replace('\r', '\n'), hashes), encoding='utf-8')
@@ -494,6 +531,8 @@ if __name__ == '__main__':
             case ['preflight']: preflight()
             case ['build']: build()
             case ['pack']: pack()
+            case ['keep-shaders']: keep_shaders()
+            case ['load-shaders']: load_shaders()
             case ['mask', src, dst]: mask(src, dst)
             case ['verify', path]: verify(path)
             case ['verify', path, '--activation']: verify(path, True)

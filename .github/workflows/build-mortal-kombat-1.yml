@@ -217,6 +217,7 @@ jobs:
             python skin/tools/naruto/files_skin.py .
             gate=; if [[ "$ACTIVATION" == true ]]; then gate=--activation; fi
             python nx2apple/tools/mk1/app.py . $gate
+            python nx2apple/tools/mk1/engine.py .
           fi
           git apply nx2apple/tools/mk1/patches/dlc.patch
           python dm/tools/tests/test_dlc_import.py
@@ -292,7 +293,24 @@ jobs:
         if: inputs.mode == 'build'
         run: python nx2apple/tools/mk1/mk1.py profile nx2apple/tools/mk1/profile/game.tsv
 
+      # Shaders already translated for this game, encrypted: a run that is stopped does not start over
+      - name: Find the shaders of an earlier run
+        if: inputs.mode == 'build'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/mk1/shader-cache
+          key: mk1-shaders-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: mk1-shaders-
+
+      - name: Take the shaders of an earlier run
+        if: inputs.mode == 'build'
+        env:
+          ARTIFACT_PASSWORD: ${{ secrets.ARTIFACT_PASSWORD }}
+          PYTHONPATH: ${{ github.workspace }}/nx2apple
+        run: python nx2apple/tools/mk1/mk1.py load-shaders
+
       - name: Build the IPA (romfs.img stays outside)
+        id: pack
         if: inputs.mode == 'build'
         env:
           DM_DLC_IMPORT: '1'
@@ -404,6 +422,22 @@ jobs:
           path: ${{ runner.temp }}/mk1/error.log
           retention-days: 7
           if-no-files-found: ignore
+
+      - name: Pack the translated shaders for the next run
+        id: keep
+        if: always() && inputs.mode == 'build' && steps.pack.outcome == 'failure'
+        continue-on-error: true
+        env:
+          ARTIFACT_PASSWORD: ${{ secrets.ARTIFACT_PASSWORD }}
+          PYTHONPATH: ${{ github.workspace }}/nx2apple
+        run: python nx2apple/tools/mk1/mk1.py keep-shaders
+
+      - name: Keep the translated shaders
+        if: always() && steps.keep.outputs.keep == 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/mk1/shader-cache
+          key: mk1-shaders-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Remove the game files and keys
         if: always()
