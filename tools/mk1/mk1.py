@@ -47,7 +47,7 @@ LINKS = (('KEYS_URL', 'Keys_URL', 'prod.keys'), ('DLC_URL', 'MK1_DLC_URL', 'dlc.
 def link(url, keys=False):
     """('drive', file ID), ('direct', address), or (None, what is wrong) without the address. Game, update and DLC accept HTTPS GoFile direct links as well as Drive."""
     url = url.strip()
-    if len(url.split()) > 1 and any(re.match(r'https?:', x) for x in url.split()[1:]): return None, 'more than one link; put several DLC in one archive'
+    if len(url.split()) > 1 and any(re.match(r'https?:', x) for x in url.split()[1:]): return None, 'more than one link'
     if re.search(r'[\r\n]', url): return None, 'more than one line'
     if re.fullmatch(r'[-\w]{20,}', url): return 'drive', url
     try: u = urlparse(url); host = u.hostname or ''
@@ -62,14 +62,22 @@ def link(url, keys=False):
     return None, 'expected a Google Drive file or HTTPS GoFile direct link' if host else 'not a link'
 
 
+def addresses(env):
+    """The links in one secret: MK1_DLC_URL may hold several, on lines of their own or with spaces between; a copy of the same link counts once"""
+    text = os.environ.get(env, '').strip()
+    if env != 'DLC_URL': return [text] if text else []
+    return list(dict.fromkeys(p.strip(' \t,;') for line in text.splitlines() for p in re.split(r'[\s,;]+(?=https?://)', line) if p.strip(' \t,;')))
+
+
 def links():
     rows, bad = [], []
     for env, name, _ in LINKS:
-        url = os.environ.get(env, '')
-        kind, why = link(url, env == 'KEYS_URL') if url.strip() else (None, 'empty')
-        needed = env in ('KEYS_URL', 'GAME_URL') or bool(url.strip())
-        rows.append(f'| {name} | {"ok" if kind else why} |')
-        if not kind and needed: bad.append(f'{name}: {why}')
+        urls = addresses(env)
+        for i, url in enumerate(urls or ['']):
+            kind, why = link(url, env == 'KEYS_URL') if url else (None, 'empty')
+            label = f'{name} (link {i + 1} of {len(urls)})' if len(urls) > 1 else name
+            rows.append(f'| {label} | {"ok" if kind else why} |')
+            if not kind and (url or env in ('KEYS_URL', 'GAME_URL')): bad.append(f'{label}: {why}')
     summary('### Links\n\n| secret | form |\n|---|---|\n' + '\n'.join(rows))
     if bad: fail('; '.join(bad))
 
@@ -85,22 +93,26 @@ def direct(url, out):
 
 def download():
     for env, name, target in LINKS:
-        url, out = os.environ.get(env, '').strip(), work() / target
-        if not url: print(f'{name}: not set, left out'); continue
-        kind, where = link(url, env == 'KEYS_URL')
-        if not kind: fail(f'{name}: {where}')
-        # the tools' output can hold the address, so it is not shown
-        print(f'{name}: downloading', flush=True)
-        r = subprocess.run(['gdown', where, '-O', str(out)], capture_output=True, text=True, errors='replace') if kind == 'drive' else direct(where, out)
-        if r.returncode or not out.is_file() or not out.stat().st_size:
-            text = r.stdout + r.stderr
-            why = 'too many downloads of this file lately (Drive quota)' if re.search(r'quota|too many users', text, re.I) else 'sharing is off or the file is gone' if re.search(r'permission|public link|not found|404|403', text, re.I) else 'the download did not finish'
-            out.unlink(missing_ok=True)
-            fail(f'{name}: {why}.' + (' To build without DLC, turn include_dlc off.' if env == 'DLC_URL' else ''))
-        with open(out, 'rb') as f: page = f.read(512).lstrip()[:15].lower()
-        if page.startswith((b'<!doctype html', b'<html')): fail(f'{name}: a web page came instead of the file (sharing off or Drive quota).')
-        print(f'{name}: {out.stat().st_size:,} bytes', flush=True)
+        urls = addresses(env)
+        if not urls: print(f'{name}: not set, left out')
+        for i, url in enumerate(urls): fetch_one(env, f'{name} (link {i + 1} of {len(urls)})' if len(urls) > 1 else name, url, work() / (f'{i + 1}-{target}' if i else target))
     keys().chmod(0o600)
+
+
+def fetch_one(env, name, url, out):
+    kind, where = link(url, env == 'KEYS_URL')
+    if not kind: fail(f'{name}: {where}')
+    # the tools' output can hold the address, so it is not shown
+    print(f'{name}: downloading', flush=True)
+    r = subprocess.run(['gdown', where, '-O', str(out)], capture_output=True, text=True, errors='replace') if kind == 'drive' else direct(where, out)
+    if r.returncode or not out.is_file() or not out.stat().st_size:
+        text = r.stdout + r.stderr
+        why = 'too many downloads of this file lately (Drive quota)' if re.search(r'quota|too many users', text, re.I) else 'sharing is off or the file is gone' if re.search(r'permission|public link|not found|404|403', text, re.I) else 'the download did not finish'
+        out.unlink(missing_ok=True)
+        fail(f'{name}: {why}.' + (' To build without DLC, turn include_dlc off.' if env == 'DLC_URL' else ''))
+    with open(out, 'rb') as f: page = f.read(512).lstrip()[:15].lower()
+    if page.startswith((b'<!doctype html', b'<html')): fail(f'{name}: a web page came instead of the file (sharing off or Drive quota).')
+    print(f'{name}: {out.stat().st_size:,} bytes', flush=True)
 
 
 # ---- files ----
@@ -149,31 +161,34 @@ def is_archive(path):
 def unpack():
     """base and update -> games/, DLC -> dlc-in/: the packer only ever sees DLC that passed the checks. An archive may hold many packages, or archives with them (one level)"""
     for label, folder in (('base', 'games'), ('update', 'games'), ('dlc', 'dlc-in')):
-        dst = work() / folder; dst.mkdir(exist_ok=True)
-        src = work() / f'{label}.download'
-        if not src.exists(): continue
-        def stop(text):
-            if label != 'dlc': fail(text)
-            summary(f'**DLC: {text} The game is built without it.**')
-        rooms, found = [], [src]
-        if is_archive(src):
-            rooms.append(work() / f'unpacked-{label}'); ok = open_archive(src, rooms[0]); src.unlink()
-            if not ok: stop(f'The {label} archive could not be unpacked: damaged, incomplete or with a password.'); shutil.rmtree(rooms[0], ignore_errors=True); continue
-            files = sorted(p for p in rooms[0].rglob('*') if p.is_file() and not p.is_symlink() and not p.name.startswith('._'))
-            found = [p for p in files if p.suffix.lower() in PACKAGES]
-            for i, inner in enumerate(p for p in files if p.suffix.lower() in ('.zip', '.7z', '.rar') and is_archive(p)):
-                rooms.append(work() / f'unpacked-{label}-{i}')
-                if not open_archive(inner, rooms[-1]): stop(f'{inner.name} inside the {label} archive could not be unpacked.'); continue
-                inner.unlink(); found += sorted(p for p in rooms[-1].rglob('*') if p.is_file() and not p.is_symlink() and p.suffix.lower() in PACKAGES and not p.name.startswith('._'))
-            if not found: stop(f'The {label} archive holds no NSP, NSZ, XCI or XCZ.')
-        n = 0
-        for p in found:
-            kind = package_kind(p)
-            if not kind: stop(f'{p.name}: not a Switch package (a web page or a cut off download?).'); continue
-            packed = any(x.endswith('.ncz') for x in pfs0_names(p)) or p.suffix.lower() == '.xcz'
-            out = dst / f'{label}-{n}{ {".nsp": ".nsz", ".xci": ".xcz"}[kind] if packed else kind}'; n += 1
-            shutil.move(p, out); print(f'{out.name}: {out.stat().st_size:,} bytes')
-        for r in rooms: shutil.rmtree(r, ignore_errors=True)
+        dst = work() / folder; dst.mkdir(exist_ok=True); n = 0
+        for src in sorted(work().glob(f'*{label}.download')): n = unpack_one(label, src, dst, n)
+
+
+def unpack_one(label, src, dst, n):
+    """One download of label into dst, its packages numbered from n; returns the next number"""
+    def stop(text):
+        if label != 'dlc': fail(text)
+        summary(f'**DLC: {text} The game is built without it.**')
+    rooms, found = [], [src]
+    if is_archive(src):
+        rooms.append(work() / f'unpacked-{label}'); ok = open_archive(src, rooms[0]); src.unlink()
+        if not ok: stop(f'The {label} archive could not be unpacked: damaged, incomplete or with a password.'); shutil.rmtree(rooms[0], ignore_errors=True); return n
+        files = sorted(p for p in rooms[0].rglob('*') if p.is_file() and not p.is_symlink() and not p.name.startswith('._'))
+        found = [p for p in files if p.suffix.lower() in PACKAGES]
+        for i, inner in enumerate(p for p in files if p.suffix.lower() in ('.zip', '.7z', '.rar') and is_archive(p)):
+            rooms.append(work() / f'unpacked-{label}-{i}')
+            if not open_archive(inner, rooms[-1]): stop(f'{inner.name} inside the {label} archive could not be unpacked.'); continue
+            inner.unlink(); found += sorted(p for p in rooms[-1].rglob('*') if p.is_file() and not p.is_symlink() and p.suffix.lower() in PACKAGES and not p.name.startswith('._'))
+        if not found: stop(f'The {label} archive holds no NSP, NSZ, XCI or XCZ.')
+    for p in found:
+        kind = package_kind(p)
+        if not kind: stop(f'{p.name}: not a Switch package (a web page or a cut off download?).'); continue
+        packed = any(x.endswith('.ncz') for x in pfs0_names(p)) or p.suffix.lower() == '.xcz'
+        out = dst / f'{label}-{n}{ {".nsp": ".nsz", ".xci": ".xcz"}[kind] if packed else kind}'; n += 1
+        shutil.move(p, out); print(f'{out.name}: {out.stat().st_size:,} bytes')
+    for r in rooms: shutil.rmtree(r, ignore_errors=True)
+    return n
 
 
 # ---- the packer, as a module ----

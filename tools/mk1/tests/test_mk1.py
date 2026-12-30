@@ -222,6 +222,12 @@ class Mk1(unittest.TestCase):
         import shutil; shutil.rmtree(d); os.environ['ARTIFACT_PASSWORD'] = 'a test password 123'; mk1.load_shaders()
         self.assertEqual(sqlite3.connect(d / 'cas-abc.db').execute('select length(x) from t').fetchone()[0], 3 << 20); self.assertFalse((self.t / 'shader-cache/shaders.zip').exists())
 
+    def test_several_dlc_links(self):
+        a, b = 'https://s1.gofile.io/download/direct/a/one.nsp', 'https://s2.gofile.io/download/direct/b/My DLC two.7z'; self.addCleanup(os.environ.pop, 'DLC_URL', None)
+        for text in (f'{a}\n{b}\n', f'{a}\r\n\r\n {b}', f'{a} {b}', f'{a}, {b}', f'{a}\n{b}\n{a}'): os.environ['DLC_URL'] = text; self.assertEqual(mk1.addresses('DLC_URL'), [a, b], repr(text))
+        (self.t / 'dlc.download').write_bytes(pfs0('a')); self.zip('2-dlc.download', {'x.nsp': pfs0('b'), 'y.nsp': pfs0('c')}); mk1.unpack()
+        self.assertEqual(len(list((self.t / 'dlc-in').iterdir())), 3)
+
     def test_link_with_spaces(self):
         self.assertEqual(mk1.link('https://s1.gofile.io/download/direct/ab/My DLC [1].nsp'), ('direct', 'https://s1.gofile.io/download/direct/ab/My%20DLC%20[1].nsp'))
         self.assertEqual(mk1.link('https://s1.gofile.io/download/direct/ab/a%20b.nsp')[1], 'https://s1.gofile.io/download/direct/ab/a%20b.nsp')
