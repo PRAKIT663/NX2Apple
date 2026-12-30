@@ -459,9 +459,12 @@ def masked(text, hashes=True):
 def build():
     import watch
     w = work(); env = dict(os.environ)
+    def room(text):   # the packages (51 GB) are read before this stage and never after it; the shader library, the IPA and the encrypted copies need the space
+        if re.search(r'\[\d+/\d+\] iOS shaders', text):
+            for p in (w / 'games').glob('*.ns[pz]'): p.unlink(); print(f'  removed {p.name}, which is extracted', flush=True)
     for k, n in (('J', '3'), ('DMSH_PROCS', '3'), ('DM_REWRITE_J', '2')): env.setdefault(k, n)   # workers at a time: the hosted Mac has 3 cores and 7 GB
     began = float((w / 'began').read_text()) if (w / 'began').is_file() else time.time()
-    code, why = watch.run([sys.executable, '-u', __file__, 'pack'], w / 'packer.log', w, mask=masked, env=env, deadline=began + 5.5 * 3600)
+    code, why = watch.run([sys.executable, '-u', __file__, 'pack'], w / 'packer.log', w, mask=masked, env=env, deadline=began + 5.5 * 3600, line=room)
     if why:
         with open(w / 'packer.log', 'a', encoding='utf-8') as f: f.write(f'\n[RED] stopped by the watch: {why}\n')
         fail(f'The packer was stopped: {why}')
@@ -484,7 +487,7 @@ def keep_shaders():
         except sqlite3.Error: ok = False
         if ok and p.stat().st_size > 1 << 20: os.link(p, box / p.name); n += p.stat().st_size
     print(f'Translated shaders to keep: {n / 1e9:.2f} GB')
-    if not n or n > 9 * 10**9: return   # GitHub keeps 10 GB for a repository
+    if not n: return
     write_encrypted_zip(box, out / 'shaders.zip', read_artifact_password()); shutil.rmtree(box)
     with open(os.environ['GITHUB_OUTPUT'], 'a') as f: f.write('keep=true\n')
 

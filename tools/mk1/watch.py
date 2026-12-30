@@ -25,7 +25,7 @@ def trouble(s, critical_for, left, limits=LIMITS):
     if left <= 0: return 'the job\'s time is almost over'
 
 
-def run(cmd, log, folder, mask=str, say=print, look=sample, every=5, tell=60, deadline=None, env=None, grace=30):
+def run(cmd, log, folder, mask=str, say=print, look=sample, every=5, tell=60, deadline=None, env=None, grace=30, line=None):
     """Runs cmd with its output in log and on the screen. Returns (exit code, reason it was stopped or None)"""
     why, bad, told, step, tail = None, None, 0.0, 'starting', ''
     with open(log, 'wb') as out, open(log, 'rb') as back:
@@ -35,7 +35,9 @@ def run(cmd, log, folder, mask=str, say=print, look=sample, every=5, tell=60, de
             nonlocal step, tail
             text = tail + back.read().decode('utf-8', 'replace').replace('\r', '\n'); lines = text.split('\n'); tail = '' if last else lines.pop()
             for l in lines:
-                if l.strip(): step = mask(l).strip()[:160]; say(mask(l)[:240], flush=True)
+                if l.strip():
+                    step = mask(l).strip()[:160]; say(mask(l)[:240], flush=True)
+                    if line: line(l)
 
         def stop():
             for sig, wait in ((signal.SIGTERM, grace), (signal.SIGKILL, 10)):

@@ -228,6 +228,14 @@ class Mk1(unittest.TestCase):
         (self.t / 'dlc.download').write_bytes(pfs0('a')); self.zip('2-dlc.download', {'x.nsp': pfs0('b'), 'y.nsp': pfs0('c')}); mk1.unpack()
         self.assertEqual(len(list((self.t / 'dlc-in').iterdir())), 3)
 
+    def test_packages_go_when_the_shaders_start(self):
+        os.environ['MK1_WORK'] = str(self.t); g = self.t / 'games'; g.mkdir(exist_ok=True); (g / 'update-0.nsp').write_bytes(b'x'); real = watch.run
+        def fake(cmd, log, folder, line=None, **k):
+            line('[1] [7/10] shader split'); self.assertTrue((g / 'update-0.nsp').exists()); line('[1] [8/10] iOS shaders ...'); return 0, None
+        watch.run = fake; self.addCleanup(setattr, watch, 'run', real)
+        with self.assertRaises(SystemExit) as e: mk1.build()
+        self.assertEqual(e.exception.code, 0); self.assertFalse((g / 'update-0.nsp').exists())
+
     def test_link_with_spaces(self):
         self.assertEqual(mk1.link('https://s1.gofile.io/download/direct/ab/My DLC [1].nsp'), ('direct', 'https://s1.gofile.io/download/direct/ab/My%20DLC%20[1].nsp'))
         self.assertEqual(mk1.link('https://s1.gofile.io/download/direct/ab/a%20b.nsp')[1], 'https://s1.gofile.io/download/direct/ab/a%20b.nsp')

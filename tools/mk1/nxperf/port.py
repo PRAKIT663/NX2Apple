@@ -7,7 +7,7 @@
 Everything is looked up in the IPA itself (the app's symbols, the game's console variables), so no address is kept here.
 What is not found is left out and named; the rest still works. The IPA has to be signed again, as any changed one.
 """
-import argparse, copy, json, os, struct, sys, zipfile
+import argparse, copy, json, os, shutil, struct, sys, zipfile
 from array import array
 HERE = os.path.dirname(os.path.abspath(__file__))
 u32 = lambda b, o: struct.unpack_from('<I', b, o)[0]
@@ -220,7 +220,9 @@ def main():
         r = seeds(a.seed, z.read(m).decode() if m in z.namelist() else ''); put[m] = ('\n'.join(r) + '\n').encode(); print('shader list:', sum(not x.startswith('#') for x in r), 'rows')
     with zipfile.ZipFile(a.out, 'w', zipfile.ZIP_DEFLATED, compresslevel=6) as o:
         for e in z.infolist():
-            c = copy.copy(e); o.writestr(c, put.pop(e.filename, None) or z.read(e), compress_type=e.compress_type)
+            c = copy.copy(e); d = put.pop(e.filename, None)
+            if d or e.is_dir() or e.file_size < 64 << 20: o.writestr(c, d or z.read(e), compress_type=e.compress_type); continue
+            with z.open(e) as r, o.open(c, 'w', force_zip64=True) as w: shutil.copyfileobj(r, w, 8 << 20)   # the shader library is larger than the memory of a hosted Mac
         x = z.getinfo(exe)
         for n, d in {**put, A + 'Frameworks/NxPerf.dylib': bytes(lib)}.items():
             c = zipfile.ZipInfo(n, x.date_time); c.external_attr = x.external_attr; c.create_system = x.create_system; o.writestr(c, d, compress_type=zipfile.ZIP_DEFLATED)

@@ -16,4 +16,4 @@ The steps behind `.github/workflows/build-mortal-kombat-1.yml`: checks of the pa
 
 The game, update and add-on links are repository secrets (`MK1_GAME_URL`, `MK1_UPDATE_URL`, `MK1_DLC_URL`). Never commit links, keys, game files or data taken from a game. The guide in Thai is [README.th.md](README.th.md).
 
-A build that is stopped keeps the shaders it translated, encrypted with `ARTIFACT_PASSWORD`, in the repository's Actions cache (`mk1-shaders-*`); the next build goes on from there.
+A build that is stopped keeps the shaders it translated, encrypted with `ARTIFACT_PASSWORD`, as the artifact `mk1-shaders` for three days; the next build goes on from there.

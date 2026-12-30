@@ -59,6 +59,7 @@ on:
 
 permissions:
   contents: read
+  actions: read   # the shaders an earlier run of this workflow kept
 
 concurrency:
   group: mortal-kombat-1
@@ -296,11 +297,15 @@ jobs:
       # Shaders already translated for this game, encrypted: a run that is stopped does not start over
       - name: Find the shaders of an earlier run
         if: inputs.mode == 'build'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/mk1/shader-cache
-          key: mk1-shaders-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: mk1-shaders-
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          BRANCH: ${{ github.ref_name }}
+        run: |
+          id="$(gh api "repos/$REPO/actions/artifacts?name=mk1-shaders&per_page=20" --jq '[.artifacts[]|select((.expired|not) and .workflow_run.head_branch==env.BRANCH and .workflow_run.head_repository_id==.workflow_run.repository_id)]|sort_by(.created_at)|last|.workflow_run.id // empty')"
+          if [[ -z "$id" ]]; then echo "None."; exit 0; fi
+          gh run download "$id" -R "$REPO" -n mk1-shaders -D "$MK1_WORK/shader-cache" && echo "From run $id."
 
       - name: Take the shaders of an earlier run
         if: inputs.mode == 'build'
@@ -321,6 +326,7 @@ jobs:
           set -euo pipefail
           tool="$PWD/nx2apple/tools/mk1/mk1.py"
           python "$tool" space 50
+          sudo mdutil -a -i off > /dev/null 2>&1 || true   # Spotlight would index tens of GB beside the build
           : > "$MK1_WORK/mk1.env"
           if [[ "$LOW_MEMORY" == true ]]; then echo DM_NVN_UPLOAD_SRC_MB=32 >> "$MK1_WORK/mk1.env"; fi
           code=0
@@ -397,6 +403,8 @@ jobs:
           from tools.build_private_game_ipa import read_artifact_password, write_encrypted_zip
           work = Path(os.environ['MK1_WORK']); image = Path((work / 'romfs.path').read_text().strip())
           for p in (work / 'games').glob('*.ns[pz]'): p.unlink()   # room for the encrypted copy
+          for d in ('shader', 'ipa'): shutil.rmtree(work / f'games/{os.environ["TITLE_ID"]}_build' / d, ignore_errors=True)
+          for n in ('MortalKombat1.ipa', 'smooth.ipa'): (work / n).unlink(missing_ok=True)
           shutil.rmtree(work / 'upload'); (work / 'upload-romfs').mkdir(); folder = work / 'pack-romfs'; folder.mkdir()
           free = shutil.disk_usage(work).free
           print(f'{image.stat().st_size / 1e9:.1f} GB to pack, {free / 1e9:.0f} GB free', flush=True)
@@ -425,7 +433,7 @@ jobs:
 
       - name: Pack the translated shaders for the next run
         id: keep
-        if: always() && inputs.mode == 'build' && steps.pack.outcome == 'failure'
+        if: always() && inputs.mode == 'build' && (steps.pack.outcome == 'failure' || (steps.pack.outcome == 'success' && failure()))
         continue-on-error: true
         env:
           ARTIFACT_PASSWORD: ${{ secrets.ARTIFACT_PASSWORD }}
@@ -434,10 +442,13 @@ jobs:
 
       - name: Keep the translated shaders
         if: always() && steps.keep.outputs.keep == 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/upload-artifact@v4
         with:
-          path: ${{ runner.temp }}/mk1/shader-cache
-          key: mk1-shaders-${{ github.run_id }}-${{ github.run_attempt }}
+          name: mk1-shaders
+          path: ${{ runner.temp }}/mk1/shader-cache/shaders.zip
+          compression-level: 0
+          retention-days: 3
+          if-no-files-found: error
 
       - name: Remove the game files and keys
         if: always()
