@@ -3,7 +3,7 @@ from pathlib import Path
 import http.server, io, json, os, plistlib, re, struct, subprocess, sys, threading, types, tempfile, unittest, zipfile
 from contextlib import redirect_stdout
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1])); import app, fetch, watch, mk1, menu
+sys.path.insert(0, str(Path(__file__).resolve().parents[1])); import alloc, app, fetch, watch, mk1, menu
 
 
 def pfs0(*names):
@@ -254,6 +254,29 @@ class Mk1(unittest.TestCase):
         none = (None, None, None, 'no UEngine::FixedFrameRate')
         for found, fixed in (({'t.MaxFPS': 0}, none), ({}, (1, 2, 3, 'x'))): self.assertIn('fps_target\t60', self.frame_rate(found, fixed)[0])
         lines, text = self.frame_rate({}, none); self.assertEqual(lines, []); self.assertIn('Automatic', text)
+
+    def allocator_image(self):
+        """A main with the allocator: its name at 0x8100, its table at 0xa110 (the getter in slot 21, which no layout has), its constructor at 0x1300, called at 0x2004"""
+        img = bytearray(0xc000); put = lambda a, *w: struct.pack_into('<' + 'I' * len(w), img, a, *w)
+        adrp = lambda d, a, t: 0x90000000 | ((t >> 12) - (a >> 12) & 3) << 29 | ((t >> 12) - (a >> 12) >> 2 & 0x7FFFF) << 5 | d
+        img[0x8100:0x8110] = 'Binned3\0'.encode('utf-16-le'); put(0x1000, adrp(0, 0x1000, 0x8100), 0x91000000 | 0x100 << 10, 0xD65F03C0); put(0x1500, 0xD65F03C0); put(0x1600, 0x52800020, 0xD65F03C0)
+        put(0x1300, adrp(8, 0x1300, 0xa110), 0x91000000 | 0x110 << 10 | 8 << 5 | 8, 0xF9000008, 0xD2A80001, 0xF2C00121, 0xD65F03C0); put(0x2004, 0x94000000 | (0x1300 - 0x2004 >> 2) & 0x3FFFFFF)
+        slots = [0x1500] * 21 + [0x1000, 0x1600, 0x1500]; return bytes(img), {0xa110 + 8 * i: f for i, f in enumerate(slots)}
+
+    def test_allocator_report(self):
+        img, rel = self.allocator_image(); text = '\n'.join(alloc.describe(alloc.Main(img, 0x8000, 0x8000, 0xa000, rel)))
+        for part in ("name 'Binned3' (utf-16-le) at 0x8100; code that gives it: 0x1000", '37 GB made at 0x1310, in the function at 0x1300, called at: 0x2004', 'table at 0xa110, 24 functions', '21 0x1000 code, first return after 2 instructions  <- name',
+                     '22 0x1600 returns 1', 'its address is made at 0x1304, in 0x1300, called at: 0x2004'): self.assertIn(part, text)
+        self.assertEqual(alloc.describe(alloc.Main(bytes(0xc000), 0x8000, 0x8000, 0xa000, {})), [])
+
+    def test_a_build_stops_without_the_allocator(self):
+        (self.t / 'main.nso').write_bytes(b'x'); real = alloc.report; self.addCleanup(setattr, alloc, 'report', real); self.addCleanup(os.environ.pop, 'MODE', None)
+        for ok, mode, stops in ((True, 'build', False), (False, 'build', True), (None, 'build', True), (False, 'check', False)):
+            alloc.report = lambda p, ok=ok: (ok, 'why'); os.environ['MODE'] = mode
+            if stops:
+                with self.assertRaisesRegex(SystemExit, 'would not start'): mk1.allocator()
+            else: mk1.allocator()
+            self.assertIn('why', (self.t / 'check/allocator.md').read_text())
 
     def test_space(self):
         mk1.space(0)

@@ -8,6 +8,7 @@
   packages          what each package really holds, by its content metas; stops on anything that is not this game
   convert           NSZ and XCZ -> NSP and XCI, one at a time; each source goes as soon as its result is whole, so the disk never holds both of all of them
   survey            the packer's survey of the code modules and file list -> check/survey.md and check/game.tsv
+  allocator         whether the packer replaces Unreal's own allocator, which stops the game on an iPhone (alloc.py) -> check/allocator.md; a build stops here when it does not
   profile <file>    the reviewed game.tsv against the survey of these files -> the packer's profile folder
   dlc               the DLC packages, one by one: ticket, game, update needed, data, shaders -> aoc/<index>.img and dlc.json. A DLC that fails is left out with the reason
   nxdlc             aoc/ -> out-dlc/*.nxdlc for the app's Documents/DLC folder
@@ -279,6 +280,7 @@ def survey():
     if (check / 'survey.md').is_file(): mask(check / 'survey.md', check / 'survey.md', hashes=False)
     exefs = next(iter(work().glob('games/*_survey/extract/ExeFS')), None)
     if exefs:
+        shutil.copyfile(exefs / 'main', work() / 'main.nso')   # for allocator()
         runtime(m, exefs)
         try:
             sys.path.insert(0, str(Path('dm/tools').resolve())); lines, text = frame_rate(exefs / 'main')
@@ -287,6 +289,16 @@ def survey():
         summary('### Frame rate\n\n' + text)
     rows = read_profile(check / 'game.tsv')
     summary('### Profile read from the files\n\n```\n' + '\n'.join('\t'.join(r) for r in rows if r[0] in ('build', 'modules', 'mem_reserve', 'romfs_marker')) + '\n```')
+
+
+def allocator():
+    import alloc
+    sys.path.insert(0, str(Path('dm/tools').resolve())); path = work() / 'main.nso'
+    if not path.is_file(): fail('The survey left no main module to look at.')
+    ok, text = alloc.report(path); check = work() / 'check'; check.mkdir(exist_ok=True)
+    head = {True: 'replaced by the app\'s own', False: 'NOT replaced: the game would stand still on an iPhone or iPad before its first picture', None: 'no FMallocBinned3 found in this main'}[ok]
+    text = f'### Unreal\'s allocator: {head}\n\n```\n{text}\n```'; summary(text); (check / 'allocator.md').write_text(text + '\n', encoding='utf-8')
+    if not ok and os.environ.get('MODE') == 'build': fail('Unreal\'s allocator is not replaced, so the IPA would not start. The report is above.')
 
 
 def frame_rate(main):
@@ -550,6 +562,7 @@ if __name__ == '__main__':
             case ['packages']: packages()
             case ['convert']: convert()
             case ['survey']: survey()
+            case ['allocator']: allocator()
             case ['profile', path]: profile(path)
             case ['dlc']: dlc()
             case ['nxdlc']: nxdlc()

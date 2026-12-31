@@ -273,6 +273,13 @@ jobs:
         shell: bash
         run: python nx2apple/tools/mk1/mk1.py survey > "$MK1_WORK/survey.log" 2>&1 || { code=$?; python nx2apple/tools/mk1/mk1.py mask "$MK1_WORK/survey.log" "$MK1_WORK/error.log"; tail -n 40 "$MK1_WORK/error.log"; exit "$code"; }
 
+      # Without it the game stands still on the phone at its start, so a build stops here and not after hours
+      - name: Check that the app replaces Unreal's allocator
+        if: inputs.mode == 'check' || inputs.mode == 'build'
+        env:
+          MODE: ${{ inputs.mode }}
+        run: python nx2apple/tools/mk1/mk1.py allocator
+
       - name: Check every DLC against the game and the update
         if: inputs.mode != 'code'
         run: python nx2apple/tools/mk1/mk1.py dlc
