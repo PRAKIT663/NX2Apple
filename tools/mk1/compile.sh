@@ -12,7 +12,7 @@ try() { echo "$1"; shift; "$@" || failed=1; }
 for f in main.m front_ios.m DmGamepad.m; do
   try "$f" xcrun --sdk iphoneos clang -target "$target" -isysroot "$sdk" -mcpu=apple-m1 -w -ferror-limit=0 -fobjc-arc -fmodules -fsyntax-only "${inc[@]}" "dm/ios/Sources/$f"
 done
-for f in hle_misc.c hle_fs.c; do
+for f in hle_misc.c hle_fs.c hle_uemalloc.c; do
   try "$f" xcrun --sdk iphoneos clang -target "$target" -isysroot "$sdk" -mcpu=apple-m1 -w -ferror-limit=0 -std=gnu11 -fsyntax-only "${inc[@]}" "dm/host/$f"
 done
 try Swift xcrun --sdk iphoneos swiftc -sdk "$sdk" -target "$target" -swift-version 5 -typecheck -parse-as-library \

@@ -218,8 +218,8 @@ jobs:
             python skin/tools/naruto/files_skin.py .
             gate=; if [[ "$ACTIVATION" == true ]]; then gate=--activation; fi
             python nx2apple/tools/mk1/app.py . $gate
-            python nx2apple/tools/mk1/engine.py .
           fi
+          python nx2apple/tools/mk1/engine.py .
           git apply nx2apple/tools/mk1/patches/dlc.patch
           python dm/tools/tests/test_dlc_import.py
 
@@ -343,6 +343,13 @@ jobs:
           image="$(sed -n 's/.*image stays at //p' "$MK1_WORK/packer.log" | tr -d '\r' | tail -1)"
           test -f "$image" || { echo "::error::romfs.img was not found."; exit 1; }
           echo "$image" > "$MK1_WORK/romfs.path"
+
+      # How far the game came on this Mac: a game that does not start here would not start on a phone either
+      - name: Show what the Mac's own starts of the game said
+        if: always() && inputs.mode == 'build'
+        shell: bash
+        run: |
+          find "$MK1_WORK/games" -name '*.log' -print0 2>/dev/null | xargs -0 grep -hE "Unreal's allocator|Unreal heap|>>> nnMain|CRASH sig|\] bt:|address region " 2>/dev/null | sort | uniq -c | cut -c1-300 | head -60 || true
 
       - name: Add NxPerf
         if: inputs.mode == 'build' && inputs.perf_kit

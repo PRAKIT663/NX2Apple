@@ -275,6 +275,11 @@ class Mk1(unittest.TestCase):
         text = alloc.facts(alloc.Main(bytes(0x2000), 0x2000, 0x2000, 0x2000, {}), 0x1300, [0x1400, 0x1500], lambda t: None)
         self.assertIn('reads x0, x1, x2, w3; stores 64 at [x2]; calls slot 3, calls slot 1; returns w0 = #1', text)
 
+    def test_direct_calls_are_counted(self):
+        img, rel = self.allocator_image(); img = bytearray(img); rel[0xa110 + 8 * 5] = 0x1700; struct.pack_into('<I', img, 0x1700, 0xD65F03C0)
+        for a in (0x3000, 0x3004, 0x1504): struct.pack_into('<I', img, a, 0x94000000 | (0x1700 - a >> 2) & 0x3FFFFFF)   # two from elsewhere, one from a function of the table
+        n = alloc.direct(alloc.Main(bytes(img), 0x8000, 0x8000, 0xa000, rel), 0xa110); self.assertEqual((n[5], sorted(n)), (2, list(range(3, 12))))
+
     def test_a_build_stops_without_the_allocator(self):
         (self.t / 'main.nso').write_bytes(b'x'); real = alloc.report; self.addCleanup(setattr, alloc, 'report', real); self.addCleanup(os.environ.pop, 'MODE', None)
         for ok, mode, stops in ((True, 'build', False), (False, 'build', True), (None, 'build', True), (False, 'check', False)):

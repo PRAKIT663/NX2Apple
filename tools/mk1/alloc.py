@@ -241,13 +241,26 @@ def behaviour(g):
     return []
 
 
+MANY = 20   # a few direct calls are the allocator's own; a game built with a fixed allocator class has thousands
+
+
+def direct(g, vt):
+    """{slot: calls of that function, from functions outside the table, that do not go through it}: with many, the host's functions in the table would be passed by"""
+    _, slots = table(g, vt); own = set(slots)
+    def inside(a): return (f := g.start(a)) in own and a - f < 0xC00   # further on it is a function whose start is not known
+    return {i: sum(1 for a, _ in g.branches().get(f, []) if not inside(a)) for i, f in enumerate(slots[3:12], 3)}
+
+
 def report(path):
     """(whether the engine replaces the allocator, or None when main has none of this kind; the text)"""
     import nso, ue_malloc
     m = nso.read(str(path)); img = bytes(m.image); at = (m.text_end, m.segments[1][0], m.segments[2][0])
-    calls, _, _, _, why = ue_malloc.find(img, *at, len(img) + m.bss)
-    if calls: return True, why
-    g = Main(img, *at, ue_malloc.relocated(img)); more = describe(g)
+    calls, vt, _, _, why = ue_malloc.find(img, *at, len(img) + m.bss)
+    g = Main(img, *at, ue_malloc.relocated(img))
+    if calls:
+        n = direct(g, vt); why += '\ncalls that pass the table by: ' + ', '.join(f'slot {i}: {k}' for i, k in n.items())
+        return (True, why) if max(n.values()) < MANY else (False, why + '\nThe game calls its allocator directly, so replacing the table is not enough')
+    more = describe(g)
     try: more += behaviour(g)
     except Exception as e: more.append(f'the functions could not be read ({type(e).__name__}: {e})')
     return (False if more else None), '\n'.join([why, *more])
