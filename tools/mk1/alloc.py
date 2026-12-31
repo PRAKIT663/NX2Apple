@@ -120,6 +120,127 @@ def describe(g):
     return lines
 
 
+# ---- what each function of the table does with its arguments: enough to tell Malloc from Realloc from GetAllocationSize ----
+def disassemble(img, a, end):
+    """[(address, mnemonic, operands)]"""
+    import capstone
+    cs = capstone.Cs(capstone.CS_ARCH_ARM64, capstone.CS_MODE_LITTLE_ENDIAN); cs.skipdata = True
+    return [(i.address, i.mnemonic, i.op_str) for i in cs.disasm(img[a:end], a)]
+
+
+READS_FIRST = re.compile(r'(st\w*|cmp|cmn|tst|ccmp|ccmn|cbn?z|tbn?z|br|blr|prfm|fcmp)$')   # their first operand is read, not written
+
+
+def facts(g, f, slots, imports, depth=1, limit=700):
+    """A line on the function at f: the arguments it reads and their widths, what it stores through them, the table's functions it calls, and the values it returns"""
+    tag = {f'{i}': f'x{i}' for i in range(5)}; fresh = set(tag); args, stores, calls, rets, last = {}, [], [], [], '?'
+    end = next((a for a in range(f + 4, min(f + 4 * limit, g.text), 4) if a in g.pointers() or any(c for _, c in g.branches().get(a, []))), min(f + 4 * limit, g.text))
+    def call(t, how):
+        name = imports(t)
+        if t in slots: calls.append(f'{how} slot {slots.index(t)}')
+        elif name: calls.append(name)
+        else:
+            inner = sorted({n for _, m, o in disassemble(g.img, t, min(t + 1200, g.text)) if m == 'bl' and (n := imports(int(o.lstrip('#'), 16)))}) if depth else []
+            calls.append(f'{t:#x}' + (f' (with {", ".join(inner[:4])})' if inner else ''))
+    for a, m, ops in disassemble(g.img, f, end):
+        regs = re.findall(r'\b([xw])(\d+|zr)\b', ops); first = regs[0] if regs else None
+        mem = re.search(r'\[x(\d+)(?:, #(-?\w+))?\]', ops); reads = regs if READS_FIRST.match(m) else regs[1:]
+        if m == 'movk': reads = regs
+        for w, r in reads:
+            if r in fresh and r in tag and tag[r] == f'x{r}': args.setdefault(int(r), set()).add(w)
+        if m in ('blr', 'br') and first:
+            t = tag.get(first[1], ''); calls.append(f'{"jumps to" if m == "br" else "calls"} {t}' if t.startswith('slot') else 'a pointer')
+        if m in ('bl', 'b') and (h := re.match(r'#?(0x[0-9a-f]+)', ops)):
+            t = int(h[1], 16)
+            if m == 'bl' or not f <= t < end: call(t, 'calls' if m == 'bl' else 'jumps to')
+        if m == 'bl' or m == 'blr':
+            for r in [r for r in tag if int(r) < 19]: del tag[r]
+            fresh.clear(); last = 'a call\'s'
+            continue
+        if m.startswith('st') and mem and (t := tag.get(mem[1], '')) in ('x1', 'x2', 'x3', 'x4') and first: stores.append(f'{ {"x": 64, "w": 32}[first[0]] if m in ("str", "stur", "stp") else m} at [{t}{" + " + mem[2] if mem[2] else ""}]')
+        if m == 'ret': rets.append(last)
+        if first and first in regs and not READS_FIRST.match(m) and m != 'ret':
+            d = first[1]; new = None
+            if m == 'mov' and len(regs) == 2 and regs[1][1] in tag: new = tag[regs[1][1]]
+            elif m == 'ldr' and mem:
+                t = tag.get(mem[1])
+                if t == 'x0' and not mem[2]: new = 'table'
+                elif t == 'table': new = f'slot {int(mem[2] or "0", 0) // 8}'
+            fresh.discard(d); tag.pop(d, None)
+            if new: tag[d] = new
+            if d == '0': k = re.fullmatch(r'[xw]0, (#\w+|[xw]zr)', ops) if m in ('mov', 'movz') else None; last = first[0] + '0' + (f' = {k[1]}' if k else '')
+    uniq = lambda l: list(dict.fromkeys(l))
+    return (f'{(end - f) // 4} instructions; reads ' + (', '.join('/'.join(sorted(f'{w}{r}' for w in ws)) for r, ws in sorted(args.items())) or 'no argument') + ('; stores ' + ', '.join(uniq(stores)[:4]) if stores else '')
+            + ('; ' + ', '.join(uniq(calls)[:10]) if calls else '') + ('; returns ' + ', '.join(uniq(rets)[:4]) if rets else ''))
+
+
+def import_names(g):
+    """A function: the name of the imported function a stub in main jumps to, or None"""
+    img = g.img; slots = {}
+    try:
+        mod = struct.unpack_from('<I', img, 4)[0]; dyn = mod + struct.unpack_from('<i', img, mod + 4)[0]; tags = {}
+        for i in range(4096):
+            t, v = struct.unpack_from('<qQ', img, dyn + 16 * i)
+            if not t: break
+            tags.setdefault(t, v)
+        for r in range(tags[23], tags[23] + tags[2], 24):
+            at, info = struct.unpack_from('<QQ', img, r); n = tags[5] + struct.unpack_from('<I', img, tags[6] + 24 * (info >> 32))[0]; slots[at] = img[n:img.index(b'\0', n)].decode('latin1')
+    except (KeyError, struct.error, ValueError): pass
+    def name(t):
+        if not 0 <= t < g.text - 8 or not (r := g.adrp(t)): return None
+        w = g.word(t + 4); return slots.get(r[1] + (w >> 10 & 0xFFF) * 8) if w & 0xFFC003E0 == 0xF9400000 | r[0] << 5 else None
+    return name
+
+
+def callers(g, site):
+    """How the rest of main calls the allocator: {table offset: [calls, widths of x1 and x2 set just before, constants in w2]}, by the global the object goes to after the constructor call at site"""
+    regs, kept = {}, set()
+    for p in range(site - 0x80, site + 0x100, 4):
+        w, r = g.word(p), g.adrp(p)
+        if r: regs[r[0]] = r[1]
+        elif w & 0xFFC00000 == 0xF9000000 and (w >> 5 & 31) in regs and p > site: kept.add(regs[w >> 5 & 31] + (w >> 10 & 0xFFF) * 8)
+        elif w & 0xFFC00000 == 0xF9400000 and (w >> 5 & 31) in regs and (q := g.rel.get(regs[w >> 5 & 31] + (w >> 10 & 0xFFF) * 8)): regs[w & 31] = q
+    out = {}
+    for m in re.finditer(rb'(?s)\x00\x00\x40\xf9|[\x01-\x1f]\x00\x40\xf9', g.img[:g.text]):   # ldr xV, [x0]
+        a = m.start()
+        if a % 4 or a < 64: continue
+        v = g.word(a) & 31; x0 = {}; obj = None
+        for p in range(a - 64, a, 4):
+            w, r = g.word(p), g.adrp(p)
+            if r: x0[r[0]] = r[1]
+            elif w & 0xFFC00000 == 0xF9400000:
+                n, d = w >> 5 & 31, w & 31; t = x0.get(n); t = None if t is None else t + (w >> 10 & 0xFFF) * 8
+                if d == 0: obj = t
+                x0[d] = g.rel.get(t) if t is not None else None
+        if obj not in kept: continue
+        off, fn = None, None
+        for p in range(a + 4, a + 40, 4):
+            w = g.word(p)
+            if w & 0xFFC003E0 == 0xF9400000 | v << 5: off, fn = (w >> 10 & 0xFFF) * 8, w & 31
+            elif fn is not None and w & 0xFFDFFFFF == 0xD61F0000 | fn << 5:
+                row = out.setdefault(off, [0, {1: set(), 2: set()}, set()]); row[0] += 1
+                for _, mn, ops in disassemble(g.img, a - 48, p):
+                    if (h := re.match(r'([xw])([12]), ?(.*)', ops)) and not READS_FIRST.match(mn): row[1][int(h[2])].add(h[1]); h[2] == '2' and h[3].startswith('#') and row[2].add(h[3])
+                break
+    return kept, out
+
+
+def behaviour(g):
+    for a, _, _ in names(g):
+        for x, _ in getters(g, a):
+            for o in [o for o, v in g.rel.items() if v == x and o >= g.data]:
+                vt, slots = table(g, o); imports = import_names(g); lines = [f'what the functions of the table at {vt:#x} do:']
+                for i, f in enumerate(slots):
+                    try: lines.append(f'  {i:2} {facts(g, f, slots, imports)}')
+                    except Exception as e: lines.append(f'  {i:2} not read ({type(e).__name__}: {e})')
+                made = [f for _, f in ((a, g.start(a)) for a in reservations(g)) if f is not None and f not in slots]
+                for site in sorted({p for f in made for p, c in g.branches().get(f, []) if c}):
+                    kept, rows = callers(g, site); lines.append(f'the object made at {site:#x} is kept at {", ".join(hex(k) for k in sorted(kept)) or "?"}; calls through it:')
+                    lines += [f'  slot {off // 8}: {n} calls, x1 as {"/".join(sorted(w[1])) or "-"}, x2 as {"/".join(sorted(w[2])) or "-"}' + (f', constants {", ".join(sorted(k)[:6])}' if k else '') for off, (n, w, k) in sorted(rows.items())]
+                return lines
+    return []
+
+
 def report(path):
     """(whether the engine replaces the allocator, or None when main has none of this kind; the text)"""
     import nso, ue_malloc
@@ -127,4 +248,6 @@ def report(path):
     calls, _, _, _, why = ue_malloc.find(img, *at, len(img) + m.bss)
     if calls: return True, why
     g = Main(img, *at, ue_malloc.relocated(img)); more = describe(g)
+    try: more += behaviour(g)
+    except Exception as e: more.append(f'the functions could not be read ({type(e).__name__}: {e})')
     return (False if more else None), '\n'.join([why, *more])

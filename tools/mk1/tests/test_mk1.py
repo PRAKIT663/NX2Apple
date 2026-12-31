@@ -269,6 +269,12 @@ class Mk1(unittest.TestCase):
                      '22 0x1600 returns 1', 'its address is made at 0x1304, in 0x1300, called at: 0x2004'): self.assertIn(part, text)
         self.assertEqual(alloc.describe(alloc.Main(bytes(0xc000), 0x8000, 0x8000, 0xa000, {})), [])
 
+    def test_what_a_function_does(self):
+        code = [(0x1300, 'ldr', 'x8, [x0]'), (0x1304, 'mov', 'x19, x2'), (0x1308, 'ldr', 'x8, [x8, #0x18]'), (0x130c, 'mov', 'w20, w3'), (0x1310, 'str', 'x1, [x19]'), (0x1314, 'blr', 'x8'), (0x1318, 'bl', '#0x1500'), (0x131c, 'mov', 'w0, #1'), (0x1320, 'ret', '')]
+        real = alloc.disassemble; self.addCleanup(setattr, alloc, 'disassemble', real); alloc.disassemble = lambda img, a, end: [x for x in code if a <= x[0] < end]
+        text = alloc.facts(alloc.Main(bytes(0x2000), 0x2000, 0x2000, 0x2000, {}), 0x1300, [0x1400, 0x1500], lambda t: None)
+        self.assertIn('reads x0, x1, x2, w3; stores 64 at [x2]; calls slot 3, calls slot 1; returns w0 = #1', text)
+
     def test_a_build_stops_without_the_allocator(self):
         (self.t / 'main.nso').write_bytes(b'x'); real = alloc.report; self.addCleanup(setattr, alloc, 'report', real); self.addCleanup(os.environ.pop, 'MODE', None)
         for ok, mode, stops in ((True, 'build', False), (False, 'build', True), (None, 'build', True), (False, 'check', False)):
