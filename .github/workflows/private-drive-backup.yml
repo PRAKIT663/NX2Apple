@@ -1,95 +1,24 @@
 name: Private Drive backup
 on:
-  workflow_run:
-    workflows:
-      - 'NxNative - Demon Slayer 2 (Activation V2 + NVN)'
-      - 'NxNative - Naruto Storm 4 Road to Boruto (Activation V2 + GL capture + GL BC fix)'
-      - 'NxNative - Naruto Storm 4 Road to Boruto (Activation V2)'
-    types: [completed]
-  push:
-    branches: [main]
-    paths: ['.github/workflows/private-drive-backup.yml']
-  schedule:
-    - cron: '23 * * * *'
   workflow_dispatch:
     inputs:
       run_id:
-        description: Successful source run ID or all for available history (no rebuild)
-        default: 'all'
         required: true
         type: string
+        default: '53002507235'
 permissions:
   actions: read
 jobs:
-  discover:
-    if: github.event_name == 'workflow_dispatch' || github.event_name == 'push' || (vars.DRIVE_BACKUP_ENABLED != 'false' && (github.event_name == 'schedule' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_repository.full_name == github.repository && github.event.workflow_run.event == 'workflow_dispatch')))
-    runs-on: ubuntu-latest
-    outputs:
-      ids: ${{ steps.scan.outputs.ids }}
-    steps:
-      - id: scan
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REQUEST: ${{ github.event.workflow_run.id || inputs.run_id || 'all' }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          python3 - <<'PY'
-          import json, os, subprocess, re, datetime as dt
-          repo = os.environ['GITHUB_REPOSITORY']
-          def pages(endpoint, key):
-              for page in range(1,1001):
-                  url = f'repos/{repo}/actions/{endpoint}?per_page=100&page={page}'
-                  rows = json.loads(subprocess.check_output(['gh','api',url]))[key]
-                  yield from rows
-                  if len(rows)<100:
-                      return
-              raise RuntimeError('Pagination limit')
-          request = os.environ['REQUEST']
-          ids = set()
-          if request != 'all':
-              if not re.fullmatch('[1-9][0-9]{0,18}',request):
-                  raise ValueError('Expected run ID or all')
-              ids.add(int(request))
-          else:
-              candidates = set()
-              for a in pages('artifacts','artifacts'):
-                  if not a['expired'] and re.search(r'(?i)(?:^|[^a-z])(?:ipa|game[-_ ]?data|romfs|game[-_ ]?files)(?:[^a-z]|$)',a['name']):
-                      candidates.add((a.get('workflow_run') or {}).get('id'))
-              cutoff = (dt.datetime.now(dt.timezone.utc)-dt.timedelta(hours=3)).strftime('%Y-%m-%dT%H:%M:%SZ')
-              candidates.discard(None)
-              for r in pages('runs','workflow_runs'):
-                  if not candidates:
-                      break
-                  if r['id'] not in candidates:
-                      continue
-                  candidates.remove(r['id'])
-                  if r['event']!='workflow_dispatch' or r['conclusion']!='success':
-                      continue
-                  if (r.get('head_repository') or {}).get('full_name')!=repo or r['path'].endswith('private-drive-backup.yml'):
-                      continue
-                  if os.environ['GITHUB_EVENT_NAME']=='schedule' and r['updated_at']<cutoff:
-                      continue
-                  ids.add(r['id'])
-          print('Eligible runs:',len(ids))
-          if len(ids)>256:
-              raise RuntimeError('More than 256 runs: split history before dispatch')
-          with open(os.environ['GITHUB_OUTPUT'],'a') as f:
-              print('ids='+json.dumps(sorted(ids,reverse=True),separators=(',',':')),file=f)
-          PY
   backup:
-    needs: discover
-    if: needs.discover.outputs.ids != '[]'
+    if: inputs.run_id == '53002507235' && github.ref == 'refs/heads/backup-mk1-22'
     strategy:
-      fail-fast: false
-      max-parallel: 1
       matrix:
-        source: ${{ fromJSON(needs.discover.outputs.ids) }}
+        source: [53002507235]
     concurrency:
       group: drive-${{ matrix.source }}
       cancel-in-progress: false
     runs-on: ubuntu-latest
-    timeout-minutes: 300
+    timeout-minutes: 55
     steps:
       - name: Install distribution rclone
         run: sudo apt-get update -qq && sudo apt-get install -y rclone python3-requests
@@ -98,11 +27,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           SOURCE: ${{ matrix.source }}
-          CONFIG: ${{ secrets.DRIVE_RCLONE_CONFIG }}
+          CONFIG: ${{ secrets.MK1_22_TEMP_DRIVE }}
         run: |
           set -euo pipefail
           [[ "$SOURCE" =~ ^[0-9]+$ ]]
-          [[ -n "$CONFIG" ]] || { echo "::error::Set DRIVE_RCLONE_CONFIG first"; exit 1; }
+          [[ -n "$CONFIG" ]] || { echo "::error::Set MK1_22_TEMP_DRIVE first"; exit 1; }
           umask 077
           export RCLONE_CONFIG="$RUNNER_TEMP/private-drive.conf"
           trap 'rm -f "$RCLONE_CONFIG"' EXIT
@@ -111,26 +40,7 @@ jobs:
           api="repos/$GITHUB_REPOSITORY/actions"
           run=$(gh api "$api/runs/$SOURCE")
           jq -e --arg r "$GITHUB_REPOSITORY" '.conclusion=="success" and .head_repository.full_name==$r and .event=="workflow_dispatch"' <<<"$run" >/dev/null
-          case $(jq -r .path <<<"$run") in
-            .github/workflows/build-demon-slayer-2-nvn.yml) game='Demon Slayer 2';;
-            .github/workflows/build-naruto-storm4-glcapture.yml) game='Naruto Storm 4 GL';;
-            .github/workflows/build-naruto-storm4.yml) game='Naruto Storm 4';;
-            .github/workflows/private-drive-backup.yml) exit 1;;
-            .github/workflows/*.yml|.github/workflows/*.yaml)
-              label=$(jq -r '[.head_branch,.name,.path]|join(" ")|ascii_downcase' <<<"$run")
-              case "$label" in
-                *saints*row*) game='Saints Row IV';;
-                *smash*) game='Super Smash Bros Ultimate';;
-                *sims*3*) game='The Sims 3';;
-                *pokemon*) game='Pokemon ZA';;
-                *dragon*ball*) game='Dragon Ball';;
-                *) game=$(jq -r '.head_branch|gsub("[^A-Za-z0-9_-]";"-")|.[0:80]' <<<"$run");;
-              esac
-              [[ -n "$game" ]] || game='Other'
-              suffix="-$SOURCE";;
-            *) exit 1;;
-          esac
-          dest="gdrive:NX2Apple/$game/Build-$(jq -r .run_number <<<"$run")${suffix:-}"
+          dest="gdrive:NX2Apple/MK1-Build-22"
           export RCLONE_TPSLIMIT=1 RCLONE_TPSLIMIT_BURST=1 RCLONE_BWLIMIT=6M
           export RCLONE_LOW_LEVEL_RETRIES=12
           rclone mkdir "$dest"
@@ -140,10 +50,7 @@ jobs:
           count=0
           while IFS=$'\t' read -r id name size digest; do
             [[ "$name" =~ ^[a-zA-Z0-9][a-zA-Z0-9._\ -]{0,200}$ ]] || { echo "::warning::Skipped unsafe artifact name"; continue; }
-            shopt -s nocasematch
-            [[ "$name" =~ (secret|credential|token|password|private-key|signing|certificate|provision|prod\.keys|title\.keys) ]] && continue
-            [[ ( "$SOURCE" == 53002507235 && "$id" == 18354760757 && "$name" == MK1-build ) || "$name" =~ (^|[^a-z])(ipa|game[-_\ ]?(data|files)|romfs|build[-_\ ]?logs?|diagnostics?|gl[-_\ ]?capture|shaders?|capturedgl|logs?)([^a-z]|$) ]] || continue
-            shopt -u nocasematch
+            [[ "$id" == 18354760757 && "$name" == MK1-build && "$size" == 5913891902 && "$digest" == sha256:a07cfbe405ffff94fbafe32c8085e31a99e48fa0b4d72b64459acd543c872bb9 ]] || continue
             [[ "$id" =~ ^[0-9]+$ && "$size" =~ ^[0-9]+$ ]]
             /usr/bin/python3 -u - "$folder" "$id" "$name" "$size" "$digest" <<'PY'
           import configparser, hashlib, json, os, random, re, subprocess, sys, time
@@ -157,10 +64,10 @@ jobs:
           cfg = configparser.ConfigParser(interpolation=None)
           cfg.read(os.environ['RCLONE_CONFIG'])
           c = cfg['gdrive']
-          refresh = json.loads(c['token'])['refresh_token']
+          access = json.loads(c['token'])['access_token']
           base = 'https://www.googleapis.com/drive/v3/files'
           fields = 'id,name,size,sha256Checksum'
-          auth = {}
+          auth = {'Authorization': 'Bearer '+access}
           expires = 0
 
           def pause(n):
@@ -177,24 +84,12 @@ jobs:
               global expires
               for n in range(9):
                   try:
-                      if time.monotonic() >= expires:
-                          r = send('POST','https://oauth2.googleapis.com/token',data=dict(
-                              client_id=c['client_id'],client_secret=c['client_secret'],
-                              refresh_token=refresh,grant_type='refresh_token'))
-                          if r.status_code != 200:
-                              if r.status_code == 429 or r.status_code >= 500:
-                                  pause(n)
-                                  continue
-                              raise RuntimeError('OAuth refresh failed')
-                          obj = r.json()
-                          auth['Authorization'] = 'Bearer ' + obj['access_token']
-                          expires = time.monotonic() + int(obj['expires_in']) - 120
                       r = send(method,url,headers={**auth,**kw.get('headers',{})},
                                **{k:v for k,v in kw.items() if k!='headers'})
                       if r.status_code in (200,201,308):
                           return r
                       if r.status_code == 401:
-                          expires = 0
+                          raise RuntimeError('Temporary access expired. Run the BAT again.')
                       elif r.status_code not in (408,429) and r.status_code < 500:
                           raise RuntimeError('Drive HTTP '+str(r.status_code))
                       print('Drive HTTP',r.status_code)
